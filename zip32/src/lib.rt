@@ -1,0 +1,29 @@
+// shed_zip32: standalone, std-only plain Rattle ZIP32 STORE crate.
+//
+// Slice 1 provides the explicit ZIP32 STORE profile constants, error codes,
+// independent arithmetic and per-entry metadata specifications, checked layout
+// cursor / placed-entry / archive-geometry types with ghost invariants, and
+// AnTT boundary theorems.
+//
+// Slice 2 provides `EntryDim`, `LayoutPlan`, and `plan_layout`, together with
+// independent linear layout-fold and prefix-invariant specifications, checked
+// layout composition theorems (`layout_fold-append` / `-inv` / `-none`), exact
+// error-variant pinning (`layout_fold_err_from_zero`), structural contiguity /
+// pairwise body disjointness / CD-after-bodies / unique local-offset resolution
+// theorems.
+//
+// Slice 3 provides exact relative-name validation and deterministic duplicate
+// refusal (`name`), plus little-endian primitives, profile header types with
+// ghost invariants, header encoders, strict profile decoders (`codec`), and
+// checked AnTT equivalence and parsing-inverse theorems.
+
+#![targets("x86_64-linux")]
+
+pub mod error;
+pub mod limits;
+pub mod layout;
+pub mod name;
+pub mod codec;
+pub mod crc;
+pub mod writer;
+pub mod reader;

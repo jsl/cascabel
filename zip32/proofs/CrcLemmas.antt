@@ -1,0 +1,110 @@
+-- Slice 4A checked IEEE 802.3 / ISO 3309 CRC-32 theorems for `shed_zip32`:
+--   1. `bit_xor-mask-invol`
+--   2. `crc32_bit_step-bound`, `crc32_byte_step-bound`, `crc32_raw_fold-bound`
+--   3. `crc32_raw_fold-append`
+--   4. `crc32_spec-empty`, `crc32_update_spec-empty`
+--   5. `crc32_spec-eq-update-zero`
+--   6. `crc32_update_spec-append`
+--   7. `crc32_spec-append` (the CRC split / concatenation theorem)
+--   8. `crc32_spec-check-vector` (IEEE 802.3 standard vector "123456789" -> 0xCBF43926)
+
+from RattleGenerated.Prelude use ThisTarget
+mod CrcLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.shed_zip32.specs use
+    CRC32_MASK_SPEC, CRC32_POLY_SPEC, all_u8, crc32_bit_step, crc32_byte_step,
+    crc32_raw_fold, crc32_spec, crc32_update_spec
+from RattleGenerated.Prelude use
+    Bool, List, [], bit_and, bit_xor, eqb, false, refl, true, ℕ,
+    ◌++◌, ◌/◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌
+from native.Bits use bit_xor-lt-two-pow, bit_xor_cancel_right, bit_xor_self, zero-bit_xor
+from std.Path use ap, sym, ◌∙◌
+
+-- ----------------------------------------------------------------------------
+-- 1. Mask involution and 32-bit bounds
+-- ----------------------------------------------------------------------------
+
+pub bit_xor-mask-invol : (x : ℕ) → x < 4294967296 → bit_xor (bit_xor x 4294967295) 4294967295 ≡ x
+bit_xor-mask-invol x _ = bit_xor_cancel_right x 4294967295
+
+pub crc32_bit_step-bound : (c : ℕ) → c < 4294967296 → crc32_bit_step c < 4294967296
+crc32_bit_step-bound c hc = go (eqb (bit_and c 1) 1) refl
+  where
+    go : (b : Bool) → eqb (bit_and c 1) 1 ≡ b → crc32_bit_step c < 4294967296
+    go true hb =
+        let h_xor : bit_xor (c / 2) 3988292384 < 2 ^ 32 =
+            bit_xor-lt-two-pow 32 (c / 2) 3988292384 (omega only hc) omega in
+        grind only (hb, h_xor)
+    go false hb = grind only (hb, hc)
+
+pub crc32_byte_step-bound : (c b : ℕ) → c < 4294967296 → b < 256 → crc32_byte_step c b < 4294967296
+crc32_byte_step-bound c b hc hb =
+    let h0 : bit_xor c b < 4294967296 = bit_xor-lt-two-pow 32 c b (omega only hc) (omega only hb) in
+    let h1 = crc32_bit_step-bound _ h0 in
+    let h2 = crc32_bit_step-bound _ h1 in
+    let h3 = crc32_bit_step-bound _ h2 in
+    let h4 = crc32_bit_step-bound _ h3 in
+    let h5 = crc32_bit_step-bound _ h4 in
+    let h6 = crc32_bit_step-bound _ h5 in
+    let h7 = crc32_bit_step-bound _ h6 in
+    crc32_bit_step-bound _ h7
+
+pub crc32_raw_fold-bound :
+    (reg : ℕ) (xs : List ℕ)
+    → reg < 4294967296
+    → all_u8 xs ≡ true
+    → crc32_raw_fold reg xs < 4294967296
+crc32_raw_fold-bound reg [] hreg _ = hreg
+crc32_raw_fold-bound reg (b ∷ rest) hreg hxs =
+    let hb : b < 256 = grind only hxs in
+    let hrest : all_u8 rest ≡ true = grind only hxs in
+    crc32_raw_fold-bound (crc32_byte_step reg b) rest (crc32_byte_step-bound reg b hreg hb) hrest
+
+-- ----------------------------------------------------------------------------
+-- 2. Raw fold concatenation, empty cases, and CRC split theorems
+-- ----------------------------------------------------------------------------
+
+pub crc32_raw_fold-append :
+    (reg : ℕ) (a b : List ℕ)
+    → crc32_raw_fold reg (a ++ b) ≡ crc32_raw_fold (crc32_raw_fold reg a) b
+crc32_raw_fold-append reg [] b = refl
+crc32_raw_fold-append reg (x ∷ xs) b = crc32_raw_fold-append (crc32_byte_step reg x) xs b
+
+pub crc32_spec-empty : crc32_spec [] ≡ 0
+crc32_spec-empty = bit_xor_self 4294967295
+
+pub crc32_update_spec-empty : (c : ℕ) → c < 4294967296 → crc32_update_spec c [] ≡ c
+crc32_update_spec-empty c hc = bit_xor-mask-invol c hc
+
+pub crc32_spec-eq-update-zero : (xs : List ℕ) → crc32_spec xs ≡ crc32_update_spec 0 xs
+crc32_spec-eq-update-zero xs =
+    ap (λ r. bit_xor (crc32_raw_fold r xs) 4294967295) (sym (zero-bit_xor 4294967295))
+
+pub crc32_update_spec-append :
+    (c : ℕ) → c < 4294967296
+    → (a b : List ℕ) → all_u8 a ≡ true
+    → crc32_update_spec c (a ++ b) ≡ crc32_update_spec (crc32_update_spec c a) b
+crc32_update_spec-append c hc a b ha =
+    let reg0 = bit_xor c 4294967295 in
+    let hreg0 : reg0 < 4294967296 = bit_xor-lt-two-pow 32 c 4294967295 (omega only hc) omega in
+    let reg_a = crc32_raw_fold reg0 a in
+    let hreg_a : reg_a < 4294967296 = crc32_raw_fold-bound reg0 a hreg0 ha in
+    let h_invol : bit_xor (bit_xor reg_a 4294967295) 4294967295 ≡ reg_a =
+        bit_xor-mask-invol reg_a hreg_a in
+    ap (λ r. bit_xor r 4294967295) (crc32_raw_fold-append reg0 a b)
+    ∙ ap (λ r. bit_xor (crc32_raw_fold r b) 4294967295) (sym h_invol)
+
+-- The CRC split theorem: CRC32(a ++ b) == update(CRC32(a), b).
+pub crc32_spec-append :
+    (a b : List ℕ) → all_u8 a ≡ true
+    → crc32_spec (a ++ b) ≡ crc32_update_spec (crc32_spec a) b
+crc32_spec-append a b ha =
+    crc32_spec-eq-update-zero (a ++ b)
+    ∙ crc32_update_spec-append 0 omega a b ha
+    ∙ ap (λ c. crc32_update_spec c b) (sym (crc32_spec-eq-update-zero a))
+
+-- Standard IEEE 802.3 check vector: crc32("123456789") == 0xCBF43926 (3421780262).
+pub crc32_spec-check-vector :
+    crc32_spec [ 49, 50, 51, 52, 53, 54, 55, 56, 57 ] ≡ 3421780262
+crc32_spec-check-vector = refl

@@ -1,0 +1,2433 @@
+-- Proofs for crate `shed_zip32` (Slices 1–4).
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Lemmas
+pub mod LayoutLemmas
+pub mod NameLemmas
+pub mod CodecLemmas
+pub mod CrcLemmas
+pub mod RoundTripLemmas
+pub mod WriterLayout
+pub mod ReadbackLayout
+pub mod LocalProgress
+pub mod Lookup
+pub mod SnocFrame
+pub mod Located
+pub mod ProfileLemmas
+
+from Prim.Native.Nat use suc
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_at, drop_next, has_some, take_next
+from Rattle.shed_zip32.crate.needs use
+    codec-parse_pushed_central_then_eocd-returns-clause-ok_fields-goal,
+    codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-err_too_large-goal,
+    codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-ok_complete-goal,
+    codec-parse_pushed_central_then_eocd-returns-in-Err-clause-err_too_large-goal,
+    codec-parse_pushed_central_then_eocd-returns-in-Err-clause-ok_complete-goal,
+    crc-crc32_concat-returns-clause-full-goal,
+    crc-crc32_hasher_split-returns-clause-full-goal,
+    crc-crc32_update-loop-i-preserved-goal,
+    crc-impl-Crc32Hasher-update-returns-clause-fed-goal,
+    layout-impl-LayoutPlan-resolve_local_offset-returns-then-local_offset-offset-clause-exact_resolution-goal,
+    layout-plan_layout-loop-i-preserved-goal,
+    layout-plan_layout-returns-clause-err_fold-goal,
+    layout-plan_layout-returns-clause-ok_fold-goal,
+    layout-plan_layout-returns-in-Err-clause-err_fold-goal,
+    layout-plan_layout-returns-in-Err-clause-ok_complete-goal,
+    name-bytes_eq-returns-clause-iff-goal,
+    name-bytes_eq-returns-then-len-len-clause-spec-goal,
+    name-has_duplicate_names-loop-i-preserved-goal,
+    name-has_duplicate_names-loop-j-preserved-goal,
+    reader-find_index-returns-clause-miss-goal,
+    reader-find_index-returns-clause-spec-goal,
+    reader-find_index-returns-then-bytes_eq-clause-spec-goal,
+    reader-lookup_archive-returns-clause-hit-goal,
+    reader-lookup_archive-returns-clause-miss-goal,
+    reader-lookup_archive-returns-clause-ok-goal,
+    reader-lookup_written-returns-clause-err_iff-goal,
+    reader-lookup_written-returns-clause-hit-goal,
+    reader-lookup_written-returns-clause-miss-goal,
+    reader-lookup_written-returns-clause-ok-goal,
+    reader-get_written-returns-clause-hit-goal,
+    reader-get_written-returns-clause-miss-goal,
+    reader-get_written-returns-in-Err-2-clause-err_iff-goal,
+    reader-get_written-returns-in-Err-2-clause-ok_complete-goal,
+    reader-lookup_written-returns-clause-ok_complete-goal,
+    reader-parse_archive-loop-idx-preserved-goal,
+    reader-parsed_names-loop-i-preserved-goal,
+    reader-parse_archive-returns-clause-ok_agreement-goal,
+    reader-parse_archive-returns-clause-ok_local_first-goal,
+    reader-parse_archive-returns-clause-ok_local_last-goal,
+    reader-parse_archive-returns-clause-ok_local_next-goal,
+    reader-parse_archive-returns-clause-ok_no_dups-goal,
+    reader-parse_archive-returns-in-Err-2-clause-err_iff-goal,
+    reader-parse_archive-returns-in-Err-2-clause-ok_complete-goal,
+    reader-parse_archive-returns-in-Err-3-clause-err_iff-goal,
+    reader-parse_archive-returns-in-Err-3-clause-ok_complete-goal,
+    reader-parse_archive-returns-in-Err-4-clause-err_iff-goal,
+    reader-parse_archive-returns-in-Err-4-clause-ok_complete-goal,
+    reader-parse_archive-returns-in-Err-clause-err_iff-goal,
+    reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-err_iff-goal,
+    reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-cd_offset-lh_size-clause-err_iff-goal,
+    reader-parse_archive-returns-then-cd_offset-lh_size-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-cd_offset-lt30-clause-err_iff-goal,
+    reader-parse_archive-returns-then-cd_offset-lt30-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-crc32-crc32-clause-err_iff-goal,
+    reader-parse_archive-returns-then-crc32-crc32-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-err_iff-goal,
+    reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-eocd_pos-lt46-clause-err_iff-goal,
+    reader-parse_archive-returns-then-eocd_pos-lt46-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-local_offset-local_pos-clause-err_iff-goal,
+    reader-parse_archive-returns-then-local_offset-local_pos-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-name_len-name_len-clause-err_iff-goal,
+    reader-parse_archive-returns-then-name_len-name_len-clause-ok_complete-goal,
+    reader-parse_archive-returns-then-not-bytes_eq-clause-err_iff-goal,
+    reader-parse_archive-returns-then-not-bytes_eq-clause-ok_complete-goal,
+    reader-payload_readback-returns-clause-err_iff-goal,
+    reader-payload_readback-returns-clause-ok_bounds-goal,
+    reader-payload_readback-returns-clause-ok_boundary-goal,
+    reader-payload_readback-returns-clause-ok_complete-goal,
+    reader-payload_readback-returns-clause-ok_offsets-goal,
+    reader-payload_readback-returns-clause-ok_payload-goal,
+    reader-roundtrip_verify-returns-clause-err_iff-goal,
+    reader-roundtrip_verify-returns-clause-ok_complete-goal,
+    reader-roundtrip_verify-returns-clause-ok_crc-goal,
+    reader-roundtrip_verify-returns-clause-ok_names-goal,
+    reader-roundtrip_verify-returns-clause-ok_offsets-goal,
+    reader-roundtrip_verify-returns-clause-ok_payload-goal,
+    reader-roundtrip_verify-returns-clause-ok_roundtrip-goal,
+    reader-stream_roundtrip-loop-i-preserved-goal,
+    reader-stream_roundtrip-returns-clause-err_iff-goal,
+    reader-stream_roundtrip-returns-clause-ok_complete-goal,
+    reader-stream_roundtrip-returns-clause-ok_roundtrip-goal,
+    reader-stream_roundtrip-returns-clause-ok_count-goal,
+    reader-stream_roundtrip-returns-clause-ok_crc-goal,
+    reader-stream_roundtrip-returns-clause-ok_order-goal,
+    reader-stream_roundtrip-returns-clause-ok_offsets-goal,
+    reader-stream_roundtrip-returns-clause-ok_payload-goal,
+    reader-stream_roundtrip-returns-in-Err-clause-err_iff-goal,
+    reader-stream_roundtrip-returns-in-Err-clause-ok_complete-goal,
+    writer-impl-ZipWriter-add-invariant_of-self-2-goal,
+    writer-impl-ZipWriter-finish-returns-clause-len-goal,
+    writer-impl-ZipWriter-finish-returns-clause-ok_names-goal,
+    writer-impl-ZipWriter-finish-returns-clause-ok_offsets-goal,
+    writer-impl-ZipWriter-finish-returns-clause-spec-goal,
+    writer-write_archive-loop-i-preserved-goal,
+    writer-write_archive-returns-clause-ok_bytes-goal,
+    writer-write_archive-returns-clause-ok_central-goal,
+    writer-write_archive-returns-clause-ok_complete-goal,
+    writer-write_archive-returns-clause-ok_eocd-goal,
+    writer-write_archive-returns-clause-ok_fold-goal,
+    writer-write_archive-returns-clause-ok_span-goal,
+    writer-write_archive-returns-in-Err-clause-err_spec-goal,
+    writer-write_archive-returns-in-Err-clause-ok_complete-goal
+from Rattle.shed_zip32.crate.proofs.CodecLemmas use
+    central_header-roundtrip, encode_central_header-len, encode_eocd-len, eocd-roundtrip,
+    read_le16-truncated, read_le32-truncated
+from Rattle.shed_zip32.crate.proofs.CrcLemmas use
+    crc32_raw_fold-append, crc32_spec-append, crc32_spec-empty, crc32_spec-eq-update-zero,
+    crc32_update_spec-append, crc32_update_spec-empty
+from Rattle.shed_zip32.crate.proofs.RoundTripLemmas use
+    all_u8-of-each-item, all_u8-snoc, all_u8_entries-snoc, between_bytes-empty, between_bytes-snoc,
+    encode_archive_spec-len, encode_centrals-snoc, encode_locals-len-sum, encode_locals-snoc,
+    entries_valid_and_fit-empty, entries_valid_and_fit-snoc, has_dups_spec-snoc-false,
+    layout_fold_locals_aux, parse_archive_spec-local-central-agreement,
+    parse_archive_spec-no-dups, parse_entries_from-no-dups,
+    write_entries_err_spec-none-of-valid, write_step_error-none-of-ok,
+    expected_parsed_crcs, expected_parsed_entries-len, expected_parsed_names,
+    expected_parsed_offsets-eq, expected_parsed_payloads
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use
+    get_elem?-map-rev, get_elem?-map-some, layout_fold-append, layout_fold_err-append-some,
+    layout_fold_err-none-of-fold-some, layout_fold_err-some-implies-fold-none,
+    layout_fold_matches_pairs-iff, map-append, prefix_inv-empty, prefix_inv-local_offset-unique,
+    prefix_inv-push, take-all, take-drop-id
+from Rattle.shed_zip32.crate.proofs.NameLemmas use
+    bytes_eq_spec-iff, bytes_eq_spec-len-ne, bytes_eq_spec-sym
+from Rattle.shed_zip32.crate.proofs.WriterLayout use
+    encode_archive-central-record, encode_archive-eocd-suffix, encode_archive-len-written,
+    encode_archive-local-span, encode_archive-prefix, prefix-slice-len
+from Rattle.shed_zip32.crate.proofs.ReadbackLayout use
+    parsed-offsets-as-specs, parsed-payloads-as-specs, payload-span-last-boundary,
+    payload-span-last-eocd, payload-span-next-offset, written-payload-span
+from Rattle.shed_zip32.crate.proofs.LocalProgress use
+    encoded-parse-recovers, index-of-some, parse_archive_spec-adjacent, parse_archive_spec-first-offset,
+    parse_archive_spec-last-end, parsed_spec-data-len, parsed_spec-name-len, parsed_spec-offset,
+    parsed_specs-at, parsed_specs-len, recovered-next-is-span-end
+from Rattle.shed_zip32.crate.proofs.Lookup use
+    between_bytes-whole, bytes_eq_spec-ne-of-false, expected-name-of-pair,     expected-witness-of-pair, find_pair_index-of-parsed,
+    find_parsed_index-hit, find_parsed_index-none,
+    expected-pair-at, find_parsed_index-sound, find_parsed_index-specs-eq, parsed-name-of-specs-eq,
+    parsed_crc_at-some, parsed_payload_at-some, parsed_names_of-snoc
+from Rattle.shed_zip32.specs use
+    EocdSpec, LayoutState, ParsedEntrySpec, PlacedSpec, advance_state, all_u8, all_u8_entries,
+    between_bytes, bytes_eq_spec, central_header_spec_of, contains_bytes_spec, crc32_byte_step,
+    crc32_raw_fold, crc32_spec, crc32_update_spec, dim_pair, dims_to_pairs, encode_archive_spec, encode_central_entry,
+    encode_central_header, encode_centrals, encode_eocd, encode_local_entry, encode_locals, entries_valid_and_fit,
+    find_pair_index, find_parsed_index,
+    entry_pair, entry_pairs, eocd_spec_of, expected_parsed_entries, expected_parsed_offsets,
+    has_dups_spec, headers_agree, LocalCentralAgreement,
+    central_record_len, central_record_pos, layout_fold, layout_fold_err, layout_fold_from_zero,
+    layout_fold_matches_pairs, prefix_local_offset,
+    local_header_spec_of, mk_placed,
+    pair_crcs, pair_dim, pair_dims, pair_name, pair_names, pair_payloads,
+    payload_span_end, payload_span_start,
+    parse_archive_spec, parse_central_header_spec,
+    parse_entries_from, parse_eocd_spec, parsed_crc_at, parsed_crcs_of, parsed_names_of, parsed_offsets_of,
+    parsed_payload_at,
+    parsed_payloads_of, parsed_spec_crcs, parsed_spec_name, parsed_spec_names, parsed_spec_of,
+    parsed_spec_payloads,
+    parsed_spec_offset, parsed_spec_offsets, parsed_specs_of,
+    placed_spec_of, placed_specs_of, state_of, step_error, step_fits, valid_name,
+    write_entries_err_from, write_entries_err_spec, write_step_error
+from Rattle.shed_zip32.types use error-Error, limits-PlacedEntry, reader-ParsedEntry
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_xor, drop, eqb, false, leb, length, ltb, refl, take, true, ℕ,
+    ◌%◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use drop_of_length-le, elements, get_elem?, length-map, lengths
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, sym, ◌∙◌
+
+pub bit_and-255 : (n : ℕ) → bit_and n 255 ≡ n % 256
+bit_and-255 n = bit_and-two-pow-sub-one 8 n
+
+pub ruleset default_tactic = (
+    auto,
+    append-nil,
+    append_assoc,
+    lengths,
+    length-map,
+    map-append,
+    take-all,
+    take-drop-id,
+    take_next,
+    drop_next,
+    drop_of_length-le,
+    prefix_inv-empty,
+    prefix_inv-push,
+    bit_and-255,
+    read_le16-truncated,
+    read_le32-truncated,
+    bytes_eq_spec-sym,
+    crc32_raw_fold-append,
+    crc32_spec-empty,
+    crc32_spec-eq-update-zero,
+    crc32_update_spec-empty,
+    all_u8-snoc,
+    all_u8_entries-snoc,
+    between_bytes-empty,
+    between_bytes-snoc,
+    encode_archive_spec-len,
+    encode_centrals-snoc,
+    encode_locals-snoc,
+    entries_valid_and_fit-empty,
+    has_dups_spec-snoc-false
+)
+
+-- 1. `LayoutPlan::resolve_local_offset` exact resolution via `prefix_inv-local_offset-unique`.
+pub layout-impl-LayoutPlan-resolve_local_offset-returns-then-local_offset-offset-clause-exact_resolution {𝓁} :
+    layout-impl-LayoutPlan-resolve_local_offset-returns-then-local_offset-offset-clause-exact_resolution-goal {𝓁}
+layout-impl-LayoutPlan-resolve_local_offset-returns-then-local_offset-offset-clause-exact_resolution known k e hk heq =
+    let inv = known.ranges.self-invariant.ok in
+    let h_deref = known.deref.ensures.value in
+    let h_at_i : get_elem? known.args.self.now.entries known.loop-i.i ≡ Some known.element-value.value =
+        grind only (h_deref, known.element-value.is, elements) in
+    let hi_spec = get_elem?-map-some placed_spec_of known.args.self.now.entries known.loop-i.i known.element-value.value h_at_i in
+    let hk_spec = get_elem?-map-some placed_spec_of known.args.self.now.entries k e hk in
+    let off_eq : (placed_spec_of known.element-value.value).local_offset ≡ (placed_spec_of e).local_offset =
+        grind only (known.local_offset.ensures.value, known.if-local_offset-offset.is, heq) in
+    let idx_eq : known.loop-i.i ≡ k =
+        prefix_inv-local_offset-unique inv known.loop-i.i k (placed_spec_of known.element-value.value) (placed_spec_of e) hi_spec hk_spec off_eq in
+    ap Some idx_eq
+
+-- 2. `plan_layout` loop invariant preservation on `Ok`.
+pub layout-plan_layout-loop-i-preserved {𝓁} : layout-plan_layout-loop-i-preserved-goal {𝓁}
+layout-plan_layout-loop-i-preserved known =
+    let ds = dims_to_pairs known.args.dims.now in
+    let n = known.name_len.result in
+    let d = known.data_len.result in
+    let ok_e = known.push.ensures.ok_push known.in-Ok.field-0 known.in-Ok.is in
+    let fits : step_fits known.loop-i.plan.cursor.count known.loop-i.plan.cursor.local_end known.loop-i.plan.cursor.central_len n d ≡ true = ok_e.0 in
+    let h_dim : get_elem? ds known.loop-i.i ≡ Some (n, d) =
+        let raw = get_elem?-map-some dim_pair known.args.dims.now known.loop-i.i known.element-dims.value known.element-dims.is in
+        grind only (raw, known.name_len.ensures.value, known.data_len.ensures.value) in
+    let h_take : take known.i.result ds ≡ take known.loop-i.i ds ++ [ (n, d) ] =
+        ap (λ k. take k ds) known.i.is ∙ take_next ds known.loop-i.i {x = (n, d)} h_dim in
+    let s1 : LayoutState = state_of known.loop-i.plan.cursor in
+    let s2 : LayoutState = advance_state s1 n d in
+    let placed : PlacedSpec = mk_placed s1 n d in
+    let h_step : layout_fold s1 [ (n, d) ] ≡ Some (s2, [ placed ]) = grind only fits in
+    let h_comp : layout_fold (0, 0, 0) (take known.loop-i.i ds ++ [ (n, d) ]) ≡ Some (s2, placed_specs_of known.loop-i.plan.entries ++ [ placed ]) =
+        layout_fold-append (0, 0, 0) s1 s2 (take known.loop-i.i ds) [ (n, d) ] (placed_specs_of known.loop-i.plan.entries) [ placed ] known.loop-i.invariant.1 h_step in
+    let h_state : s2 ≡ state_of known.borrow-push.new.cursor =
+        grind only (ok_e.2, ok_e.4, ok_e.5) in
+    let h_placed : placed ≡ placed_spec_of known.in-Ok.field-0 =
+        grind only (ok_e.11, ok_e.12, ok_e.13, ok_e.14, ok_e.15, ok_e.16, ok_e.17, ok_e.18, ok_e.19, ok_e.4, ok_e.5) in
+    let h_list : placed_specs_of known.loop-i.plan.entries ++ [ placed ] ≡ placed_specs_of known.borrow-push.new.entries =
+        grind only (ok_e.1, map-append placed_spec_of known.loop-i.plan.entries [ known.in-Ok.field-0 ], h_placed) in
+    let h_fold : layout_fold_from_zero (take known.i.result ds) ≡ Some (state_of known.borrow-push.new.cursor, placed_specs_of known.borrow-push.new.entries) =
+        ap layout_fold_from_zero h_take ∙ h_comp ∙ grind only (h_state, h_list) in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is), h_fold)
+
+-- Helper: any error from `LayoutPlan::push` implies `step_error ≡ Some err`.
+private_step_error_eq_some :
+    {c l m n d : ℕ} {res : Result limits-PlacedEntry error-Error} {err : error-Error}
+    → res ≡ Err err
+    → (step_fits c l m n d ≡ true → (e : limits-PlacedEntry) × (res ≡ Ok e))
+    → (65534 ≤ c → res ≡ Err error-Error.TooManyEntries)
+    → ((c < 65534) × (65535 < n) → res ≡ Err error-Error.NameTooLong)
+    → ((c < 65534) × (n ≤ 65535) × (step_fits c l m n d ≡ false) → res ≡ Err error-Error.TooLarge)
+    → step_error c l m n d ≡ Some err
+private_step_error_eq_some {c} {l} {m} {n} {d} {res} {err} h_err ok_comp h_tm_b h_nl_b h_tl_b =
+    go1 (leb 65534 c) refl
+  where
+    go1 : (b1 : Bool) → leb 65534 c ≡ b1 → step_error c l m n d ≡ Some err
+    go1 true hb1 =
+        let e1 : res ≡ Err error-Error.TooManyEntries = h_tm_b (grind only hb1) in
+        let eq : err ≡ error-Error.TooManyEntries = grind only (h_err, e1) in
+        grind only (hb1, eq)
+    go1 false hb1 =
+        go2 (ltb 65535 n) refl hb1 (grind only hb1)
+      where
+        go2 : (b2 : Bool) → ltb 65535 n ≡ b2 → leb 65534 c ≡ false → c < 65534 → step_error c l m n d ≡ Some err
+        go2 true hb2 hb1' c_lt =
+            let e2 : res ≡ Err error-Error.NameTooLong = h_nl_b (c_lt, grind only hb2) in
+            let eq : err ≡ error-Error.NameTooLong = grind only (h_err, e2) in
+            grind only (hb1', hb2, eq)
+        go2 false hb2 hb1' c_lt =
+            go3 (step_fits c l m n d) refl hb1' c_lt hb2 (grind only hb2)
+          where
+            go3 : (b3 : Bool) → step_fits c l m n d ≡ b3 → leb 65534 c ≡ false → c < 65534 → ltb 65535 n ≡ false → n ≤ 65535 → step_error c l m n d ≡ Some err
+            go3 true hb3 _ _ _ _ =
+                absurd (grind only (h_err, (ok_comp hb3).1))
+            go3 false hb3 hb1'' c_lt' hb2' n_le =
+                let e3 : res ≡ Err error-Error.TooLarge = h_tl_b (c_lt', n_le, hb3) in
+                let eq : err ≡ error-Error.TooLarge = grind only (h_err, e3) in
+                grind only (hb1'', hb2', hb3, eq)
+
+-- 3. `plan_layout` returns `Err`: exact error variant iff `layout_fold_err_from_zero dims.now ≡ Some err`.
+pub layout-plan_layout-returns-in-Err-clause-err_fold {𝓁} :
+    layout-plan_layout-returns-in-Err-clause-err_fold-goal {𝓁}
+layout-plan_layout-returns-in-Err-clause-err_fold known err =
+    let ds = dims_to_pairs known.args.dims.now in
+    let n = known.name_len.result in
+    let d = known.data_len.result in
+    let c = known.loop-i.plan.cursor.count in
+    let l = known.loop-i.plan.cursor.local_end in
+    let m = known.loop-i.plan.cursor.central_len in
+    let h_se : step_error c l m n d ≡ Some known.in-Err.field-0 =
+        private_step_error_eq_some {c = c} {l = l} {m = m} {n = n} {d = d}
+            known.in-Err.is
+            known.push.ensures.ok_complete
+            known.push.ensures.err_too_many.1
+            known.push.ensures.err_name_too_long.1
+            known.push.ensures.err_too_large.1 in
+    let h_dim : get_elem? ds known.loop-i.i ≡ Some (n, d) =
+        let raw = get_elem?-map-some dim_pair known.args.dims.now known.loop-i.i known.element-dims.value known.element-dims.is in
+        grind only (raw, known.name_len.ensures.value, known.data_len.ensures.value) in
+    let h_drop : drop known.loop-i.i ds ≡ (n, d) ∷ drop (suc known.loop-i.i) ds =
+        drop_at ds known.loop-i.i h_dim in
+    let s1 : LayoutState = state_of known.loop-i.plan.cursor in
+    let h_tail_err : layout_fold_err s1 (drop known.loop-i.i ds) ≡ Some known.in-Err.field-0 =
+        ap (layout_fold_err s1) h_drop ∙ grind only h_se in
+    let h_all_err : layout_fold_err (0, 0, 0) (take known.loop-i.i ds ++ drop known.loop-i.i ds) ≡ Some known.in-Err.field-0 =
+        layout_fold_err-append-some (0, 0, 0) s1 (take known.loop-i.i ds) (drop known.loop-i.i ds) (placed_specs_of known.loop-i.plan.entries) known.in-Err.field-0 known.loop-i.invariant.1 h_tail_err in
+    let h_fold_err : layout_fold_err (0, 0, 0) ds ≡ Some known.in-Err.field-0 =
+        ap (layout_fold_err (0, 0, 0)) (sym (take-drop-id ds known.loop-i.i)) ∙ h_all_err in
+    (λ h_eq.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only h_eq in
+        grind only (h_fold_err, eq_err),
+     λ h_spec.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only (h_fold_err, h_spec) in
+        ap Err eq_err)
+
+-- 4. `plan_layout` returns `Err`: contradicts `layout_fold_succeeds dims.now ≡ true`.
+pub layout-plan_layout-returns-in-Err-clause-ok_complete {𝓁} :
+    layout-plan_layout-returns-in-Err-clause-ok_complete-goal {𝓁}
+layout-plan_layout-returns-in-Err-clause-ok_complete known ht =
+    let h_err = (layout-plan_layout-returns-in-Err-clause-err_fold known known.in-Err.field-0).0 refl in
+    let h_none = layout_fold_err-some-implies-fold-none (0, 0, 0) (dims_to_pairs known.args.dims.now) known.in-Err.field-0 h_err in
+    absurd (grind only (ht, h_none))
+
+-- 5. `plan_layout` returns `Ok`: exact match to `layout_fold_from_zero`.
+pub layout-plan_layout-returns-clause-ok_fold {𝓁} :
+    layout-plan_layout-returns-clause-ok_fold-goal {𝓁}
+layout-plan_layout-returns-clause-ok_fold known p hp =
+    let ds = dims_to_pairs known.args.dims.now in
+    let len_eq : length ds ≡ length known.args.dims.now = length-map known.args.dims.now dim_pair in
+    let h_take : take known.loop-i.i ds ≡ ds =
+        take-all ds known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_p : p ≡ known.loop-i.plan = grind only hp in
+    let h_fold : layout_fold_from_zero ds ≡ Some (state_of p.cursor, placed_specs_of p.entries) =
+        ap layout_fold_from_zero (sym h_take) ∙ known.loop-i.invariant.1 ∙ grind only h_p in
+    (layout_fold_matches_pairs-iff ds (state_of p.cursor) (placed_specs_of p.entries)).1 h_fold
+
+-- 6. `plan_layout` returns `Ok`: `layout_fold_err_from_zero dims.now ≡ None`, so `↔` holds vacuously.
+pub layout-plan_layout-returns-clause-err_fold {𝓁} :
+    layout-plan_layout-returns-clause-err_fold-goal {𝓁}
+layout-plan_layout-returns-clause-err_fold known err =
+    let ds = dims_to_pairs known.args.dims.now in
+    let len_eq : length ds ≡ length known.args.dims.now = length-map known.args.dims.now dim_pair in
+    let h_take : take known.loop-i.i ds ≡ ds =
+        take-all ds known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_fold : layout_fold (0, 0, 0) ds ≡ Some (state_of known.loop-i.plan.cursor, placed_specs_of known.loop-i.plan.entries) =
+        ap layout_fold_from_zero (sym h_take) ∙ known.loop-i.invariant.1 in
+    let h_none : layout_fold_err (0, 0, 0) ds ≡ None =
+        layout_fold_err-none-of-fold-some (0, 0, 0) (state_of known.loop-i.plan.cursor) ds (placed_specs_of known.loop-i.plan.entries) h_fold in
+    (λ h_eq. absurd (grind only h_eq),
+     λ h_spec. absurd (grind only (h_none, h_spec)))
+
+-- 7. `name::bytes_eq` length mismatch and exact equality iff.
+pub name-bytes_eq-returns-then-len-len-clause-spec {𝓁} :
+    name-bytes_eq-returns-then-len-len-clause-spec-goal {𝓁}
+name-bytes_eq-returns-then-len-len-clause-spec known =
+    sym (bytes_eq_spec-len-ne known.args.a.now known.args.b.now
+        (λ eq. known.if-len-len.is (known.len.ensures.value ∙ eq ∙ sym known.len-2.ensures.value)))
+
+pub name-bytes_eq-returns-clause-iff {𝓁} :
+    name-bytes_eq-returns-clause-iff-goal {𝓁}
+name-bytes_eq-returns-clause-iff known =
+    let h_len : length known.args.a.now ≡ length known.args.b.now =
+        sym known.len.ensures.value ∙ known.if-len-len.is ∙ known.len-2.ensures.value in
+    let h_da : drop known.loop-i.i known.args.a.now ≡ [] =
+        drop_of_length-le known.args.a.now (omega only (known.loop-i-test.is, known.len-3.ensures.value)) in
+    let h_db : drop known.loop-i.i known.args.b.now ≡ [] =
+        drop_of_length-le known.args.b.now (omega only (known.loop-i-test.is, known.len-3.ensures.value, h_len)) in
+    let h_eq_bool : bytes_eq_spec known.args.a.now known.args.b.now ≡ true =
+        known.loop-i.invariant.1 ∙ rw h_da (rw h_db refl) in
+    let h_eq : known.args.a.now ≡ known.args.b.now =
+        (bytes_eq_spec-iff known.args.a.now known.args.b.now).0 h_eq_bool in
+    (λ _. h_eq, λ _. refl)
+
+-- 8. `name::has_duplicate_names` inner & outer loop preservation.
+pub name-has_duplicate_names-loop-j-preserved {𝓁} :
+    name-has_duplicate_names-loop-j-preserved-goal {𝓁}
+name-has_duplicate_names-loop-j-preserved known =
+    let h_inv = known.loop-j.invariant in
+    (h_inv.0,
+     omega only (h_inv.1, known.j-2.is),
+     omega only (known.loop-j-test.is, known.len-2.ensures.value, known.j-2.is),
+     λ x hx.
+         let h_eq_x : x ≡ known.as_slice.result.now =
+             grind only (hx, known.element-names.is, known.as_slice.ensures.value) in
+         let h_drop : drop known.loop-j.j known.args.names.now ≡ known.as_slice-2.result.now ∷ drop known.j-2.result known.args.names.now =
+             drop_next known.args.names.now known.loop-j.j known.element-names-2.is
+             ∙ ap (λ t. t ∷ drop (known.loop-j.j + 1) known.args.names.now) (sym known.as_slice-2.ensures.value)
+             ∙ ap (λ k. known.as_slice-2.result.now ∷ drop k known.args.names.now) (sym known.j-2.is) in
+         let h_false : bytes_eq_spec known.as_slice-2.result.now x ≡ false =
+             bytes_eq_spec-sym known.as_slice-2.result.now x
+             ∙ ap (λ t. bytes_eq_spec t known.as_slice-2.result.now) h_eq_x
+             ∙ sym known.bytes_eq.ensures.spec
+             ∙ known.if-bytes_eq.is in
+         h_inv.3 x hx ∙ grind only (h_drop, h_false))
+
+pub name-has_duplicate_names-loop-i-preserved {𝓁} :
+    name-has_duplicate_names-loop-i-preserved-goal {𝓁}
+name-has_duplicate_names-loop-i-preserved known =
+    let h_j = known.loop-j.invariant in
+    let h_i_lt : known.loop-i.i < length known.args.names.now = h_j.0 in
+    let ex = has_some known.args.names.now known.loop-i.i h_i_lt in
+    let h_dn : drop known.loop-j.j known.args.names.now ≡ [] =
+        drop_of_length-le known.args.names.now (omega only (known.loop-j-test.is, known.len-2.ensures.value)) in
+    let h_step : has_dups_spec known.args.names.now ≡ has_dups_spec (drop known.i.result known.args.names.now) =
+        h_j.3 ex.0 ex.1
+        ∙ grind only (h_dn, known.i.is) in
+    (omega only (h_i_lt, known.i.is), h_step)
+
+-- 9. `crc::crc32_update` loop preservation.
+pub crc-crc32_update-loop-i-preserved {𝓁} : crc-crc32_update-loop-i-preserved-goal {𝓁}
+crc-crc32_update-loop-i-preserved known =
+    let xs = known.args.bytes.now in
+    let i = known.loop-i.i in
+    let b = known.element-bytes.value in
+    let h_take : take known.i.result xs ≡ take i xs ++ [ b ] =
+        ap (λ k. take k xs) known.i.is ∙ take_next xs i known.element-bytes.is in
+    let reg0 = bit_xor known.args.crc 4294967295 in
+    let h_fold : crc32_raw_fold reg0 (take known.i.result xs) ≡ crc32_byte_step known.loop-i.reg b =
+        ap (crc32_raw_fold reg0) h_take
+        ∙ crc32_raw_fold-append reg0 (take i xs) [ b ]
+        ∙ ap (λ r. crc32_raw_fold r [ b ]) (sym known.loop-i.invariant.1) in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is),
+     known.crc32_step_byte-reg.ensures.value ∙ sym h_fold)
+
+-- ----------------------------------------------------------------------------
+-- 10. `writer::ZipWriter::add` invariant preservation.
+-- ----------------------------------------------------------------------------
+pub writer-impl-ZipWriter-add-invariant_of-self-2 {𝓁} :
+    writer-impl-ZipWriter-add-invariant_of-self-2-goal {𝓁}
+writer-impl-ZipWriter-add-invariant_of-self-2 known =
+    let inv = known.ranges.self-invariant.ok in
+    let es = inv.0 in
+    let nm = known.args.name.now in
+    let dt = known.args.data.now in
+    let es' = es ++ [ (nm, dt) ] in
+    let val_ok = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok.is in
+    let h_vn = val_ok.0 in
+    let h_nd = ap (λ xs. contains_bytes_spec xs nm) (sym known.as_slice.ensures.value) ∙ val_ok.1 in
+    let ok_p = known.push.ensures.ok_push known.in-Ok-push.field-0 known.in-Ok-push.is in
+    let h_fits = ap (λ k. step_fits known.args.self.old.plan.cursor.count known.args.self.old.plan.cursor.local_end known.args.self.old.plan.cursor.central_len k (length dt)) (sym known.len.ensures.value)
+        ∙ ap (λ k. step_fits known.args.self.old.plan.cursor.count known.args.self.old.plan.cursor.local_end known.args.self.old.plan.cursor.central_len known.len.result k) (sym known.len-2.ensures.value)
+        ∙ ok_p.0 in
+    let h_fold : layout_fold (0, 0, 0) (pair_dims es) ≡ Some (state_of known.args.self.old.plan.cursor, placed_specs_of known.args.self.old.plan.entries) =
+        (layout_fold_matches_pairs-iff (pair_dims es) (state_of known.args.self.old.plan.cursor) (placed_specs_of known.args.self.old.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux es 0 0 0 (state_of known.args.self.old.plan.cursor) (placed_specs_of known.args.self.old.plan.entries) h_fold in
+    let h_u8_nm = known.push_slice.ensures.value.1 in
+    let h_u8_dt = known.push_slice-2.ensures.value.1 in
+    let lh_f = known.deterministic.ensures.ok_fields known.in-Ok-deterministic.field-0 known.in-Ok-deterministic.is in
+    let ch_f = known.deterministic-2.ensures.ok_fields known.in-Ok-deterministic-2.field-0 known.in-Ok-deterministic-2.is in
+    let h_loc_eq : known.borrow-push_slice-2.new ≡ encode_locals es' =
+        known.push_slice-2.ensures.value.0
+        ∙ ap (λ b. b ++ dt) known.push_slice.ensures.value.0
+        ∙ ap (λ b. (b ++ nm) ++ dt) known.push_local_header.ensures.value
+        ∙ grind only (inv.3, lh_f, known.crc32-crc.ensures.spec, known.size.is, known.len-3.ensures.value, known.name_len.is, known.len-4.ensures.value, append_assoc, encode_locals-snoc) in
+    let h_cen_eq : known.borrow-push_slice-3.new ≡ encode_centrals es' =
+        known.push_slice-3.ensures.value.0
+        ∙ ap (λ b. b ++ nm) known.push_central_header.ensures.value
+        ∙ grind only (inv.4, ch_f, h_lens.1, known.crc32-crc.ensures.spec, known.size.is, known.len-3.ensures.value, known.name_len.is, known.len-4.ensures.value, known.local_offset-2.is, known.local_offset.ensures.value, ok_p.12, append_assoc, encode_centrals-snoc) in
+    let h_names_eq : known.borrow-push-2.new ≡ pair_names es' =
+        known.push-2.ensures.value
+        ∙ grind only (inv.2, known.copy_slice.ensures.value.0, map-append pair_name es [ (nm, dt) ]) in
+    let h_u8_eq : all_u8_entries es' ≡ true =
+        all_u8_entries-snoc es nm dt inv.1 h_u8_nm h_u8_dt in
+    let h_ev_eq : entries_valid_and_fit es' ≡ true =
+        entries_valid_and_fit-snoc es nm dt
+            (state_of known.args.self.old.plan.cursor)
+            (placed_specs_of known.args.self.old.plan.entries)
+            inv.5
+            h_fold
+            h_vn
+            (ap (λ xs. contains_bytes_spec xs nm) (sym inv.2) ∙ h_nd)
+            h_fits in
+    let s1 : LayoutState = state_of known.args.self.old.plan.cursor in
+    let s2 : LayoutState = advance_state s1 (length nm) (length dt) in
+    let placed : PlacedSpec = mk_placed s1 (length nm) (length dt) in
+    let h_step : layout_fold s1 [ (length nm, length dt) ] ≡ Some (s2, [ placed ]) =
+        grind only h_fits in
+    let h_comp = layout_fold-append (0, 0, 0) s1 s2 (pair_dims es) [ (length nm, length dt) ] (placed_specs_of known.args.self.old.plan.entries) [ placed ] h_fold h_step in
+    let h_lfm_eq : layout_fold_matches_pairs (pair_dims es') (state_of known.borrow-push.new.cursor) (placed_specs_of known.borrow-push.new.entries) ≡ true =
+        let h_pd = map-append pair_dim es [ (nm, dt) ] in
+        let h_pe = map-append placed_spec_of known.args.self.old.plan.entries [ known.in-Ok-push.field-0 ] in
+        let h_s2 : s2 ≡ state_of known.borrow-push.new.cursor =
+            grind only (ok_p.2, ok_p.4, ok_p.5, known.len.ensures.value, known.len-2.ensures.value) in
+        let h_pl : placed ≡ placed_spec_of known.in-Ok-push.field-0 =
+            grind only (ok_p.11, ok_p.12, ok_p.13, ok_p.14, ok_p.15, ok_p.16, ok_p.17, ok_p.18, ok_p.19, ok_p.4, ok_p.5, known.len.ensures.value, known.len-2.ensures.value) in
+        let h_ps : placed_specs_of known.args.self.old.plan.entries ++ [ placed ] ≡ placed_specs_of known.borrow-push.new.entries =
+            grind only (ok_p.1, h_pe, h_pl) in
+        (layout_fold_matches_pairs-iff (pair_dims es') (state_of known.borrow-push.new.cursor) (placed_specs_of known.borrow-push.new.entries)).1
+            (ap (λ ds. layout_fold (0, 0, 0) ds) h_pd ∙ h_comp ∙ grind only (h_s2, h_ps)) in
+    record { ok = (es', h_u8_eq, h_names_eq, h_loc_eq, h_cen_eq, h_ev_eq, h_lfm_eq) }
+
+-- ----------------------------------------------------------------------------
+-- 11. `writer::ZipWriter::finish` length and archive-spec contracts.
+-- ----------------------------------------------------------------------------
+pub writer-impl-ZipWriter-finish-returns-clause-len {𝓁} :
+    writer-impl-ZipWriter-finish-returns-clause-len-goal {𝓁}
+writer-impl-ZipWriter-finish-returns-clause-len known =
+    let geom = known.geometry-geom.ensures.value in
+    let inv = known.ranges.self-invariant.ok in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims inv.0) (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux inv.0 0 0 0 (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries) h_fold in
+    let h_eocd_len = encode_eocd-len known.in-Ok.field-0.entry_count known.in-Ok.field-0.cd_size known.in-Ok.field-0.cd_offset in
+    let h_out_len : length known.borrow-push_eocd.new ≡ known.args.self.plan.cursor.local_end + known.args.self.plan.cursor.central_len + 22 =
+        grind only (known.push_eocd.ensures.value, known.push_slice.ensures.value.0, known.as_slice.ensures.value, inv.3, inv.4, h_lens.1, h_lens.2, h_eocd_len, lengths) in
+    (h_out_len, omega only (h_out_len, geom.4, geom.5))
+
+pub writer-impl-ZipWriter-finish-returns-clause-spec {𝓁} :
+    writer-impl-ZipWriter-finish-returns-clause-spec-goal {𝓁}
+writer-impl-ZipWriter-finish-returns-clause-spec known =
+    let inv = known.ranges.self-invariant.ok in
+    let es = inv.0 in
+    let geom = known.geometry-geom.ensures.value in
+    let eocd = known.new.ensures.ok_fields known.in-Ok.field-0 known.in-Ok.is in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims es) (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux es 0 0 0 (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries) h_fold in
+    let h_cnt : known.in-Ok.field-0.entry_count ≡ length es =
+        omega only (eocd.0, known.entry_count.ensures.value, geom.0, h_lens.0) in
+    let h_cds : known.in-Ok.field-0.cd_size ≡ length (encode_centrals es) =
+        omega only (eocd.1, known.cd_size.ensures.value, geom.2, h_lens.2) in
+    let h_cdo : known.in-Ok.field-0.cd_offset ≡ length (encode_locals es) =
+        omega only (eocd.2, known.cd_offset.ensures.value, geom.1, h_lens.1) in
+    let h_eq : known.borrow-push_eocd.new ≡ encode_archive_spec es =
+        known.push_eocd.ensures.value
+        ∙ ap (λ b. b ++ encode_eocd known.in-Ok.field-0.entry_count known.in-Ok.field-0.cd_size known.in-Ok.field-0.cd_offset) known.push_slice.ensures.value.0
+        ∙ grind only (known.as_slice.ensures.value, inv.3, inv.4, h_cnt, h_cds, h_cdo, append_assoc) in
+    (es, inv.1, inv.5, h_eq)
+
+pub writer-impl-ZipWriter-finish-returns-clause-ok_names {𝓁} :
+    writer-impl-ZipWriter-finish-returns-clause-ok_names-goal {𝓁}
+writer-impl-ZipWriter-finish-returns-clause-ok_names known =
+    let inv = known.ranges.self-invariant.ok in
+    let es = inv.0 in
+    let geom = known.geometry-geom.ensures.value in
+    let eocd = known.new.ensures.ok_fields known.in-Ok.field-0 known.in-Ok.is in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims es) (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux es 0 0 0 (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries) h_fold in
+    let h_cnt : known.in-Ok.field-0.entry_count ≡ length es =
+        omega only (eocd.0, known.entry_count.ensures.value, geom.0, h_lens.0) in
+    let h_cds : known.in-Ok.field-0.cd_size ≡ length (encode_centrals es) =
+        omega only (eocd.1, known.cd_size.ensures.value, geom.2, h_lens.2) in
+    let h_cdo : known.in-Ok.field-0.cd_offset ≡ length (encode_locals es) =
+        omega only (eocd.2, known.cd_offset.ensures.value, geom.1, h_lens.1) in
+    let h_eq : known.borrow-push_eocd.new ≡ encode_archive_spec es =
+        known.push_eocd.ensures.value
+        ∙ ap (λ b. b ++ encode_eocd known.in-Ok.field-0.entry_count known.in-Ok.field-0.cd_size known.in-Ok.field-0.cd_offset) known.push_slice.ensures.value.0
+        ∙ grind only (known.as_slice.ensures.value, inv.3, inv.4, h_cnt, h_cds, h_cdo, append_assoc) in
+    (es, sym inv.2, h_eq)
+
+pub writer-impl-ZipWriter-finish-returns-clause-ok_offsets {𝓁} :
+    writer-impl-ZipWriter-finish-returns-clause-ok_offsets-goal {𝓁}
+writer-impl-ZipWriter-finish-returns-clause-ok_offsets known es i nm dt h_names h_local h_central h_bytes hget =
+    let inv = known.ranges.self-invariant.ok in
+    let geom = known.geometry-geom.ensures.value in
+    let eocd = known.new.ensures.ok_fields known.in-Ok.field-0 known.in-Ok.is in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims inv.0) (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux inv.0 0 0 0 (state_of known.args.self.plan.cursor) (placed_specs_of known.args.self.plan.entries) h_fold in
+    let h_len_es : length es ≡ length inv.0 =
+        sym (length-map es pair_name) ∙ ap length h_names ∙ ap length inv.2 ∙ length-map inv.0 pair_name in
+    let h_cnt : known.in-Ok.field-0.entry_count ≡ length es =
+        omega only (eocd.0, known.entry_count.ensures.value, geom.0, h_lens.0, h_len_es) in
+    let h_cds : known.in-Ok.field-0.cd_size ≡ length (encode_centrals es) =
+        omega only (eocd.1, known.cd_size.ensures.value, geom.2, h_lens.2, ap length inv.4, ap length h_central) in
+    let h_cdo : known.in-Ok.field-0.cd_offset ≡ length (encode_locals es) =
+        omega only (eocd.2, known.cd_offset.ensures.value, geom.1, h_lens.1, ap length inv.3, ap length h_local) in
+    let h_eq : known.borrow-push_eocd.new ≡ encode_archive_spec es =
+        known.push_eocd.ensures.value
+        ∙ ap (λ b. b ++ encode_eocd known.in-Ok.field-0.entry_count known.in-Ok.field-0.cd_size known.in-Ok.field-0.cd_offset) known.push_slice.ensures.value.0
+        ∙ grind only (known.as_slice.ensures.value, h_local, h_central, h_cnt, h_cds, h_cdo, append_assoc) in
+    ap (λ b. between_bytes b (central_record_pos es i) (central_record_pos es i + central_record_len (length nm)))
+        h_eq
+    ∙ encode_archive-central-record es i nm dt hget
+
+-- ----------------------------------------------------------------------------
+-- 12. `writer::write_archive` contracts and loop preservation.
+-- ----------------------------------------------------------------------------
+pub writer-write_archive-returns-in-Err-clause-err_spec {𝓁} :
+    writer-write_archive-returns-in-Err-clause-err_spec-goal {𝓁}
+writer-write_archive-returns-in-Err-clause-err_spec known err =
+    let es = entry_pairs known.args.entries.now in
+    let i = known.loop-i.i in
+    let nm = known.name.result.now in
+    let dt = known.data.result.now in
+    let h_pair : get_elem? es i ≡ Some (nm, dt) =
+        let raw = get_elem?-map-some entry_pair known.args.entries.now i known.element-entries.value known.element-entries.is in
+        grind only (raw, known.name.ensures.value, known.data.ensures.value) in
+    let h_drop = drop_at es i h_pair in
+    let h_step = (known.add.ensures.err_spec known.in-Err.field-0).0 known.in-Err.is in
+    let h_we : write_entries_err_spec es ≡ Some known.in-Err.field-0 =
+        known.loop-i.invariant.7
+        ∙ ap (write_entries_err_from (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names) h_drop
+        ∙ grind only h_step in
+    (λ h_eq.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only h_eq in
+        h_we ∙ ap Some eq_err,
+     λ h_spec.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only (h_we, h_spec) in
+        ap Err eq_err)
+
+pub writer-write_archive-returns-in-Err-clause-ok_complete {𝓁} :
+    writer-write_archive-returns-in-Err-clause-ok_complete-goal {𝓁}
+writer-write_archive-returns-in-Err-clause-ok_complete known ht =
+    let h_err = (writer-write_archive-returns-in-Err-clause-err_spec known known.in-Err.field-0).0 refl in
+    let h_none = write_entries_err_spec-none-of-valid (entry_pairs known.args.entries.now) ht in
+    absurd (grind only (h_err, h_none))
+
+pub writer-write_archive-loop-i-preserved {𝓁} :
+    writer-write_archive-loop-i-preserved-goal {𝓁}
+writer-write_archive-loop-i-preserved known =
+    let es = entry_pairs known.args.entries.now in
+    let i = known.loop-i.i in
+    let nm = known.name.result.now in
+    let dt = known.data.result.now in
+    let inv = known.loop-i.invariant in
+    let h_pair : get_elem? es i ≡ Some (nm, dt) =
+        let raw = get_elem?-map-some entry_pair known.args.entries.now i known.element-entries.value known.element-entries.is in
+        grind only (raw, known.name.ensures.value, known.data.ensures.value) in
+    let h_take : take known.i.result es ≡ take i es ++ [ (nm, dt) ] =
+        ap (λ k. take k es) known.i.is ∙ take_next es i h_pair in
+    let h_suc : suc i ≡ known.i.result = omega only known.i.is in
+    let h_drop : drop i es ≡ (nm, dt) ∷ drop known.i.result es =
+        drop_at es i h_pair ∙ ap (λ k. (nm, dt) ∷ drop k es) h_suc in
+    let ok_a = known.add.ensures.ok_append known.in-Ok.is in
+    let h_fold : layout_fold (0, 0, 0) (pair_dims (take i es)) ≡ Some (state_of known.loop-i.writer.plan.cursor, placed_specs_of known.loop-i.writer.plan.entries) =
+        (layout_fold_matches_pairs-iff (pair_dims (take i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_step_none : write_step_error (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names nm dt ≡ None =
+        write_step_error-none-of-ok
+            known.loop-i.writer.plan.cursor.count
+            known.loop-i.writer.plan.cursor.local_end
+            known.loop-i.writer.plan.cursor.central_len
+            known.loop-i.writer.names nm dt ok_a.0 ok_a.1 ok_a.4 in
+    let h_u8' : all_u8_entries (take known.i.result es) ≡ true =
+        ap all_u8_entries h_take ∙ all_u8_entries-snoc (take i es) nm dt inv.1 ok_a.2 ok_a.3 in
+    let h_ev' : entries_valid_and_fit (take known.i.result es) ≡ true =
+        ap entries_valid_and_fit h_take
+        ∙ entries_valid_and_fit-snoc (take i es) nm dt
+            (state_of known.loop-i.writer.plan.cursor)
+            (placed_specs_of known.loop-i.writer.plan.entries)
+            inv.2
+            h_fold
+            ok_a.0
+            (ap (λ xs. contains_bytes_spec xs nm) (sym inv.3) ∙ ok_a.1)
+            ok_a.4 in
+    let h_names' : known.borrow-add.new.names ≡ pair_names (take known.i.result es) =
+        ok_a.5 ∙ ap (λ xs. xs ++ [ nm ]) inv.3 ∙ sym (map-append pair_name (take i es) [ (nm, dt) ]) ∙ ap pair_names (sym h_take) in
+    let h_loc' : known.borrow-add.new.local_buf ≡ encode_locals (take known.i.result es) =
+        ok_a.6 ∙ ap (λ b. b ++ encode_local_entry nm dt) inv.4 ∙ sym (encode_locals-snoc (take i es) nm dt) ∙ ap encode_locals (sym h_take) in
+    let h_cen' : known.borrow-add.new.central_buf ≡ encode_centrals (take known.i.result es) =
+        ok_a.7
+        ∙ ap (λ b. b ++ encode_central_entry known.loop-i.writer.plan.cursor.local_end nm dt) inv.5
+        ∙ ap (λ o. encode_centrals (take i es) ++ encode_central_entry o nm dt) (omega only h_lens.1)
+        ∙ sym (encode_centrals-snoc (take i es) nm dt)
+        ∙ ap encode_centrals (sym h_take) in
+    let s1 : LayoutState = state_of known.loop-i.writer.plan.cursor in
+    let s2 : LayoutState = advance_state s1 (length nm) (length dt) in
+    let placed : PlacedSpec = mk_placed s1 (length nm) (length dt) in
+    let h_lfm' : layout_fold_matches_pairs (pair_dims (take known.i.result es)) (state_of known.borrow-add.new.plan.cursor) (placed_specs_of known.borrow-add.new.plan.entries) ≡ true =
+        let h_step : layout_fold s1 [ (length nm, length dt) ] ≡ Some (s2, [ placed ]) = grind only ok_a.4 in
+        let h_comp = layout_fold-append (0, 0, 0) s1 s2 (pair_dims (take i es)) [ (length nm, length dt) ] (placed_specs_of known.loop-i.writer.plan.entries) [ placed ] h_fold h_step in
+        let h_pd = ap pair_dims h_take ∙ map-append pair_dim (take i es) [ (nm, dt) ] in
+        let h_s2 : s2 ≡ state_of known.borrow-add.new.plan.cursor = grind only (ok_a.8, ok_a.9, ok_a.10) in
+        (layout_fold_matches_pairs-iff (pair_dims (take known.i.result es)) (state_of known.borrow-add.new.plan.cursor) (placed_specs_of known.borrow-add.new.plan.entries)).1
+            (ap (λ ds. layout_fold (0, 0, 0) ds) h_pd ∙ h_comp ∙ grind only (h_s2, ok_a.11)) in
+    let h_we' : write_entries_err_from (0, 0, 0) [] es ≡ write_entries_err_from (state_of known.borrow-add.new.plan.cursor) known.borrow-add.new.names (drop known.i.result es) =
+        inv.7
+        ∙ ap (write_entries_err_from (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names) h_drop
+        ∙ grind only (h_step_none, ok_a.5, ok_a.8, ok_a.9, ok_a.10) in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is),
+     h_u8', h_ev', h_names', h_loc', h_cen', h_lfm', h_we')
+
+pub writer-write_archive-returns-clause-ok_bytes {𝓁} :
+    writer-write_archive-returns-clause-ok_bytes-goal {𝓁}
+writer-write_archive-returns-clause-ok_bytes known bytes hb =
+    let es = entry_pairs known.args.entries.now in
+    let inv = known.loop-i.invariant in
+    let len_eq : length es ≡ length known.args.entries.now = length-map known.args.entries.now entry_pair in
+    let h_take : take known.loop-i.i es ≡ es =
+        take-all es known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims (take known.loop-i.i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take known.loop-i.i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_bytes : bytes ≡ encode_archive_spec es =
+        grind only hb
+        ∙ known.finish.ensures.bytes
+        ∙ grind only (inv.4, inv.5, h_lens.0, h_lens.1, h_lens.2, h_take, append_assoc) in
+    (ap entries_valid_and_fit (sym h_take) ∙ inv.2,
+     ap all_u8_entries (sym h_take) ∙ inv.1,
+     h_bytes)
+
+pub writer-write_archive-returns-clause-ok_complete {𝓁} :
+    writer-write_archive-returns-clause-ok_complete-goal {𝓁}
+writer-write_archive-returns-clause-ok_complete known _ =
+    ap Ok (writer-write_archive-returns-clause-ok_bytes known known.finish.result refl).2
+
+pub writer-write_archive-returns-clause-ok_fold {𝓁} :
+    writer-write_archive-returns-clause-ok_fold-goal {𝓁}
+writer-write_archive-returns-clause-ok_fold known bytes hb =
+    let es = entry_pairs known.args.entries.now in
+    let inv = known.loop-i.invariant in
+    let len_eq : length es ≡ length known.args.entries.now = length-map known.args.entries.now entry_pair in
+    let h_take : take known.loop-i.i es ≡ es =
+        take-all es known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let st = state_of known.loop-i.writer.plan.cursor in
+    let ps = placed_specs_of known.loop-i.writer.plan.entries in
+    let h_fold_take = (layout_fold_matches_pairs-iff (pair_dims (take known.loop-i.i es)) st ps).0 inv.6 in
+    let h_fold : layout_fold_from_zero (pair_dims es) ≡ Some (st, ps) =
+        ap (λ xs. layout_fold_from_zero (pair_dims xs)) (sym h_take) ∙ h_fold_take in
+    let h_lens = layout_fold_locals_aux (take known.loop-i.i es) 0 0 0 st ps h_fold_take in
+    let wb = writer-write_archive-returns-clause-ok_bytes known bytes hb in
+    let h_pref : between_bytes bytes 0 st.1 ≡ encode_locals es =
+        ap (λ b. between_bytes b 0 st.1) wb.2
+        ∙ ap (λ n. between_bytes (encode_archive_spec es) 0 n) (omega only (h_lens.1, ap (λ xs. length (encode_locals xs)) h_take))
+        ∙ encode_archive-prefix es in
+    let h_lenb : st.1 ≤ length bytes =
+        omega only (ap length wb.2, encode_archive-len-written es, h_lens.1, ap (λ xs. length (encode_locals xs)) h_take) in
+    (st, ps, h_fold,
+     omega only (h_lens.0, ap length h_take),
+     omega only (h_lens.1, ap (λ xs. length (encode_locals xs)) h_take),
+     omega only (h_lens.2, ap (λ xs. length (encode_centrals xs)) h_take),
+     h_pref,
+     prefix-slice-len bytes st.1 h_lenb)
+
+pub writer-write_archive-returns-clause-ok_span {𝓁} :
+    writer-write_archive-returns-clause-ok_span-goal {𝓁}
+writer-write_archive-returns-clause-ok_span known bytes i nm dt hb hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = writer-write_archive-returns-clause-ok_bytes known bytes hb in
+    ap (λ b. between_bytes b (prefix_local_offset es i + 30 + length nm) (prefix_local_offset es i + 30 + length nm + length dt)) wb.2
+    ∙ encode_archive-local-span es i nm dt hget
+
+pub writer-write_archive-returns-clause-ok_central {𝓁} :
+    writer-write_archive-returns-clause-ok_central-goal {𝓁}
+writer-write_archive-returns-clause-ok_central known bytes i nm dt hb hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = writer-write_archive-returns-clause-ok_bytes known bytes hb in
+    ap (λ b. between_bytes b (central_record_pos es i) (central_record_pos es i + central_record_len (length nm))) wb.2
+    ∙ encode_archive-central-record es i nm dt hget
+
+pub writer-write_archive-returns-clause-ok_eocd {𝓁} :
+    writer-write_archive-returns-clause-ok_eocd-goal {𝓁}
+writer-write_archive-returns-clause-ok_eocd known bytes hb =
+    let es = entry_pairs known.args.entries.now in
+    let wb = writer-write_archive-returns-clause-ok_bytes known bytes hb in
+    let h_len : length bytes ≡ length (encode_locals es) + length (encode_centrals es) + 22 =
+        ap length wb.2 ∙ encode_archive-len-written es in
+    (omega only h_len,
+     h_len,
+     ap (λ b. drop (length bytes - 22) b) wb.2
+     ∙ ap (λ n. drop (n - 22) (encode_archive_spec es)) (ap length wb.2)
+     ∙ encode_archive-eocd-suffix es)
+
+-- ----------------------------------------------------------------------------
+-- 13. `reader::parse_archive` error branches, loop preservation, no-dups.
+-- ----------------------------------------------------------------------------
+private_parse_archive_spec_eq_entries :
+    (buf : List ℕ) (eocd : EocdSpec) (cd_offset cd_size entry_count eocd_pos : ℕ)
+    → 22 ≤ length buf
+    → length buf ≤ 4294967295
+    → eocd_pos ≡ length buf - 22
+    → parse_eocd_spec buf eocd_pos ≡ Ok eocd
+    → eocd.cd_offset ≡ cd_offset
+    → eocd.cd_size ≡ cd_size
+    → eocd.entry_count ≡ entry_count
+    → cd_offset + cd_size ≡ eocd_pos
+    → parse_archive_spec buf ≡ parse_entries_from buf entry_count cd_offset 0 cd_offset eocd_pos []
+private_parse_archive_spec_eq_entries buf eocd cd_offset cd_size entry_count eocd_pos h_ge h_le h_ep h_eocd h_cdo h_cds h_cnt h_sum =
+    grind only (h_ge, h_le, h_ep, h_eocd, h_cdo, h_cds, h_cnt, h_sum)
+
+private_parse_archive_err_from_loop :
+    (buf : List ℕ) (entry_count cd_offset cd_size eocd_pos idx cd_pos local_pos : ℕ)
+    (seen : List (List ℕ)) (out : List ParsedEntrySpec) (eocd : EocdSpec) (err : error-Error)
+    → 22 ≤ length buf
+    → length buf ≤ 4294967295
+    → eocd_pos ≡ length buf - 22
+    → parse_eocd_spec buf eocd_pos ≡ Ok eocd
+    → eocd.cd_offset ≡ cd_offset
+    → eocd.cd_size ≡ cd_size
+    → eocd.entry_count ≡ entry_count
+    → cd_offset + cd_size ≡ eocd_pos
+    → parse_entries_from buf entry_count cd_offset 0 cd_offset eocd_pos []
+      ≡ elim (parse_entries_from buf (entry_count - idx) cd_pos local_pos cd_offset eocd_pos seen) [
+            | Err e ↦ Err e
+            | Ok rest ↦ Ok (out ++ rest)
+        ]
+    → parse_entries_from buf (entry_count - idx) cd_pos local_pos cd_offset eocd_pos seen ≡ Err err
+    → parse_archive_spec buf ≡ Err err
+private_parse_archive_err_from_loop buf entry_count cd_offset cd_size eocd_pos idx cd_pos local_pos seen out eocd err h_ge h_le h_ep h_eocd h_cdo h_cds h_cnt h_sum h_inv h_step =
+    private_parse_archive_spec_eq_entries buf eocd cd_offset cd_size entry_count eocd_pos h_ge h_le h_ep h_eocd h_cdo h_cds h_cnt h_sum
+    ∙ h_inv
+    ∙ grind only h_step
+
+private_parsed_names_map : (xs : List reader-ParsedEntry) → parsed_spec_names (parsed_specs_of xs) ≡ map (λ e. e.name) xs
+private_parsed_names_map [] = refl
+private_parsed_names_map (x ∷ xs) = ap (λ t. x.name ∷ t) (private_parsed_names_map xs)
+
+private_elim_cons_append :
+    (r : Result (List ParsedEntrySpec) error-Error)
+    (out out' : List reader-ParsedEntry) (raw_e : reader-ParsedEntry)
+    → out' ≡ out ++ [ raw_e ]
+    → elim (elim r as (λ _. Result (List ParsedEntrySpec) error-Error) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_spec_of raw_e ∷ rest) ]) [
+        | Err e ↦ Err e
+        | Ok rest ↦ Ok (parsed_specs_of out ++ rest)
+      ]
+      ≡ elim r [
+        | Err e ↦ Err e
+        | Ok rest ↦ Ok (parsed_specs_of out' ++ rest)
+      ]
+private_elim_cons_append (Err _) _ _ _ _ = refl
+private_elim_cons_append (Ok rest) out out' raw_e h_out =
+    ap Ok (sym (append_assoc (parsed_specs_of out) [ parsed_spec_of raw_e ] rest)
+           ∙ ap (λ xs. xs ++ rest) (sym (map-append parsed_spec_of out [ raw_e ]))
+           ∙ ap (λ os. parsed_specs_of os ++ rest) (sym h_out))
+
+pub reader-parse_archive-returns-in-Err-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-in-Err-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-in-Err-clause-err_iff known err =
+    let h_eocd = (known.parse_eocd_at.ensures.err_iff known.in-Err.field-0).0 known.in-Err.is in
+    let h_arch : parse_archive_spec known.args.bytes.now ≡ Err known.in-Err.field-0 =
+        grind only (known.if-len-lt22.is, known.len.ensures.value, known.if-len-gt4294967295.is, known.len-2.ensures.value, known.eocd_pos.is, known.len-3.ensures.value, h_eocd) in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-eocd_pos-lt46-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-eocd_pos-lt46-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-eocd_pos-lt46-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ true =
+        grind only known.after-if-eocd_pos-cd_pos-2.branch in
+    let h_step : parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.loop-idx.idx) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err error-Error.Truncated =
+        ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only h_lt in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.Truncated
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-eocd_pos-lt46-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-eocd_pos-lt46-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-eocd_pos-lt46-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-eocd_pos-lt46-clause-err_iff known error-Error.Truncated).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-in-Err-2-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-in-Err-2-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-in-Err-2-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false =
+        grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = (known.parse_central_header_at.ensures.err_iff known.in-Err-parse_central_header_at.field-0).0 known.in-Err-parse_central_header_at.is in
+    let h_step : parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.loop-idx.idx) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err known.in-Err-parse_central_header_at.field-0 =
+        ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt, h_ch) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) known.in-Err-parse_central_header_at.field-0
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-in-Err-2-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-in-Err-2-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-in-Err-2-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-in-Err-2-clause-err_iff known known.in-Err-parse_central_header_at.field-0).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false =
+        grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ true =
+        grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_step : parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.loop-idx.idx) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err error-Error.Truncated =
+        ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.Truncated
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-eocd_pos-ch_name_len-clause-err_iff known error-Error.Truncated).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-in-Err-3-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-in-Err-3-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-in-Err-3-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false =
+        grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false =
+        grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let nm = known.slice_to_vec-cd_name.result in
+    let h_nm_eq : nm ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_nm_len : length nm ≤ 65535 =
+        omega only (known.slice_to_vec-cd_name.ensures.value.1, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value, known.ranges-h.h-name_len) in
+    let h_step : parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.loop-idx.idx) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err known.in-Err-validate_new_entry_name.field-0 =
+        ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ go_vn (valid_name nm) refl in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) known.in-Err-validate_new_entry_name.field-0
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+  where
+    nm : List ℕ
+    nm = known.slice_to_vec-cd_name.result
+    h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false
+    h_lt1 = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is)
+    h_ch : parse_central_header_spec known.args.bytes.now known.loop-idx.cd_pos ≡ Ok (central_header_spec_of known.in-Ok-parse_central_header_at.field-0)
+    h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is
+    h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false
+    h_lt2 = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is)
+    h_nm_eq : nm ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len)
+    h_nm_eq = known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value)
+    h_nm_len : length nm ≤ 65535
+    h_nm_len = omega only (known.slice_to_vec-cd_name.ensures.value.1, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value, known.ranges-h.h-name_len)
+    go_vn : (bv : Bool) → valid_name nm ≡ bv → parse_entries_from known.args.bytes.now (suc (known.entry_count-2.result - known.loop-idx.idx - 1)) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err known.in-Err-validate_new_entry_name.field-0
+    go_vn false hbv =
+        let h_err_bn = known.validate_new_entry_name.ensures.err_bad_name.1 (omega only (h_nm_len, ap length known.as_slice-2.ensures.value), ap valid_name known.as_slice-2.ensures.value ∙ hbv) in
+        let h_eq : known.in-Err-validate_new_entry_name.field-0 ≡ error-Error.BadEntryName = grind only (known.in-Err-validate_new_entry_name.is, h_err_bn) in
+        grind only (h_lt1, h_ch, h_lt2, h_nm_eq, hbv, h_eq)
+    go_vn true hbv = go_dup (contains_bytes_spec known.loop-idx.seen nm) refl hbv
+      where
+        go_dup : (bd : Bool) → contains_bytes_spec known.loop-idx.seen nm ≡ bd → valid_name nm ≡ true → parse_entries_from known.args.bytes.now (suc (known.entry_count-2.result - known.loop-idx.idx - 1)) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen ≡ Err known.in-Err-validate_new_entry_name.field-0
+        go_dup true hbd hbv' =
+            let h_err_dp = known.validate_new_entry_name.ensures.err_duplicate.1 (ap valid_name known.as_slice-2.ensures.value ∙ hbv', ap (λ xs. contains_bytes_spec xs known.as_slice-2.result.now) known.as_slice.ensures.value ∙ ap (contains_bytes_spec known.loop-idx.seen) known.as_slice-2.ensures.value ∙ hbd) in
+            let h_eq : known.in-Err-validate_new_entry_name.field-0 ≡ error-Error.DuplicateEntryName = grind only (known.in-Err-validate_new_entry_name.is, h_err_dp) in
+            grind only (h_lt1, h_ch, h_lt2, h_nm_eq, hbv', hbd, h_eq)
+        go_dup false hbd hbv' =
+            let h_ok_v = known.validate_new_entry_name.ensures.ok_iff.1 (ap valid_name known.as_slice-2.ensures.value ∙ hbv', ap (λ xs. contains_bytes_spec xs known.as_slice-2.result.now) known.as_slice.ensures.value ∙ ap (contains_bytes_spec known.loop-idx.seen) known.as_slice-2.ensures.value ∙ hbd) in
+            absurd (grind only (known.in-Err-validate_new_entry_name.is, h_ok_v))
+
+pub reader-parse_archive-returns-in-Err-3-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-in-Err-3-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-in-Err-3-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-in-Err-3-clause-err_iff known known.in-Err-validate_new_entry_name.field-0).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-local_offset-local_pos-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-local_offset-local_pos-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-local_offset-local_pos-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false =
+        grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false =
+        grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.BadOffset
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-local_offset-local_pos-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-local_offset-local_pos-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-local_offset-local_pos-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-local_offset-local_pos-clause-err_iff known error-Error.BadOffset).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-cd_offset-lt30-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lt30-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lt30-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ true =
+        grind only known.after-if-cd_offset-local_pos-2.branch in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.Truncated
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-cd_offset-lt30-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lt30-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lt30-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-cd_offset-lt30-clause-err_iff known error-Error.Truncated).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-in-Err-4-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-in-Err-4-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-in-Err-4-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = (known.parse_local_header_at.ensures.err_iff known.in-Err-parse_local_header_at.field-0).0 known.in-Err-parse_local_header_at.is in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) known.in-Err-parse_local_header_at.field-0
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-in-Err-4-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-in-Err-4-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-in-Err-4-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-in-Err-4-clause-err_iff known known.in-Err-parse_local_header_at.field-0).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-name_len-name_len-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-name_len-name_len-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-name_len-name_len-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_dis : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ false =
+        grind only (known.after-if-version_needed-version_needed-2.branch, known.version_needed.ensures.value, known.version_needed-2.ensures.value) in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_dis) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.HeaderMismatch
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-name_len-name_len-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-name_len-name_len-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-name_len-name_len-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-name_len-name_len-clause-err_iff known error-Error.HeaderMismatch).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_ag : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ true = grind only (known.if-version_needed-version_needed.is, known.version_needed.ensures.value, known.version_needed-2.ensures.value, known.if-dos_time-dos_time.is, known.dos_time.ensures.value, known.dos_time-else-version_needed-version_needed.ensures.value, known.if-dos_date-dos_date.is, known.dos_date.ensures.value, known.dos_date-else-dos_time-dos_time.ensures.value, known.if-crc32-crc32.is, known.crc32.ensures.value, known.crc32-else-dos_date-dos_date.ensures.value, known.if-size-size.is, known.size.ensures.value, known.size-else-crc32-crc32.ensures.value, known.if-name_len-name_len.is, known.name_len-else-size-size.ensures.value, known.name_len-else-size-size-2.ensures.value) in
+    let h_lt4 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) ≡ true =
+        grind only (known.if-cd_offset-lh_name_len.is, known.loc_name_start.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_ag, h_lt4) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.Truncated
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-cd_offset-lh_name_len-clause-err_iff known error-Error.Truncated).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-cd_offset-lh_size-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lh_size-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lh_size-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_ag : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ true = grind only (known.if-version_needed-version_needed.is, known.version_needed.ensures.value, known.version_needed-2.ensures.value, known.if-dos_time-dos_time.is, known.dos_time.ensures.value, known.dos_time-else-version_needed-version_needed.ensures.value, known.if-dos_date-dos_date.is, known.dos_date.ensures.value, known.dos_date-else-dos_time-dos_time.ensures.value, known.if-crc32-crc32.is, known.crc32.ensures.value, known.crc32-else-dos_date-dos_date.ensures.value, known.if-size-size.is, known.size.ensures.value, known.size-else-crc32-crc32.ensures.value, known.if-name_len-name_len.is, known.name_len-else-size-size.ensures.value, known.name_len-else-size-size-2.ensures.value) in
+    let h_lt4 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) ≡ true =
+        grind only (known.if-cd_offset-lh_size.is, known.loc_name_end.is, known.loc_name_start.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value, known.if-cd_offset-lh_name_len.is, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_ag, h_lt4) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.Truncated
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-cd_offset-lh_size-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-cd_offset-lh_size-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-cd_offset-lh_size-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-cd_offset-lh_size-clause-err_iff known error-Error.Truncated).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-not-bytes_eq-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-not-bytes_eq-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-not-bytes_eq-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_ag : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ true = grind only (known.if-version_needed-version_needed.is, known.version_needed.ensures.value, known.version_needed-2.ensures.value, known.if-dos_time-dos_time.is, known.dos_time.ensures.value, known.dos_time-else-version_needed-version_needed.ensures.value, known.if-dos_date-dos_date.is, known.dos_date.ensures.value, known.dos_date-else-dos_time-dos_time.ensures.value, known.if-crc32-crc32.is, known.crc32.ensures.value, known.crc32-else-dos_date-dos_date.ensures.value, known.if-size-size.is, known.size.ensures.value, known.size-else-crc32-crc32.ensures.value, known.if-name_len-name_len.is, known.name_len-else-size-size.ensures.value, known.name_len-else-size-size-2.ensures.value) in
+    let h_lt4 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) ≡ false = grind only (known.if-cd_offset-lh_size.is, known.loc_name_end.is, known.loc_name_start.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value, known.if-cd_offset-lh_name_len.is, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_ln_eq : known.slice_to_vec-loc_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) =
+        known.slice_to_vec-loc_name.ensures.value.0
+        ∙ grind only (known.loc_name_start.is, known.loc_name_end.is, known.lh_name_len.is, known.name_len-2.ensures.value) in
+    let h_neq : bytes_eq_spec (between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len)) (between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len)) ≡ false =
+        grind only (known.if-not-bytes_eq.is, known.bytes_eq.ensures.spec, known.as_slice-3.ensures.value, known.as_slice-4.ensures.value, h_ln_eq, h_nm_eq) in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_ag, h_lt4, h_neq) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.HeaderMismatch
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-not-bytes_eq-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-not-bytes_eq-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-not-bytes_eq-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-not-bytes_eq-clause-err_iff known error-Error.HeaderMismatch).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-returns-then-crc32-crc32-clause-err_iff {𝓁} :
+    reader-parse_archive-returns-then-crc32-crc32-clause-err_iff-goal {𝓁}
+reader-parse_archive-returns-then-crc32-crc32-clause-err_iff known err =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.loop-idx.idx - 1) =
+        omega only known.loop-idx-test.is in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_ag : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ true = grind only (known.if-version_needed-version_needed.is, known.version_needed.ensures.value, known.version_needed-2.ensures.value, known.if-dos_time-dos_time.is, known.dos_time.ensures.value, known.dos_time-else-version_needed-version_needed.ensures.value, known.if-dos_date-dos_date.is, known.dos_date.ensures.value, known.dos_date-else-dos_time-dos_time.ensures.value, known.if-crc32-crc32.is, known.crc32.ensures.value, known.crc32-else-dos_date-dos_date.ensures.value, known.if-size-size.is, known.size.ensures.value, known.size-else-crc32-crc32.ensures.value, known.if-name_len-name_len.is, known.name_len-else-size-size.ensures.value, known.name_len-else-size-size-2.ensures.value) in
+    let h_lt4 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) ≡ false = grind only (known.if-cd_offset-lh_size.is, known.loc_name_end.is, known.loc_name_start.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value, known.if-cd_offset-lh_name_len.is, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_ln_eq : known.slice_to_vec-loc_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) =
+        known.slice_to_vec-loc_name.ensures.value.0
+        ∙ grind only (known.loc_name_start.is, known.loc_name_end.is, known.lh_name_len.is, known.name_len-2.ensures.value) in
+    let h_meq : bytes_eq_spec (between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len)) (between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len)) ≡ true = grind only (known.if-not-bytes_eq.is, known.bytes_eq.ensures.spec, known.as_slice-3.ensures.value, known.as_slice-4.ensures.value, h_ln_eq, h_nm_eq) in
+    let h_pl_eq : known.slice_to_vec-payload.result ≡ between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) =
+        known.slice_to_vec-payload.ensures.value.0
+        ∙ grind only (known.loc_name_end.is, known.loc_name_start.is, known.payload_end.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value) in
+    let h_crc_ne : eqb (crc32_spec (between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size))) known.in-Ok-parse_central_header_at.field-0.crc32 ≡ false = grind only (known.if-crc32-crc32-2.is, known.crc32-2.ensures.spec, known.crc32-3.ensures.value, known.as_slice-5.ensures.value, h_pl_eq) in
+    let h_step = ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_ag, h_lt4, h_meq, h_crc_ne) in
+    let h_arch = private_parse_archive_err_from_loop known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result known.cd_size-2.result known.eocd_pos.result known.loop-idx.idx known.loop-idx.cd_pos known.loop-idx.local_pos known.loop-idx.seen (parsed_specs_of known.loop-idx.out) (eocd_spec_of known.in-Ok.field-0) error-Error.CrcMismatch
+        (omega only (known.if-len-lt22.is, known.len.ensures.value))
+        (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+        (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+        (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+        (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+        (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+        (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+        known.if-cd_offset-eocd_pos.is
+        inv.11
+        h_step in
+    (λ h_eq. h_arch ∙ ap Err (grind only h_eq),
+     λ h_spec. ap Err (grind only (h_arch, h_spec)))
+
+pub reader-parse_archive-returns-then-crc32-crc32-clause-ok_complete {𝓁} :
+    reader-parse_archive-returns-then-crc32-crc32-clause-ok_complete-goal {𝓁}
+reader-parse_archive-returns-then-crc32-crc32-clause-ok_complete known sp h_ok =
+    let h_err = (reader-parse_archive-returns-then-crc32-crc32-clause-err_iff known error-Error.CrcMismatch).0 refl in
+    absurd (grind only (h_err, h_ok))
+
+pub reader-parse_archive-loop-idx-preserved {𝓁} :
+    reader-parse_archive-loop-idx-preserved-goal {𝓁}
+reader-parse_archive-loop-idx-preserved known =
+    let inv = known.loop-idx.invariant in
+    let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ suc (known.entry_count-2.result - known.idx.result) =
+        omega only (known.loop-idx-test.is, known.idx.is) in
+    let h_lt1 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46) ≡ false = grind only (known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_ch = known.parse_central_header_at.ensures.ok_sound known.in-Ok-parse_central_header_at.field-0 known.in-Ok-parse_central_header_at.is in
+    let h_lt2 : ltb known.eocd_pos.result (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) ≡ false = grind only (known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.ch_name_len.is, known.name_len.ensures.value, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is) in
+    let h_nm_eq : known.slice_to_vec-cd_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len) =
+        known.slice_to_vec-cd_name.ensures.value.0
+        ∙ grind only (known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value) in
+    let h_val = known.validate_new_entry_name.ensures.ok_iff.0 known.in-Ok-validate_new_entry_name.is in
+    let h_lt3 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30) ≡ false = grind only (known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_lh = known.parse_local_header_at.ensures.ok_sound known.in-Ok-parse_local_header_at.field-0 known.in-Ok-parse_local_header_at.is in
+    let h_ag : headers_agree (local_header_spec_of known.in-Ok-parse_local_header_at.field-0) (central_header_spec_of known.in-Ok-parse_central_header_at.field-0) ≡ true = grind only (known.if-version_needed-version_needed.is, known.version_needed.ensures.value, known.version_needed-2.ensures.value, known.if-dos_time-dos_time.is, known.dos_time.ensures.value, known.dos_time-else-version_needed-version_needed.ensures.value, known.if-dos_date-dos_date.is, known.dos_date.ensures.value, known.dos_date-else-dos_time-dos_time.ensures.value, known.if-crc32-crc32.is, known.crc32.ensures.value, known.crc32-else-dos_date-dos_date.ensures.value, known.if-size-size.is, known.size.ensures.value, known.size-else-crc32-crc32.ensures.value, known.if-name_len-name_len.is, known.name_len-else-size-size.ensures.value, known.name_len-else-size-size-2.ensures.value) in
+    let h_lt4 : ltb known.cd_offset-2.result (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) ≡ false = grind only (known.if-cd_offset-lh_size.is, known.loc_name_end.is, known.loc_name_start.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value, known.if-cd_offset-lh_name_len.is, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is) in
+    let h_ln_eq : known.slice_to_vec-loc_name.result ≡ between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) =
+        known.slice_to_vec-loc_name.ensures.value.0
+        ∙ grind only (known.loc_name_start.is, known.loc_name_end.is, known.lh_name_len.is, known.name_len-2.ensures.value) in
+    let h_meq : bytes_eq_spec (between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len)) (between_bytes known.args.bytes.now (known.loop-idx.cd_pos + 46) (known.loop-idx.cd_pos + 46 + known.in-Ok-parse_central_header_at.field-0.name_len)) ≡ true = grind only (known.if-not-bytes_eq.is, known.bytes_eq.ensures.spec, known.as_slice-3.ensures.value, known.as_slice-4.ensures.value, h_ln_eq, h_nm_eq) in
+    let h_pl_eq : known.slice_to_vec-payload.result ≡ between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size) =
+        known.slice_to_vec-payload.ensures.value.0
+        ∙ grind only (known.loc_name_end.is, known.loc_name_start.is, known.payload_end.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value) in
+    let h_crc_eq : crc32_spec (between_bytes known.args.bytes.now (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len) (known.loop-idx.local_pos + 30 + known.in-Ok-parse_local_header_at.field-0.name_len + known.in-Ok-parse_local_header_at.field-0.size)) ≡ known.in-Ok-parse_central_header_at.field-0.crc32 = grind only (known.if-crc32-crc32-2.is, known.crc32-2.ensures.spec, known.crc32-3.ensures.value, known.as_slice-5.ensures.value, h_pl_eq) in
+    let raw_e : reader-ParsedEntry = record {
+        name = known.slice_to_vec-cd_name.result;
+        «data» = known.slice_to_vec-payload.result;
+        crc32 = known.crc32-4.result;
+        local_offset = known.local_offset-2.result;
+        version_needed = known.version_needed-3.result;
+        dos_time = known.dos_time-2.result;
+        dos_date = known.dos_date-2.result;
+    } in
+    let h_seen' : known.borrow-push.new ≡ parsed_spec_names (parsed_specs_of known.borrow-push-2.new) =
+        known.push.ensures.value
+        ∙ grind only (inv.9, known.push-2.ensures.value, known.slice_to_vec-cd_name_copy.ensures.value.0, known.slice_to_vec-cd_name.ensures.value.0, map-append parsed_spec_of known.loop-idx.out [ raw_e ], map-append parsed_spec_name (parsed_specs_of known.loop-idx.out) [ parsed_spec_of raw_e ]) in
+    let h_nd' : has_dups_spec known.borrow-push.new ≡ false =
+        ap has_dups_spec (known.push.ensures.value ∙ ap (λ nm. known.loop-idx.seen ++ [ nm ]) (known.slice_to_vec-cd_name_copy.ensures.value.0 ∙ sym known.slice_to_vec-cd_name.ensures.value.0))
+        ∙ has_dups_spec-snoc-false known.loop-idx.seen known.slice_to_vec-cd_name.result inv.10 (ap (λ xs. contains_bytes_spec xs known.slice_to_vec-cd_name.result) (sym known.as_slice.ensures.value) ∙ ap (contains_bytes_spec known.as_slice.result.now) (sym known.as_slice-2.ensures.value) ∙ h_val.1) in
+    let new_e : ParsedEntrySpec = parsed_spec_of raw_e in
+    let h_step_eq :
+        parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.loop-idx.idx) known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen
+        ≡ elim (parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.idx.result) known.cd_name_end.result known.payload_end.result known.cd_offset-2.result known.eocd_pos.result known.borrow-push.new) [
+            | Err e ↦ Err e
+            | Ok rest ↦ Ok (new_e ∷ rest)
+          ] =
+        ap (λ r. parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) h_rem
+        ∙ grind only (h_lt1, h_ch, h_lt2, h_nm_eq, known.as_slice.ensures.value, known.as_slice-2.ensures.value, h_val.0, h_val.1, known.local_offset.ensures.value, known.if-local_offset-local_pos.is, h_lt3, h_lh, h_ag, h_lt4, h_meq, h_pl_eq, h_crc_eq, known.cd_name_start.is, known.cd_name_end.is, known.ch_name_len.is, known.name_len.ensures.value, known.loc_name_start.is, known.loc_name_end.is, known.payload_end.is, known.lh_name_len.is, known.name_len-2.ensures.value, known.lh_size.is, known.size-2.ensures.value, known.push.ensures.value, known.slice_to_vec-cd_name_copy.ensures.value.0, known.slice_to_vec-cd_name.ensures.value.0, known.crc32-4.ensures.value, known.local_offset-2.ensures.value, known.version_needed-3.ensures.value, known.dos_time-2.ensures.value, known.dos_date-2.ensures.value) in
+    let h_inv11 :
+        parse_entries_from known.args.bytes.now known.entry_count-2.result known.cd_offset-2.result 0 known.cd_offset-2.result known.eocd_pos.result []
+        ≡ elim (parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.idx.result) known.cd_name_end.result known.payload_end.result known.cd_offset-2.result known.eocd_pos.result known.borrow-push.new) [
+            | Err e ↦ Err e
+            | Ok rest ↦ Ok (parsed_specs_of known.borrow-push-2.new ++ rest)
+          ] =
+        inv.11
+        ∙ ap (λ r. elim r [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_step_eq
+        ∙ private_elim_cons_append
+            (parse_entries_from known.args.bytes.now (known.entry_count-2.result - known.idx.result) known.cd_name_end.result known.payload_end.result known.cd_offset-2.result known.eocd_pos.result known.borrow-push.new)
+            known.loop-idx.out known.borrow-push-2.new raw_e known.push-2.ensures.value in
+    (omega only (known.loop-idx-test.is, known.idx.is),
+     inv.1,
+     omega only (inv.2, known.cd_name_start.is, known.cd_name_end.is),
+     omega only (inv.3, known.if-eocd_pos-ch_name_len.is, known.cd_name_start.is, known.cd_name_end.is, known.if-eocd_pos-cd_pos.is, known.if-eocd_pos-lt46.is),
+     omega only (inv.4, known.if-cd_offset-lh_size.is, known.payload_end.is, known.loc_name_end.is, known.loc_name_start.is, known.if-cd_offset-lh_name_len.is, known.if-cd_offset-local_pos.is, known.if-cd_offset-lt30.is),
+     inv.5, inv.6, inv.7, inv.8,
+     h_seen', h_nd', h_inv11)
+
+pub reader-parse_archive-returns-clause-ok_no_dups {𝓁} :
+    reader-parse_archive-returns-clause-ok_no_dups-goal {𝓁}
+reader-parse_archive-returns-clause-ok_no_dups known out h_out =
+    let h_ok : out ≡ known.loop-idx.out = grind only h_out in
+    let h_spec : parse_archive_spec known.args.bytes.now ≡ Ok (parsed_specs_of out) =
+        let inv = known.loop-idx.invariant in
+        let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ 0 =
+            omega only (inv.0, known.loop-idx-test.is) in
+        private_parse_archive_spec_eq_entries known.args.bytes.now (eocd_spec_of known.in-Ok.field-0) known.cd_offset-2.result known.cd_size-2.result known.entry_count-2.result known.eocd_pos.result
+            (omega only (known.if-len-lt22.is, known.len.ensures.value))
+            (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+            (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+            (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+            (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+            (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+            (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+            known.if-cd_offset-eocd_pos.is
+        ∙ inv.11
+        ∙ ap (λ r. elim (parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_rem
+        ∙ grind only (known.if-cd_pos-eocd_pos.is, known.if-local_pos-cd_offset.is, append-nil, h_ok) in
+    let h_names : map (λ e. e.name) out ≡ parsed_spec_names (parsed_specs_of out) =
+        sym (private_parsed_names_map out) in
+    ap has_dups_spec h_names ∙ parse_archive_spec-no-dups known.args.bytes.now (parsed_specs_of out) h_spec
+
+pub reader-parse_archive-returns-clause-ok_agreement {𝓁} :
+    reader-parse_archive-returns-clause-ok_agreement-goal {𝓁}
+reader-parse_archive-returns-clause-ok_agreement known out h_out k e hk =
+    let h_ok : out ≡ known.loop-idx.out = grind only h_out in
+    let h_spec : parse_archive_spec known.args.bytes.now ≡ Ok (parsed_specs_of out) =
+        let inv = known.loop-idx.invariant in
+        let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ 0 =
+            omega only (inv.0, known.loop-idx-test.is) in
+        private_parse_archive_spec_eq_entries known.args.bytes.now (eocd_spec_of known.in-Ok.field-0) known.cd_offset-2.result known.cd_size-2.result known.entry_count-2.result known.eocd_pos.result
+            (omega only (known.if-len-lt22.is, known.len.ensures.value))
+            (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+            (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+            (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+            (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+            (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+            (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+            known.if-cd_offset-eocd_pos.is
+        ∙ inv.11
+        ∙ ap (λ r. elim (parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_rem
+        ∙ grind only (known.if-cd_pos-eocd_pos.is, known.if-local_pos-cd_offset.is, append-nil, h_ok) in
+    let h_map : get_elem? (parsed_specs_of out) k ≡ Some (parsed_spec_of e) =
+        get_elem?-map-some parsed_spec_of out k e hk in
+    parse_archive_spec-local-central-agreement known.args.bytes.now (parsed_specs_of out) h_spec k (parsed_spec_of e) h_map
+
+pub reader-parse_archive-returns-clause-ok_local_first {𝓁} :
+    reader-parse_archive-returns-clause-ok_local_first-goal {𝓁}
+reader-parse_archive-returns-clause-ok_local_first known out e h_out hk =
+    let h_ok : out ≡ known.loop-idx.out = grind only h_out in
+    let h_spec : parse_archive_spec known.args.bytes.now ≡ Ok (parsed_specs_of out) =
+        let inv = known.loop-idx.invariant in
+        let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ 0 =
+            omega only (inv.0, known.loop-idx-test.is) in
+        private_parse_archive_spec_eq_entries known.args.bytes.now (eocd_spec_of known.in-Ok.field-0) known.cd_offset-2.result known.cd_size-2.result known.entry_count-2.result known.eocd_pos.result
+            (omega only (known.if-len-lt22.is, known.len.ensures.value))
+            (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+            (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+            (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+            (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+            (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+            (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+            known.if-cd_offset-eocd_pos.is
+        ∙ inv.11
+        ∙ ap (λ r. elim (parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_rem
+        ∙ grind only (known.if-cd_pos-eocd_pos.is, known.if-local_pos-cd_offset.is, append-nil, h_ok) in
+    let hs = parsed_specs-at out 0 e hk in
+    let hoff = parse_archive_spec-first-offset known.args.bytes.now (parsed_specs_of out) (parsed_spec_of e) h_spec hs in
+    sym (parsed_spec-offset e) ∙ hoff
+
+pub reader-parse_archive-returns-clause-ok_local_next {𝓁} :
+    reader-parse_archive-returns-clause-ok_local_next-goal {𝓁}
+reader-parse_archive-returns-clause-ok_local_next known out i e e2 h_out hk hk2 =
+    let h_ok : out ≡ known.loop-idx.out = grind only h_out in
+    let h_spec : parse_archive_spec known.args.bytes.now ≡ Ok (parsed_specs_of out) =
+        let inv = known.loop-idx.invariant in
+        let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ 0 =
+            omega only (inv.0, known.loop-idx-test.is) in
+        private_parse_archive_spec_eq_entries known.args.bytes.now (eocd_spec_of known.in-Ok.field-0) known.cd_offset-2.result known.cd_size-2.result known.entry_count-2.result known.eocd_pos.result
+            (omega only (known.if-len-lt22.is, known.len.ensures.value))
+            (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+            (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+            (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+            (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+            (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+            (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+            known.if-cd_offset-eocd_pos.is
+        ∙ inv.11
+        ∙ ap (λ r. elim (parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_rem
+        ∙ grind only (known.if-cd_pos-eocd_pos.is, known.if-local_pos-cd_offset.is, append-nil, h_ok) in
+    let hs = parsed_specs-at out i e hk in
+    let hs2 = parsed_specs-at out (i + 1) e2 hk2 in
+    let hsuc : i + 1 ≡ suc i = omega in
+    let hs2' : get_elem? (parsed_specs_of out) (suc i) ≡ Some (parsed_spec_of e2) =
+        sym (ap (λ n. get_elem? (parsed_specs_of out) n) hsuc) ∙ hs2 in
+    let hadj = parse_archive_spec-adjacent known.args.bytes.now (parsed_specs_of out) i
+        (parsed_spec_of e) (parsed_spec_of e2) h_spec hs hs2' in
+    sym (parsed_spec-offset e2) ∙ hadj
+    ∙ ap (λ o. o + 30 + length (parsed_spec_of e).name + length (parsed_spec_of e).«data») (parsed_spec-offset e)
+    ∙ ap (λ n. e.local_offset + 30 + n + length (parsed_spec_of e).«data») (parsed_spec-name-len e)
+    ∙ ap (λ n. e.local_offset + 30 + length e.name + n) (parsed_spec-data-len e)
+
+pub reader-parse_archive-returns-clause-ok_local_last {𝓁} :
+    reader-parse_archive-returns-clause-ok_local_last-goal {𝓁}
+reader-parse_archive-returns-clause-ok_local_last known out i e h_out hk hlast =
+    let h_ok : out ≡ known.loop-idx.out = grind only h_out in
+    let h_spec : parse_archive_spec known.args.bytes.now ≡ Ok (parsed_specs_of out) =
+        let inv = known.loop-idx.invariant in
+        let h_rem : known.entry_count-2.result - known.loop-idx.idx ≡ 0 =
+            omega only (inv.0, known.loop-idx-test.is) in
+        private_parse_archive_spec_eq_entries known.args.bytes.now (eocd_spec_of known.in-Ok.field-0) known.cd_offset-2.result known.cd_size-2.result known.entry_count-2.result known.eocd_pos.result
+            (omega only (known.if-len-lt22.is, known.len.ensures.value))
+            (omega only (known.if-len-gt4294967295.is, known.len-2.ensures.value))
+            (grind only (known.eocd_pos.is, known.len-3.ensures.value))
+            (known.parse_eocd_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is)
+            (sym (known.cd_offset-2.is ∙ known.cd_offset.ensures.value))
+            (sym (known.cd_size-2.is ∙ known.cd_size.ensures.value))
+            (sym (known.entry_count-2.is ∙ known.entry_count.ensures.value))
+            known.if-cd_offset-eocd_pos.is
+        ∙ inv.11
+        ∙ ap (λ r. elim (parse_entries_from known.args.bytes.now r known.loop-idx.cd_pos known.loop-idx.local_pos known.cd_offset-2.result known.eocd_pos.result known.loop-idx.seen) [ | Err e ↦ Err e | Ok rest ↦ Ok (parsed_specs_of known.loop-idx.out ++ rest) ]) h_rem
+        ∙ grind only (known.if-cd_pos-eocd_pos.is, known.if-local_pos-cd_offset.is, append-nil, h_ok) in
+    let hs = parsed_specs-at out i e hk in
+    let hsuc : i + 1 ≡ suc i = omega in
+    let hlen : suc i ≡ length (parsed_specs_of out) =
+        sym hsuc ∙ hlast ∙ sym (parsed_specs-len out) in
+    let w = parse_archive_spec-last-end known.args.bytes.now (parsed_specs_of out) i (parsed_spec_of e) h_spec hs hlen in
+    (w.0, w.1,
+     sym (ap (λ o. o + 30 + length e.name + length e.«data») (parsed_spec-offset e))
+     ∙ sym (ap (λ n. (parsed_spec_of e).local_offset + 30 + n + length e.«data») (parsed_spec-name-len e))
+     ∙ sym (ap (λ n. (parsed_spec_of e).local_offset + 30 + length (parsed_spec_of e).name + n) (parsed_spec-data-len e))
+     ∙ w.2)
+
+private_parsed_names_of :
+    (xs : List reader-ParsedEntry) → parsed_names_of xs ≡ parsed_spec_names (parsed_specs_of xs)
+private_parsed_names_of [] = refl
+private_parsed_names_of (x ∷ xs) = ap (λ t. x.name ∷ t) (private_parsed_names_of xs)
+
+private_parsed_offsets_of :
+    (xs : List reader-ParsedEntry) → parsed_offsets_of xs ≡ parsed_spec_offsets (parsed_specs_of xs)
+private_parsed_offsets_of [] = refl
+private_parsed_offsets_of (x ∷ xs) = ap (λ t. x.local_offset ∷ t) (private_parsed_offsets_of xs)
+
+private_parsed_payloads_of :
+    (xs : List reader-ParsedEntry) → parsed_payloads_of xs ≡ parsed_spec_payloads (parsed_specs_of xs)
+private_parsed_payloads_of [] = refl
+private_parsed_payloads_of (x ∷ xs) = ap (λ t. x.«data» ∷ t) (private_parsed_payloads_of xs)
+
+private_parsed_crcs_of :
+    (xs : List reader-ParsedEntry) → parsed_crcs_of xs ≡ parsed_spec_crcs (parsed_specs_of xs)
+private_parsed_crcs_of [] = refl
+private_parsed_crcs_of (x ∷ xs) = ap (λ t. x.crc32 ∷ t) (private_parsed_crcs_of xs)
+
+-- ----------------------------------------------------------------------------
+-- 14. `reader::roundtrip_verify` direct user-level composition theorems.
+-- ----------------------------------------------------------------------------
+pub reader-roundtrip_verify-returns-clause-ok_roundtrip {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_roundtrip-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_roundtrip known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    grind only (h_rt, h_pa)
+
+pub reader-roundtrip_verify-returns-clause-ok_complete {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_complete-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_complete known ht =
+    let es = entry_pairs known.args.entries.now in
+    let hw_ok = known.write_archive.ensures.ok_complete ht in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    known.parse_archive.ensures.ok_complete (expected_parsed_entries es) h_rt
+
+pub reader-roundtrip_verify-returns-clause-ok_names {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_names-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_names known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-roundtrip_verify-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_names_of out
+    ∙ ap parsed_spec_names h_rt
+    ∙ expected_parsed_names es
+
+pub reader-roundtrip_verify-returns-clause-ok_offsets {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_offsets-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_offsets known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-roundtrip_verify-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_offsets_of out
+    ∙ ap parsed_spec_offsets h_rt
+    ∙ expected_parsed_offsets-eq es
+
+pub reader-roundtrip_verify-returns-clause-ok_payload {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_payload-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_payload known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-roundtrip_verify-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_payloads_of out
+    ∙ ap parsed_spec_payloads h_rt
+    ∙ expected_parsed_payloads es
+
+pub reader-roundtrip_verify-returns-clause-ok_crc {𝓁} :
+    reader-roundtrip_verify-returns-clause-ok_crc-goal {𝓁}
+reader-roundtrip_verify-returns-clause-ok_crc known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-roundtrip_verify-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_crcs_of out
+    ∙ ap parsed_spec_crcs h_rt
+    ∙ expected_parsed_crcs es
+
+pub reader-roundtrip_verify-returns-clause-err_iff {𝓁} :
+    reader-roundtrip_verify-returns-clause-err_iff-goal {𝓁}
+reader-roundtrip_verify-returns-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_none = write_entries_err_spec-none-of-valid es wb.0 in
+    (λ h_err.
+        let h_spec_err = (known.parse_archive.ensures.err_iff err).0 h_err in
+        absurd (grind only (h_rt, h_spec_err)),
+     λ h_some.
+        absurd (grind only (h_none, h_some)))
+
+-- ----------------------------------------------------------------------------
+-- 15. `reader::stream_roundtrip`: successful adds, finish, then parse.
+-- ----------------------------------------------------------------------------
+pub reader-stream_roundtrip-returns-in-Err-clause-err_iff {𝓁} :
+    reader-stream_roundtrip-returns-in-Err-clause-err_iff-goal {𝓁}
+reader-stream_roundtrip-returns-in-Err-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let i = known.loop-i.i in
+    let nm = known.name.result.now in
+    let dt = known.data.result.now in
+    let h_pair : get_elem? es i ≡ Some (nm, dt) =
+        let raw = get_elem?-map-some entry_pair known.args.entries.now i known.element-entries.value known.element-entries.is in
+        grind only (raw, known.name.ensures.value, known.data.ensures.value) in
+    let h_drop = drop_at es i h_pair in
+    let h_step = (known.add.ensures.err_spec known.in-Err.field-0).0 known.in-Err.is in
+    let h_we : write_entries_err_spec es ≡ Some known.in-Err.field-0 =
+        known.loop-i.invariant.7
+        ∙ ap (write_entries_err_from (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names) h_drop
+        ∙ grind only h_step in
+    (λ h_eq.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only h_eq in
+        h_we ∙ ap Some eq_err,
+     λ h_spec.
+        let eq_err : known.in-Err.field-0 ≡ err = grind only (h_we, h_spec) in
+        ap Err eq_err)
+
+pub reader-stream_roundtrip-returns-in-Err-clause-ok_complete {𝓁} :
+    reader-stream_roundtrip-returns-in-Err-clause-ok_complete-goal {𝓁}
+reader-stream_roundtrip-returns-in-Err-clause-ok_complete known ht =
+    let h_err = (reader-stream_roundtrip-returns-in-Err-clause-err_iff known known.in-Err.field-0).0 refl in
+    let h_none = write_entries_err_spec-none-of-valid (entry_pairs known.args.entries.now) ht in
+    absurd (grind only (h_err, h_none))
+
+pub reader-stream_roundtrip-loop-i-preserved {𝓁} :
+    reader-stream_roundtrip-loop-i-preserved-goal {𝓁}
+reader-stream_roundtrip-loop-i-preserved known =
+    let es = entry_pairs known.args.entries.now in
+    let i = known.loop-i.i in
+    let nm = known.name.result.now in
+    let dt = known.data.result.now in
+    let inv = known.loop-i.invariant in
+    let h_pair : get_elem? es i ≡ Some (nm, dt) =
+        let raw = get_elem?-map-some entry_pair known.args.entries.now i known.element-entries.value known.element-entries.is in
+        grind only (raw, known.name.ensures.value, known.data.ensures.value) in
+    let h_take : take known.i.result es ≡ take i es ++ [ (nm, dt) ] =
+        ap (λ k. take k es) known.i.is ∙ take_next es i h_pair in
+    let h_suc : suc i ≡ known.i.result = omega only known.i.is in
+    let h_drop : drop i es ≡ (nm, dt) ∷ drop known.i.result es =
+        drop_at es i h_pair ∙ ap (λ k. (nm, dt) ∷ drop k es) h_suc in
+    let ok_a = known.add.ensures.ok_append known.in-Ok.is in
+    let h_fold : layout_fold (0, 0, 0) (pair_dims (take i es)) ≡ Some (state_of known.loop-i.writer.plan.cursor, placed_specs_of known.loop-i.writer.plan.entries) =
+        (layout_fold_matches_pairs-iff (pair_dims (take i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_step_none : write_step_error (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names nm dt ≡ None =
+        write_step_error-none-of-ok
+            known.loop-i.writer.plan.cursor.count
+            known.loop-i.writer.plan.cursor.local_end
+            known.loop-i.writer.plan.cursor.central_len
+            known.loop-i.writer.names nm dt ok_a.0 ok_a.1 ok_a.4 in
+    let h_u8' : all_u8_entries (take known.i.result es) ≡ true =
+        ap all_u8_entries h_take ∙ all_u8_entries-snoc (take i es) nm dt inv.1 ok_a.2 ok_a.3 in
+    let h_ev' : entries_valid_and_fit (take known.i.result es) ≡ true =
+        ap entries_valid_and_fit h_take
+        ∙ entries_valid_and_fit-snoc (take i es) nm dt
+            (state_of known.loop-i.writer.plan.cursor)
+            (placed_specs_of known.loop-i.writer.plan.entries)
+            inv.2
+            h_fold
+            ok_a.0
+            (ap (λ xs. contains_bytes_spec xs nm) (sym inv.3) ∙ ok_a.1)
+            ok_a.4 in
+    let h_names' : known.borrow-add.new.names ≡ pair_names (take known.i.result es) =
+        ok_a.5 ∙ ap (λ xs. xs ++ [ nm ]) inv.3 ∙ sym (map-append pair_name (take i es) [ (nm, dt) ]) ∙ ap pair_names (sym h_take) in
+    let h_loc' : known.borrow-add.new.local_buf ≡ encode_locals (take known.i.result es) =
+        ok_a.6 ∙ ap (λ b. b ++ encode_local_entry nm dt) inv.4 ∙ sym (encode_locals-snoc (take i es) nm dt) ∙ ap encode_locals (sym h_take) in
+    let h_cen' : known.borrow-add.new.central_buf ≡ encode_centrals (take known.i.result es) =
+        ok_a.7
+        ∙ ap (λ b. b ++ encode_central_entry known.loop-i.writer.plan.cursor.local_end nm dt) inv.5
+        ∙ ap (λ o. encode_centrals (take i es) ++ encode_central_entry o nm dt) (omega only h_lens.1)
+        ∙ sym (encode_centrals-snoc (take i es) nm dt)
+        ∙ ap encode_centrals (sym h_take) in
+    let s1 : LayoutState = state_of known.loop-i.writer.plan.cursor in
+    let s2 : LayoutState = advance_state s1 (length nm) (length dt) in
+    let placed : PlacedSpec = mk_placed s1 (length nm) (length dt) in
+    let h_lfm' : layout_fold_matches_pairs (pair_dims (take known.i.result es)) (state_of known.borrow-add.new.plan.cursor) (placed_specs_of known.borrow-add.new.plan.entries) ≡ true =
+        let h_step : layout_fold s1 [ (length nm, length dt) ] ≡ Some (s2, [ placed ]) = grind only ok_a.4 in
+        let h_comp = layout_fold-append (0, 0, 0) s1 s2 (pair_dims (take i es)) [ (length nm, length dt) ] (placed_specs_of known.loop-i.writer.plan.entries) [ placed ] h_fold h_step in
+        let h_pd = ap pair_dims h_take ∙ map-append pair_dim (take i es) [ (nm, dt) ] in
+        let h_s2 : s2 ≡ state_of known.borrow-add.new.plan.cursor = grind only (ok_a.8, ok_a.9, ok_a.10) in
+        (layout_fold_matches_pairs-iff (pair_dims (take known.i.result es)) (state_of known.borrow-add.new.plan.cursor) (placed_specs_of known.borrow-add.new.plan.entries)).1
+            (ap (λ ds. layout_fold (0, 0, 0) ds) h_pd ∙ h_comp ∙ grind only (h_s2, ok_a.11)) in
+    let h_we' : write_entries_err_from (0, 0, 0) [] es ≡ write_entries_err_from (state_of known.borrow-add.new.plan.cursor) known.borrow-add.new.names (drop known.i.result es) =
+        inv.7
+        ∙ ap (write_entries_err_from (state_of known.loop-i.writer.plan.cursor) known.loop-i.writer.names) h_drop
+        ∙ grind only (h_step_none, ok_a.5, ok_a.8, ok_a.9, ok_a.10) in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is),
+     h_u8', h_ev', h_names', h_loc', h_cen', h_lfm', h_we')
+
+pub reader-stream_roundtrip-returns-clause-ok_roundtrip {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_roundtrip-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let inv = known.loop-i.invariant in
+    let len_eq : length es ≡ length known.args.entries.now = length-map known.args.entries.now entry_pair in
+    let h_take : take known.loop-i.i es ≡ es =
+        take-all es known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims (take known.loop-i.i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take known.loop-i.i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_bytes : known.finish-bytes.result ≡ encode_archive_spec es =
+        known.finish-bytes.ensures.bytes
+        ∙ grind only (inv.4, inv.5, h_lens.0, h_lens.1, h_lens.2, h_take, append_assoc) in
+    let h_u8 : all_u8_entries es ≡ true = ap all_u8_entries (sym h_take) ∙ inv.1 in
+    let h_ev : entries_valid_and_fit es ≡ true = ap entries_valid_and_fit (sym h_take) ∙ inv.2 in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ h_bytes) ∙ encoded-parse-recovers es h_u8 h_ev in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    grind only (h_rt, h_pa)
+
+pub reader-stream_roundtrip-returns-clause-ok_complete {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_complete-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_complete known _ =
+    let es = entry_pairs known.args.entries.now in
+    let inv = known.loop-i.invariant in
+    let len_eq : length es ≡ length known.args.entries.now = length-map known.args.entries.now entry_pair in
+    let h_take : take known.loop-i.i es ≡ es =
+        take-all es known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims (take known.loop-i.i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take known.loop-i.i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_bytes : known.finish-bytes.result ≡ encode_archive_spec es =
+        known.finish-bytes.ensures.bytes
+        ∙ grind only (inv.4, inv.5, h_lens.0, h_lens.1, h_lens.2, h_take, append_assoc) in
+    let h_u8 : all_u8_entries es ≡ true = ap all_u8_entries (sym h_take) ∙ inv.1 in
+    let h_ev : entries_valid_and_fit es ≡ true = ap entries_valid_and_fit (sym h_take) ∙ inv.2 in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ h_bytes) ∙ encoded-parse-recovers es h_u8 h_ev in
+    known.parse_archive.ensures.ok_complete (expected_parsed_entries es) h_rt
+
+pub reader-stream_roundtrip-returns-clause-err_iff {𝓁} :
+    reader-stream_roundtrip-returns-clause-err_iff-goal {𝓁}
+reader-stream_roundtrip-returns-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let inv = known.loop-i.invariant in
+    let len_eq : length es ≡ length known.args.entries.now = length-map known.args.entries.now entry_pair in
+    let h_take : take known.loop-i.i es ≡ es =
+        take-all es known.loop-i.i (omega only (len_eq, known.loop-i-test.is, known.len.ensures.value)) in
+    let h_fold = (layout_fold_matches_pairs-iff (pair_dims (take known.loop-i.i es)) (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries)).0 inv.6 in
+    let h_lens = layout_fold_locals_aux (take known.loop-i.i es) 0 0 0 (state_of known.loop-i.writer.plan.cursor) (placed_specs_of known.loop-i.writer.plan.entries) h_fold in
+    let h_bytes : known.finish-bytes.result ≡ encode_archive_spec es =
+        known.finish-bytes.ensures.bytes
+        ∙ grind only (inv.4, inv.5, h_lens.0, h_lens.1, h_lens.2, h_take, append_assoc) in
+    let h_u8 : all_u8_entries es ≡ true = ap all_u8_entries (sym h_take) ∙ inv.1 in
+    let h_ev : entries_valid_and_fit es ≡ true = ap entries_valid_and_fit (sym h_take) ∙ inv.2 in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ h_bytes) ∙ encoded-parse-recovers es h_u8 h_ev in
+    let h_none = write_entries_err_spec-none-of-valid es h_ev in
+    (λ h_err.
+        let h_spec_err = (known.parse_archive.ensures.err_iff err).0 h_err in
+        absurd (grind only (h_rt, h_spec_err)),
+     λ h_some.
+        absurd (grind only (h_none, h_some)))
+
+pub reader-stream_roundtrip-returns-clause-ok_count {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_count-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_count known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out in
+    sym (length-map out parsed_spec_of)
+    ∙ ap length h_rt
+    ∙ expected_parsed_entries-len es
+    ∙ length-map known.args.entries.now entry_pair
+
+pub reader-stream_roundtrip-returns-clause-ok_order {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_order-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_order known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_names_of out
+    ∙ ap parsed_spec_names h_rt
+    ∙ expected_parsed_names es
+
+pub reader-stream_roundtrip-returns-clause-ok_offsets {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_offsets-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_offsets known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_offsets_of out
+    ∙ ap parsed_spec_offsets h_rt
+    ∙ expected_parsed_offsets-eq es
+
+pub reader-stream_roundtrip-returns-clause-ok_payload {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_payload-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_payload known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_payloads_of out
+    ∙ ap parsed_spec_payloads h_rt
+    ∙ expected_parsed_payloads es
+
+pub reader-stream_roundtrip-returns-clause-ok_crc {𝓁} :
+    reader-stream_roundtrip-returns-clause-ok_crc-goal {𝓁}
+reader-stream_roundtrip-returns-clause-ok_crc known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let h_rt = reader-stream_roundtrip-returns-clause-ok_roundtrip known out h_out in
+    private_parsed_crcs_of out
+    ∙ ap parsed_spec_crcs h_rt
+    ∙ expected_parsed_crcs es
+
+-- ----------------------------------------------------------------------------
+-- 15. Central header then EOCD parse-after-push.
+-- ----------------------------------------------------------------------------
+pub codec-parse_pushed_central_then_eocd-returns-in-Err-clause-ok_complete {𝓁} :
+    codec-parse_pushed_central_then_eocd-returns-in-Err-clause-ok_complete-goal {𝓁}
+codec-parse_pushed_central_then_eocd-returns-in-Err-clause-ok_complete known _ =
+    let inv = known.ranges.hdr-invariant.ok in
+    let enc_c = encode_central_header known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset in
+    let enc_e = encode_eocd known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset in
+    let h_buf : known.as_slice.result.now ≡ known.args.prefix.now ++ enc_c ++ enc_e =
+        known.as_slice.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let h_pos : known.len-central_at.result ≡ length known.args.prefix.now =
+        known.len-central_at.ensures.value ∙ ap length known.copy_prefix-buf.ensures.value in
+    let h_rt : parse_central_header_spec known.as_slice.result.now known.len-central_at.result ≡ Ok (record {
+            version_needed = known.args.hdr.version_needed;
+            dos_time = known.args.hdr.dos_time;
+            dos_date = known.args.hdr.dos_date;
+            crc32 = known.args.hdr.crc32;
+            size = known.args.hdr.size;
+            name_len = known.args.hdr.name_len;
+            local_offset = known.args.hdr.local_offset;
+        }) =
+        ap (λ buf. parse_central_header_spec buf known.len-central_at.result) h_buf
+        ∙ ap (parse_central_header_spec (known.args.prefix.now ++ enc_c ++ enc_e)) h_pos
+        ∙ central_header-roundtrip
+            known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date
+            known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset
+            known.args.prefix.now enc_e
+            inv.0
+            (omega only known.ranges.hdr-dos_time)
+            (omega only known.ranges.hdr-dos_date)
+            (omega only known.ranges.hdr-crc32)
+            inv.3 inv.1 inv.2 inv.4 in
+    let h_err = (known.parse_central_header_at.ensures.err_iff known.in-Err.field-0).0 known.in-Err.is in
+    absurd (grind only (h_rt, h_err))
+
+pub codec-parse_pushed_central_then_eocd-returns-in-Err-clause-err_too_large {𝓁} :
+    codec-parse_pushed_central_then_eocd-returns-in-Err-clause-err_too_large-goal {𝓁}
+codec-parse_pushed_central_then_eocd-returns-in-Err-clause-err_too_large known =
+    let inv = known.ranges.hdr-invariant.ok in
+    let enc_c = encode_central_header known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset in
+    let enc_e = encode_eocd known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset in
+    let h_buf : known.as_slice.result.now ≡ known.args.prefix.now ++ enc_c ++ enc_e =
+        known.as_slice.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let h_pos : known.len-central_at.result ≡ length known.args.prefix.now =
+        known.len-central_at.ensures.value ∙ ap length known.copy_prefix-buf.ensures.value in
+    let h_rt : parse_central_header_spec known.as_slice.result.now known.len-central_at.result ≡ Ok (record {
+            version_needed = known.args.hdr.version_needed;
+            dos_time = known.args.hdr.dos_time;
+            dos_date = known.args.hdr.dos_date;
+            crc32 = known.args.hdr.crc32;
+            size = known.args.hdr.size;
+            name_len = known.args.hdr.name_len;
+            local_offset = known.args.hdr.local_offset;
+        }) =
+        ap (λ buf. parse_central_header_spec buf known.len-central_at.result) h_buf
+        ∙ ap (parse_central_header_spec (known.args.prefix.now ++ enc_c ++ enc_e)) h_pos
+        ∙ central_header-roundtrip
+            known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date
+            known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset
+            known.args.prefix.now enc_e
+            inv.0
+            (omega only known.ranges.hdr-dos_time)
+            (omega only known.ranges.hdr-dos_date)
+            (omega only known.ranges.hdr-crc32)
+            inv.3 inv.1 inv.2 inv.4 in
+    let h_err = (known.parse_central_header_at.ensures.err_iff known.in-Err.field-0).0 known.in-Err.is in
+    absurd (grind only (h_rt, h_err))
+
+pub codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-ok_complete {𝓁} :
+    codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-ok_complete-goal {𝓁}
+codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-ok_complete known _ =
+    let inv = known.ranges.eocd-invariant.ok in
+    let enc_c = encode_central_header known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset in
+    let enc_e = encode_eocd known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset in
+    let h_buf : known.as_slice-2.result.now ≡ (known.args.prefix.now ++ enc_c) ++ enc_e ++ [] =
+        known.as_slice-2.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value)
+        ∙ sym (append-nil ((known.args.prefix.now ++ enc_c) ++ enc_e)) in
+    let h_pos : known.len-eocd_at.result ≡ length (known.args.prefix.now ++ enc_c) =
+        known.len-eocd_at.ensures.value
+        ∙ ap length (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let h_rt : parse_eocd_spec known.as_slice-2.result.now known.len-eocd_at.result ≡ Ok (record {
+            entry_count = known.args.eocd.entry_count;
+            cd_size = known.args.eocd.cd_size;
+            cd_offset = known.args.eocd.cd_offset;
+        }) =
+        ap (λ buf. parse_eocd_spec buf known.len-eocd_at.result) h_buf
+        ∙ ap (parse_eocd_spec ((known.args.prefix.now ++ enc_c) ++ enc_e ++ [])) h_pos
+        ∙ eocd-roundtrip
+            known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset
+            (known.args.prefix.now ++ enc_c) []
+            inv.0 inv.1 inv.2 in
+    let h_err = (known.parse_eocd_at.ensures.err_iff known.in-Err-parse_eocd_at.field-0).0 known.in-Err-parse_eocd_at.is in
+    absurd (grind only (h_rt, h_err))
+
+pub codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-err_too_large {𝓁} :
+    codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-err_too_large-goal {𝓁}
+codec-parse_pushed_central_then_eocd-returns-in-Err-2-clause-err_too_large known =
+    let inv = known.ranges.eocd-invariant.ok in
+    let enc_c = encode_central_header known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset in
+    let enc_e = encode_eocd known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset in
+    let h_buf : known.as_slice-2.result.now ≡ (known.args.prefix.now ++ enc_c) ++ enc_e ++ [] =
+        known.as_slice-2.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value)
+        ∙ sym (append-nil ((known.args.prefix.now ++ enc_c) ++ enc_e)) in
+    let h_pos : known.len-eocd_at.result ≡ length (known.args.prefix.now ++ enc_c) =
+        known.len-eocd_at.ensures.value
+        ∙ ap length (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let h_rt : parse_eocd_spec known.as_slice-2.result.now known.len-eocd_at.result ≡ Ok (record {
+            entry_count = known.args.eocd.entry_count;
+            cd_size = known.args.eocd.cd_size;
+            cd_offset = known.args.eocd.cd_offset;
+        }) =
+        ap (λ buf. parse_eocd_spec buf known.len-eocd_at.result) h_buf
+        ∙ ap (parse_eocd_spec ((known.args.prefix.now ++ enc_c) ++ enc_e ++ [])) h_pos
+        ∙ eocd-roundtrip
+            known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset
+            (known.args.prefix.now ++ enc_c) []
+            inv.0 inv.1 inv.2 in
+    let h_err = (known.parse_eocd_at.ensures.err_iff known.in-Err-parse_eocd_at.field-0).0 known.in-Err-parse_eocd_at.is in
+    absurd (grind only (h_rt, h_err))
+
+pub codec-parse_pushed_central_then_eocd-returns-clause-ok_fields {𝓁} :
+    codec-parse_pushed_central_then_eocd-returns-clause-ok_fields-goal {𝓁}
+codec-parse_pushed_central_then_eocd-returns-clause-ok_fields known h e _ _ _ h_out =
+    let inv = known.ranges.hdr-invariant.ok in
+    let einv = known.ranges.eocd-invariant.ok in
+    let enc_c = encode_central_header known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset in
+    let enc_e = encode_eocd known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset in
+    let h_ids : (h ≡ known.in-Ok.field-0) × (e ≡ known.in-Ok-parse_eocd_at.field-0) = grind only h_out in
+    let h_buf : known.as_slice.result.now ≡ known.args.prefix.now ++ enc_c ++ enc_e =
+        known.as_slice.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let h_pos : known.len-central_at.result ≡ length known.args.prefix.now =
+        known.len-central_at.ensures.value ∙ ap length known.copy_prefix-buf.ensures.value in
+    let h_rt : parse_central_header_spec known.as_slice.result.now known.len-central_at.result ≡ Ok (record {
+            version_needed = known.args.hdr.version_needed;
+            dos_time = known.args.hdr.dos_time;
+            dos_date = known.args.hdr.dos_date;
+            crc32 = known.args.hdr.crc32;
+            size = known.args.hdr.size;
+            name_len = known.args.hdr.name_len;
+            local_offset = known.args.hdr.local_offset;
+        }) =
+        ap (λ buf. parse_central_header_spec buf known.len-central_at.result) h_buf
+        ∙ ap (parse_central_header_spec (known.args.prefix.now ++ enc_c ++ enc_e)) h_pos
+        ∙ central_header-roundtrip
+            known.args.hdr.version_needed known.args.hdr.dos_time known.args.hdr.dos_date
+            known.args.hdr.crc32 known.args.hdr.size known.args.hdr.name_len known.args.hdr.local_offset
+            known.args.prefix.now enc_e
+            inv.0
+            (omega only known.ranges.hdr-dos_time)
+            (omega only known.ranges.hdr-dos_date)
+            (omega only known.ranges.hdr-crc32)
+            inv.3 inv.1 inv.2 inv.4 in
+    let h_sound = known.parse_central_header_at.ensures.ok_sound known.in-Ok.field-0 known.in-Ok.is in
+    let e_buf : known.as_slice-2.result.now ≡ (known.args.prefix.now ++ enc_c) ++ enc_e ++ [] =
+        known.as_slice-2.ensures.value
+        ∙ known.push_eocd.ensures.value
+        ∙ ap (λ xs. xs ++ enc_e) (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value)
+        ∙ sym (append-nil ((known.args.prefix.now ++ enc_c) ++ enc_e)) in
+    let e_pos : known.len-eocd_at.result ≡ length (known.args.prefix.now ++ enc_c) =
+        known.len-eocd_at.ensures.value
+        ∙ ap length (known.push_central_header.ensures.value ∙ ap (λ xs. xs ++ enc_c) known.copy_prefix-buf.ensures.value) in
+    let e_rt : parse_eocd_spec known.as_slice-2.result.now known.len-eocd_at.result ≡ Ok (record {
+            entry_count = known.args.eocd.entry_count;
+            cd_size = known.args.eocd.cd_size;
+            cd_offset = known.args.eocd.cd_offset;
+        }) =
+        ap (λ buf. parse_eocd_spec buf known.len-eocd_at.result) e_buf
+        ∙ ap (parse_eocd_spec ((known.args.prefix.now ++ enc_c) ++ enc_e ++ [])) e_pos
+        ∙ eocd-roundtrip
+            known.args.eocd.entry_count known.args.eocd.cd_size known.args.eocd.cd_offset
+            (known.args.prefix.now ++ enc_c) []
+            einv.0 einv.1 einv.2 in
+    let e_sound = known.parse_eocd_at.ensures.ok_sound known.in-Ok-parse_eocd_at.field-0 known.in-Ok-parse_eocd_at.is in
+    grind only (h_ids, h_rt, h_sound, e_rt, e_sound)
+
+-- ----------------------------------------------------------------------------
+-- 16. `reader::payload_readback`: write, parse, and recover each payload from
+-- the layout span of those written bytes.
+-- ----------------------------------------------------------------------------
+pub reader-payload_readback-returns-clause-ok_complete {𝓁} :
+    reader-payload_readback-returns-clause-ok_complete-goal {𝓁}
+reader-payload_readback-returns-clause-ok_complete known ht =
+    let es = entry_pairs known.args.entries.now in
+    let hw_ok = known.write_archive.ensures.ok_complete ht in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let parsed = known.parse_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    (parsed.0, parsed.1,
+     parsed-payloads-as-specs parsed.0
+     ∙ ap parsed_spec_payloads parsed.2
+     ∙ expected_parsed_payloads es)
+
+pub reader-payload_readback-returns-clause-err_iff {𝓁} :
+    reader-payload_readback-returns-clause-err_iff-goal {𝓁}
+reader-payload_readback-returns-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_none = write_entries_err_spec-none-of-valid es wb.0 in
+    (λ h_err.
+        let h_spec_err = (known.parse_archive.ensures.err_iff err).0 h_err in
+        absurd (grind only (h_rt, h_spec_err)),
+     λ h_some.
+        absurd (grind only (h_none, h_some)))
+
+pub reader-payload_readback-returns-clause-ok_payload {𝓁} :
+    reader-payload_readback-returns-clause-ok_payload-goal {𝓁}
+reader-payload_readback-returns-clause-ok_payload known out h_out =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    parsed-payloads-as-specs out
+    ∙ ap parsed_spec_payloads (grind only (h_pa, h_rt))
+    ∙ expected_parsed_payloads es
+
+pub reader-payload_readback-returns-clause-ok_offsets {𝓁} :
+    reader-payload_readback-returns-clause-ok_offsets-goal {𝓁}
+reader-payload_readback-returns-clause-ok_offsets known out i nm dt h_out hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    let fields = written-payload-span es known.as_slice.result.now (parsed_specs_of out) i nm dt
+        (known.as_slice.ensures.value ∙ wb.2) wb.1 wb.0 h_pa hget in
+    ap (λ xs. get_elem? xs i) (parsed-offsets-as-specs out) ∙ fields.2
+
+pub reader-payload_readback-returns-clause-ok_bounds {𝓁} :
+    reader-payload_readback-returns-clause-ok_bounds-goal {𝓁}
+reader-payload_readback-returns-clause-ok_bounds known out i nm dt h_out hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_span_real = known.write_archive.ensures.ok_span known.in-Ok.field-0 i nm dt known.in-Ok.is hget in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    let fields = written-payload-span es known.as_slice.result.now (parsed_specs_of out) i nm dt
+        (known.as_slice.ensures.value ∙ wb.2) wb.1 wb.0 h_pa hget in
+    let h_span_slice : between_bytes known.as_slice.result.now (payload_span_start es i nm) (payload_span_end es i nm dt) ≡ dt =
+        ap (λ b. between_bytes b (payload_span_start es i nm) (payload_span_end es i nm dt))
+           known.as_slice.ensures.value
+        ∙ h_span_real in
+    let h_span_enc : between_bytes (encode_archive_spec es) (payload_span_start es i nm) (payload_span_end es i nm dt) ≡ dt =
+        ap (λ b. between_bytes b (payload_span_start es i nm) (payload_span_end es i nm dt))
+           (sym (known.as_slice.ensures.value ∙ wb.2))
+        ∙ h_span_slice in
+    (fields.3,
+     ap (λ xs. get_elem? xs i) (parsed-payloads-as-specs out)
+     ∙ fields.0
+     ∙ ap Some (ap (λ b. between_bytes b (payload_span_start es i nm) (payload_span_end es i nm dt))
+                  (known.as_slice.ensures.value ∙ wb.2)),
+     h_span_enc)
+
+pub reader-payload_readback-returns-clause-ok_boundary {𝓁} :
+    reader-payload_readback-returns-clause-ok_boundary-goal {𝓁}
+reader-payload_readback-returns-clause-ok_boundary known out i nm dt h_out hget =
+    let es = entry_pairs known.args.entries.now in
+    let hnext = payload-span-next-offset es i nm dt hget in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_pa = known.parse_archive.ensures.ok_spec out h_out in
+    let hbuf : known.as_slice.result.now ≡ encode_archive_spec es =
+        known.as_slice.ensures.value ∙ wb.2 in
+    (hnext,
+     λ nm2 dt2 hget2.
+        let hrt = encoded-parse-recovers es wb.1 wb.0 in
+        let hout : parsed_specs_of out ≡ expected_parsed_entries es =
+            grind only (h_pa, ap parse_archive_spec hbuf, hrt) in
+        let hlen : length (parsed_specs_of out) ≡ length es =
+            ap length hout ∙ expected_parsed_entries-len es in
+        let hi : i < length es = index-of-some es i (nm, dt) hget in
+        let hi2 : i + 1 < length es = index-of-some es (i + 1) (nm2, dt2) hget2 in
+        let hsome = has_some (parsed_specs_of out) i (omega only (hi, hlen)) in
+        let hsome2 = has_some (parsed_specs_of out) (suc i) (omega only (hi2, hlen)) in
+        let hsuc : i + 1 ≡ suc i = omega in
+        let hrec = recovered-next-is-span-end es known.as_slice.result.now (parsed_specs_of out)
+            i nm dt hsome.0 hsome2.0 hbuf wb.1 wb.0 h_pa hget hsome.1 hsome2.1 in
+        let hoff_out : get_elem? (parsed_offsets_of out) (i + 1) ≡ Some hsome2.0.local_offset =
+            ap (λ xs. get_elem? xs (i + 1)) (parsed-offsets-as-specs out)
+            ∙ ap (λ n. get_elem? (parsed_spec_offsets (parsed_specs_of out)) n) hsuc
+            ∙ get_elem?-map-some parsed_spec_offset (parsed_specs_of out) (suc i) hsome2.0 hsome2.1 in
+        hoff_out ∙ ap Some hrec,
+     λ hlast.
+        let hbound = payload-span-last-boundary es i nm dt hget hlast in
+        (hbound, payload-span-last-eocd es i nm dt hget hlast))
+
+-- CRC-32 of a concatenation, through `crc32_concat` and `crc32_hasher_split`.
+pub crc-crc32_concat-returns-clause-full {𝓁} : crc-crc32_concat-returns-clause-full-goal {𝓁}
+crc-crc32_concat-returns-clause-full known =
+    let left_u8 : all_u8 known.args.left.now ≡ true =
+        all_u8-of-each-item known.args.left.now
+            (λ i b found. known.ranges.left-items i b found) in
+    let split = crc32_spec-append known.args.left.now known.args.right.now left_u8 in
+    grind (known.crc32.ensures.spec, known.crc32_update.ensures.spec, split)
+
+pub crc-crc32_hasher_split-returns-clause-full {𝓁} : crc-crc32_hasher_split-returns-clause-full-goal {𝓁}
+crc-crc32_hasher_split-returns-clause-full known =
+    let left_u8 : all_u8 known.args.left.now ≡ true =
+        all_u8-of-each-item known.args.left.now
+            (λ i b found. known.ranges.left-items i b found) in
+    let h0 : known.new-hasher.result.value ≡ 0 = known.new-hasher.ensures.value in
+    let h1 : known.borrow-update.new.value ≡ crc32_update_spec known.new-hasher.result.value known.args.left.now =
+        known.update.ensures.value in
+    let h2 : known.borrow-update-2.new.value ≡ crc32_update_spec known.borrow-update.new.value known.args.right.now =
+        known.update-2.ensures.value in
+    let hfin : known.finish.result ≡ known.borrow-update-2.new.value = known.finish.ensures.value in
+    let happ : crc32_update_spec 0 (known.args.left.now ++ known.args.right.now)
+            ≡ crc32_update_spec (crc32_update_spec 0 known.args.left.now) known.args.right.now =
+        crc32_update_spec-append 0 omega known.args.left.now known.args.right.now left_u8 in
+    hfin
+    ∙ h2
+    ∙ ap (λ c. crc32_update_spec c known.args.right.now) (h1 ∙ ap (λ c. crc32_update_spec c known.args.left.now) h0)
+    ∙ sym happ
+    ∙ sym (crc32_spec-eq-update-zero (known.args.left.now ++ known.args.right.now))
+
+-- `parsed_names` copies each recovered name in order.
+pub reader-parsed_names-loop-i-preserved {𝓁} : reader-parsed_names-loop-i-preserved-goal {𝓁}
+reader-parsed_names-loop-i-preserved known =
+    let h_i : known.i.result ≡ known.loop-i.i + 1 = known.i.is in
+    let h_len : known.len.result ≡ length known.args.entries.now = known.len.ensures.value in
+    let h_nm : known.name-nm.result.now ≡ known.element-entries.value.name =
+        known.name-nm.ensures.value in
+    let h_copy : known.slice_to_vec.result ≡ known.element-entries.value.name =
+        known.slice_to_vec.ensures.value.0
+        ∙ ap (λ n. between_bytes known.name-nm.result.now 0 n) known.len-2.ensures.value
+        ∙ between_bytes-whole known.name-nm.result.now
+        ∙ h_nm in
+    (omega only (known.loop-i.invariant.0, known.loop-i-test.is, h_len, h_i),
+     known.push.ensures.value
+     ∙ ap (λ t. known.loop-i.out ++ [ t ]) h_copy
+     ∙ ap (λ xs. xs ++ [ known.element-entries.value.name ]) known.loop-i.invariant.1
+     ∙ sym (parsed_names_of-snoc known.args.entries.now known.loop-i.i known.element-entries.value
+            known.element-entries.is)
+     ∙ ap (λ k. parsed_names_of (take k known.args.entries.now)) (sym h_i))
+
+-- `find_index` returns the first matching parsed name.
+pub reader-find_index-returns-then-bytes_eq-clause-spec {𝓁} :
+    reader-find_index-returns-then-bytes_eq-clause-spec-goal {𝓁}
+reader-find_index-returns-then-bytes_eq-clause-spec known =
+    let h_slice : known.name.result.now ≡ known.args.name.now =
+        (known.bytes_eq.ensures.iff).0 known.if-bytes_eq.is in
+    let h_eq : known.element-entries.value.name ≡ known.args.name.now =
+        sym known.name.ensures.value ∙ h_slice in
+    let h_hit : bytes_eq_spec known.element-entries.value.name known.args.name.now ≡ true =
+        (bytes_eq_spec-iff known.element-entries.value.name known.args.name.now).1 h_eq in
+    sym (find_parsed_index-hit known.args.entries.now known.args.name.now known.loop-i.i
+        known.element-entries.value known.element-entries.is h_hit
+        known.loop-i.invariant.1)
+
+pub reader-find_index-returns-clause-spec {𝓁} : reader-find_index-returns-clause-spec-goal {𝓁}
+reader-find_index-returns-clause-spec known =
+    let h_i : known.loop-i.i ≡ length known.args.entries.now =
+        omega only (known.loop-i.invariant.0, known.loop-i-test.is, known.len.ensures.value) in
+    sym (find_parsed_index-none known.args.entries.now known.args.name.now
+        (λ j e hget.
+            known.loop-i.invariant.1 j e
+                (omega only (h_i, at_bound known.args.entries.now j hget))
+                hget))
+
+pub reader-find_index-returns-clause-miss {𝓁} : reader-find_index-returns-clause-miss-goal {𝓁}
+reader-find_index-returns-clause-miss known _ i e hget =
+    bytes_eq_spec-ne-of-false e.name known.args.name.now
+        (known.loop-i.invariant.1 i e
+            (omega only (known.loop-i.invariant.0, known.loop-i-test.is, known.len.ensures.value,
+                         at_bound known.args.entries.now i hget))
+            hget)
+
+pub reader-lookup_archive-returns-clause-ok {𝓁} : reader-lookup_archive-returns-clause-ok-goal {𝓁}
+reader-lookup_archive-returns-clause-ok known out found hspec hres =
+    let h_parsed : known.parse_archive.result ≡ Ok known.in-Ok.field-0 = known.in-Ok.is in
+    let h_spec_parsed : parse_archive_spec known.args.bytes.now
+            ≡ Ok (parsed_specs_of known.in-Ok.field-0) =
+        known.parse_archive.ensures.ok_spec known.in-Ok.field-0 h_parsed in
+    let h_specs : parsed_specs_of out ≡ parsed_specs_of known.in-Ok.field-0 =
+        grind only (hspec, h_spec_parsed) in
+    let h_found : found ≡ known.find_index.result = grind only hres in
+    h_found
+    ∙ known.find_index.ensures.spec
+    ∙ ap (λ xs. find_parsed_index xs known.args.name.now) known.as_slice.ensures.value
+    ∙ sym (find_parsed_index-specs-eq out known.in-Ok.field-0 known.args.name.now h_specs)
+
+pub reader-lookup_archive-returns-clause-hit {𝓁} : reader-lookup_archive-returns-clause-hit-goal {𝓁}
+reader-lookup_archive-returns-clause-hit known found out e hres hspec hget =
+    let h_parsed : known.parse_archive.result ≡ Ok known.in-Ok.field-0 = known.in-Ok.is in
+    let h_spec_parsed : parse_archive_spec known.args.bytes.now
+            ≡ Ok (parsed_specs_of known.in-Ok.field-0) =
+        known.parse_archive.ensures.ok_spec known.in-Ok.field-0 h_parsed in
+    let h_specs : parsed_specs_of out ≡ parsed_specs_of known.in-Ok.field-0 =
+        grind only (hspec, h_spec_parsed) in
+    let got = parsed-name-of-specs-eq out known.in-Ok.field-0 found e h_specs hget in
+    let h_slice : get_elem? known.as_slice.result.now found ≡ Some got.0 =
+        ap (λ xs. get_elem? xs found) known.as_slice.ensures.value ∙ got.1 in
+    let h_some : known.find_index.result ≡ Some found = grind only hres in
+    got.2 ∙ known.find_index.ensures.hit found got.0 h_some h_slice
+
+pub reader-lookup_archive-returns-clause-miss {𝓁} : reader-lookup_archive-returns-clause-miss-goal {𝓁}
+reader-lookup_archive-returns-clause-miss known out hres hspec i e hget =
+    let h_parsed : known.parse_archive.result ≡ Ok known.in-Ok.field-0 = known.in-Ok.is in
+    let h_spec_parsed : parse_archive_spec known.args.bytes.now
+            ≡ Ok (parsed_specs_of known.in-Ok.field-0) =
+        known.parse_archive.ensures.ok_spec known.in-Ok.field-0 h_parsed in
+    let h_specs : parsed_specs_of out ≡ parsed_specs_of known.in-Ok.field-0 =
+        grind only (hspec, h_spec_parsed) in
+    let got = parsed-name-of-specs-eq out known.in-Ok.field-0 i e h_specs hget in
+    let h_slice : get_elem? known.as_slice.result.now i ≡ Some got.0 =
+        ap (λ xs. get_elem? xs i) known.as_slice.ensures.value ∙ got.1 in
+    let h_none : known.find_index.result ≡ None = grind only hres in
+    λ heq. known.find_index.ensures.miss h_none i got.0 h_slice (sym got.2 ∙ heq)
+
+-- Write, then look up the first matching name in the recovered archive.
+pub reader-lookup_written-returns-clause-ok {𝓁} : reader-lookup_written-returns-clause-ok-goal {𝓁}
+reader-lookup_written-returns-clause-ok known found hres =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let packed = known.lookup_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    let h_found : found ≡ packed.1 = grind only (hres, packed.2) in
+    h_found
+    ∙ packed.4
+    ∙ find_pair_index-of-parsed packed.0 es known.args.name.now packed.3
+
+pub reader-lookup_written-returns-clause-ok_complete {𝓁} :
+    reader-lookup_written-returns-clause-ok_complete-goal {𝓁}
+reader-lookup_written-returns-clause-ok_complete known ht =
+    let es = entry_pairs known.args.entries.now in
+    let hbytes = known.write_archive.ensures.ok_complete ht in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let packed = known.lookup_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    (packed.1, packed.2,
+     packed.4 ∙ find_pair_index-of-parsed packed.0 es known.args.name.now packed.3)
+
+pub reader-lookup_written-returns-clause-err_iff {𝓁} :
+    reader-lookup_written-returns-clause-err_iff-goal {𝓁}
+reader-lookup_written-returns-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_none = write_entries_err_spec-none-of-valid es wb.0 in
+    (λ h_err.
+        let h_spec_err = (known.lookup_archive.ensures.err_iff err).0 h_err in
+        absurd (grind only (h_rt, h_spec_err)),
+     λ h_some.
+        absurd (grind only (h_none, h_some)))
+
+pub reader-lookup_written-returns-clause-hit {𝓁} : reader-lookup_written-returns-clause-hit-goal {𝓁}
+reader-lookup_written-returns-clause-hit known found nm dt hres hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let packed = known.lookup_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    let h_some : packed.1 ≡ Some found = grind only (hres, packed.2) in
+    let h_find : find_parsed_index packed.0 known.args.name.now ≡ Some found =
+        sym packed.4 ∙ h_some in
+    let got = find_parsed_index-sound packed.0 known.args.name.now found h_find in
+    let h_spec : get_elem? (parsed_specs_of packed.0) found ≡ Some (parsed_spec_of got.0) =
+        get_elem?-map-some parsed_spec_of packed.0 found got.0 got.1 in
+    let h_exp : get_elem? (expected_parsed_entries es) found ≡ Some (parsed_spec_of got.0) =
+        ap (λ xs. get_elem? xs found) (sym packed.3) ∙ h_spec in
+    let h_nm : (parsed_spec_of got.0).name ≡ nm =
+        expected-name-of-pair es found nm dt (parsed_spec_of got.0) hget h_exp in
+    sym h_nm ∙ got.2
+
+pub reader-lookup_written-returns-clause-miss {𝓁} : reader-lookup_written-returns-clause-miss-goal {𝓁}
+reader-lookup_written-returns-clause-miss known hres i nm dt hget =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let packed = known.lookup_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    let h_none : packed.1 ≡ None = grind only (hres, packed.2) in
+    let h_spec : parse_archive_spec known.as_slice.result.now ≡ Ok (parsed_specs_of packed.0) =
+        h_rt ∙ ap Ok (sym packed.3) in
+    let hexp = expected-witness-of-pair es i nm dt hget in
+    let hmap : get_elem? (parsed_specs_of packed.0) i ≡ Some hexp.0 =
+        ap (λ xs. get_elem? xs i) packed.3 ∙ hexp.1 in
+    let rev = get_elem?-map-rev parsed_spec_of packed.0 i hexp.0 hmap in
+    let hname : rev.0.name ≡ nm =
+        ap (λ s. s.name) rev.2 ∙ hexp.2 in
+    let h_ok_none : known.lookup_archive.result ≡ Ok None =
+        packed.2 ∙ ap Ok h_none in
+    λ heq. known.lookup_archive.ensures.miss packed.0 h_ok_none h_spec i rev.0 rev.1
+        (hname ∙ heq)
+
+-- Write, parse, and return the first recovered entry whose name equals `name`.
+pub reader-get_written-returns-in-Err-2-clause-ok_complete {𝓁} :
+    reader-get_written-returns-in-Err-2-clause-ok_complete-goal {𝓁}
+reader-get_written-returns-in-Err-2-clause-ok_complete known ht =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_err = (known.parse_archive.ensures.err_iff known.in-Err-parse_archive.field-0).0
+        known.in-Err-parse_archive.is in
+    absurd (grind only (h_rt, h_err))
+
+pub reader-get_written-returns-in-Err-2-clause-err_iff {𝓁} :
+    reader-get_written-returns-in-Err-2-clause-err_iff-goal {𝓁}
+reader-get_written-returns-in-Err-2-clause-err_iff known err =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let h_none = write_entries_err_spec-none-of-valid es wb.0 in
+    (λ h_err.
+        let h_parse_err : known.parse_archive.result ≡ Err err =
+            known.in-Err-parse_archive.is ∙ ap Err (grind only (known.in-Err-parse_archive.is, h_err)) in
+        let h_spec_err = (known.parse_archive.ensures.err_iff err).0 h_parse_err in
+        absurd (grind only (h_rt, h_spec_err)),
+     λ h_some.
+        absurd (grind only (h_none, h_some)))
+
+pub reader-get_written-returns-clause-hit {𝓁} : reader-get_written-returns-clause-hit-goal {𝓁}
+reader-get_written-returns-clause-hit known e hres =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let parsed = known.parse_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    let h_some : known.get_name.result ≡ Some e = grind only hres in
+    let got = known.get_name.ensures.hit e h_some in
+    let h_field : known.in-Ok-parse_archive.field-0 ≡ parsed.0 =
+        grind only (known.in-Ok-parse_archive.is, parsed.1) in
+    let h_slice : known.as_slice-2.result.now ≡ parsed.0 =
+        known.as_slice-2.ensures.value ∙ h_field in
+    let h_find : find_parsed_index parsed.0 known.args.name.now ≡ Some got.0 =
+        sym (ap (λ xs. find_parsed_index xs known.args.name.now) h_slice) ∙ got.1 in
+    let sound = find_parsed_index-sound parsed.0 known.args.name.now got.0 h_find in
+    let h_get_slice : get_elem? known.as_slice-2.result.now got.0 ≡ Some sound.0 =
+        ap (λ xs. get_elem? xs got.0) h_slice ∙ sound.1 in
+    let h_data : e.«data» ≡ sound.0.«data» =
+        got.3 ∙ parsed_payload_at-some known.as_slice-2.result.now got.0 sound.0 h_get_slice in
+    let h_crc : e.crc32 ≡ sound.0.crc32 =
+        got.4 ∙ parsed_crc_at-some known.as_slice-2.result.now got.0 sound.0 h_get_slice in
+    let h_name_e : e.name ≡ sound.0.name = got.2 ∙ sym sound.2 in
+    let h_spec : get_elem? (parsed_specs_of parsed.0) got.0 ≡ Some (parsed_spec_of sound.0) =
+        get_elem?-map-some parsed_spec_of parsed.0 got.0 sound.0 sound.1 in
+    let h_exp : get_elem? (expected_parsed_entries es) got.0 ≡ Some (parsed_spec_of sound.0) =
+        ap (λ xs. get_elem? xs got.0) (sym parsed.2) ∙ h_spec in
+    let fields = expected-pair-at es got.0 (parsed_spec_of sound.0) h_exp in
+    let h_pair : get_elem? es got.0 ≡ Some (e.name, e.«data») =
+        fields.0 ∙ ap (λ p. Some p) (grind only (h_name_e, h_data)) in
+    let h_find_pair : find_pair_index es known.args.name.now ≡ Some got.0 =
+        sym (find_pair_index-of-parsed parsed.0 es known.args.name.now parsed.2) ∙ h_find in
+    (got.0, h_find_pair, got.2, h_pair,
+     h_crc ∙ fields.1 ∙ ap crc32_spec (sym h_data))
+
+pub reader-get_written-returns-clause-miss {𝓁} : reader-get_written-returns-clause-miss-goal {𝓁}
+reader-get_written-returns-clause-miss known hres =
+    let es = entry_pairs known.args.entries.now in
+    let wb = known.write_archive.ensures.ok_bytes known.in-Ok.field-0 known.in-Ok.is in
+    let h_rt : parse_archive_spec known.as_slice.result.now ≡ Ok (expected_parsed_entries es) =
+        ap parse_archive_spec (known.as_slice.ensures.value ∙ wb.2) ∙ encoded-parse-recovers es wb.1 wb.0 in
+    let parsed = known.parse_archive.ensures.ok_complete (expected_parsed_entries es) h_rt in
+    let h_none : known.get_name.result ≡ None = grind only hres in
+    let h_find : find_parsed_index known.as_slice-2.result.now known.args.name.now ≡ None =
+        (known.get_name.ensures.miss).0 h_none in
+    let h_field : known.in-Ok-parse_archive.field-0 ≡ parsed.0 =
+        grind only (known.in-Ok-parse_archive.is, parsed.1) in
+    let h_slice : known.as_slice-2.result.now ≡ parsed.0 =
+        known.as_slice-2.ensures.value ∙ h_field in
+    sym (find_pair_index-of-parsed parsed.0 es known.args.name.now parsed.2)
+    ∙ sym (ap (λ xs. find_parsed_index xs known.args.name.now) h_slice)
+    ∙ h_find
+
+-- If the running hasher value is the CRC of `prior`, update extends that CRC
+-- by the newly fed bytes.
+pub crc-impl-Crc32Hasher-update-returns-clause-fed {𝓁} :
+    crc-impl-Crc32Hasher-update-returns-clause-fed-goal {𝓁}
+crc-impl-Crc32Hasher-update-returns-clause-fed known prior h_u8 h_prior =
+    let h_val : known.args.self.new.value ≡ crc32_update_spec known.args.self.old.value known.args.bytes.now =
+        ap (λ s. s.value) known.end-self ∙ known.crc32_update-value.ensures.spec in
+    h_val
+    ∙ ap (λ c. crc32_update_spec c known.args.bytes.now) h_prior
+    ∙ sym (crc32_spec-append prior known.args.bytes.now h_u8)

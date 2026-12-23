@@ -1,0 +1,1144 @@
+-- Independent specifications for crate `shed_zip32` (Slice 1 + Slice 2: layout fold & prefix invariant).
+--
+-- Supported profile: ZIP32 STORE (APPNOTE 6.3.x), no ZIP64, no extra fields, no comments,
+-- no data descriptors, compression method 0, general purpose bit flag 0, DOS time 0,
+-- DOS date 33 (1980-01-01), version made by / needed 20.
+--
+-- All arithmetic here is over unbounded native natural numbers (`ℕ`), where `-` is monus
+-- (saturates at 0). Guarded subtraction `checked_sub` refuses `a < b` with `None`.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.shed_zip32.types use
+    codec-CentralHeader, codec-EocdRecord, codec-LocalHeader,
+    error-Error, layout-EntryDim, layout-LayoutPlan, limits-LayoutCursor, limits-PlacedEntry,
+    reader-ParsedEntry, writer-ArchiveEntry
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_xor, cond, drop, eqb, false, leb, length, ltb, not, take, true, ℕ,
+    ◌&&◌, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.List use map
+
+-- Fixed record header sizes (bytes).
+abbrev pub LOCAL_HEADER_FIXED_SPEC : ℕ
+LOCAL_HEADER_FIXED_SPEC = 30
+
+abbrev pub CENTRAL_HEADER_FIXED_SPEC : ℕ
+CENTRAL_HEADER_FIXED_SPEC = 46
+
+abbrev pub EOCD_FIXED_SPEC : ℕ
+EOCD_FIXED_SPEC = 22
+
+-- ZIP32 numeric limits. MAX_ENTRIES is strictly below 65535 to avoid the ZIP64 sentinel 0xFFFF.
+abbrev pub MAX_U16_SPEC : ℕ
+MAX_U16_SPEC = 65535
+
+abbrev pub MAX_ENTRIES_SPEC : ℕ
+MAX_ENTRIES_SPEC = 65534
+
+abbrev pub MAX_U32_SPEC : ℕ
+MAX_U32_SPEC = 4294967295
+
+-- Exact widened record and archive lengths.
+abbrev pub local_record_len : ℕ → ℕ → ℕ
+local_record_len name_len data_len = 30 + name_len + data_len
+
+abbrev pub central_record_len : ℕ → ℕ
+central_record_len name_len = 46 + name_len
+
+abbrev pub archive_size : ℕ → ℕ → ℕ
+archive_size local_bytes central_bytes = local_bytes + central_bytes + 22
+
+-- Explicit underflow-guarded subtraction on natural numbers.
+abbrev pub checked_sub : ℕ → ℕ → Option ℕ
+checked_sub a b = cond (ltb a b) None (Some (a - b))
+
+-- Remaining byte budget before hitting MAX_U32 (4294967295), guarding against underflow.
+abbrev pub remaining_budget_opt : ℕ → ℕ → Option ℕ
+remaining_budget_opt local_bytes central_bytes =
+    checked_sub 4294967295 (archive_size local_bytes central_bytes)
+
+-- Arithmetic dimension predicate for a single local record (no wrap, fits in u32).
+abbrev pub entry_dims_ok : ℕ → ℕ → Bool
+entry_dims_ok name_len data_len =
+    leb name_len 65535
+    && leb data_len 4294967295
+    && leb (local_record_len name_len data_len) 4294967295
+
+abbrev pub local_record_len_opt : ℕ → ℕ → Option ℕ
+local_record_len_opt name_len data_len =
+    cond (entry_dims_ok name_len data_len) (Some (local_record_len name_len data_len)) None
+
+abbrev pub central_record_len_opt : ℕ → Option ℕ
+central_record_len_opt name_len =
+    cond (leb name_len 65535) (Some (central_record_len name_len)) None
+
+-- Independent layout-step arithmetic predicate.
+-- Because EOCD_FIXED = 22 > 0, satisfying this implies:
+--   - next entry count <= 65534 < 0xFFFF (avoids ZIP64 entry-count sentinel)
+--   - next local_bytes (cd_offset) <= 4294967273 < 0xFFFFFFFF
+--   - next central_bytes (cd_size) <= 4294967273 < 0xFFFFFFFF
+--   - data_len < 0xFFFFFFFF
+--   - final archive size <= 4294967295
+abbrev pub step_fits : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+step_fits count local_bytes central_bytes name_len data_len =
+    ltb count 65534
+    && leb name_len 65535
+    && leb data_len 4294967295
+    && leb
+        (local_bytes + 30 + name_len + data_len + central_bytes + 46 + name_len + 22)
+        4294967295
+
+-- Individual archive-geometry validity predicate.
+abbrev pub geometry_ok : ℕ → ℕ → ℕ → Bool
+geometry_ok entry_count local_bytes central_bytes =
+    leb entry_count 65534
+    && leb (archive_size local_bytes central_bytes) 4294967295
+
+-- Individual per-entry metadata profile predicate (separated from layout arithmetic):
+-- non-empty name (1 <= name_len <= 65535), STORE method (0), flags (0),
+-- no extra field (0), no comment (0), comp_size == uncomp_size, and comp_size < 2^32 - 1.
+-- The size 2^32 - 1 is the ZIP64 sentinel. Both header constructors and both header
+-- parsers refuse it, so this predicate refuses it too.
+abbrev pub entry_profile_ok : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+entry_profile_ok name_len comp_size uncomp_size method flags extra_len comment_len =
+    leb 1 name_len
+    && leb name_len 65535
+    && eqb method 0
+    && eqb flags 0
+    && eqb extra_len 0
+    && eqb comment_len 0
+    && eqb comp_size uncomp_size
+    && ltb comp_size 4294967295
+
+-- ============================================================================
+-- Slice 2: Pure linear layout fold and prefix invariant specifications
+-- ============================================================================
+
+-- Pure placement record (no ghost fields, independent of Rust structs).
+pub record PlacedSpec : Type 0 where
+    pub index : ℕ
+    pub local_offset : ℕ
+    pub name_len : ℕ
+    pub data_len : ℕ
+    pub payload_start : ℕ
+    pub payload_end : ℕ
+    pub local_end : ℕ
+    pub central_offset : ℕ
+    pub central_end : ℕ
+
+abbrev pub LayoutState : Type 0
+LayoutState = ℕ × ℕ × ℕ
+
+abbrev pub mk_placed : LayoutState → ℕ → ℕ → PlacedSpec
+mk_placed (count, local_bytes, central_bytes) name_len data_len = record {
+    index = count;
+    local_offset = local_bytes;
+    name_len = name_len;
+    data_len = data_len;
+    payload_start = local_bytes + 30 + name_len;
+    payload_end = local_bytes + 30 + name_len + data_len;
+    local_end = local_bytes + 30 + name_len + data_len;
+    central_offset = central_bytes;
+    central_end = central_bytes + 46 + name_len;
+}
+
+abbrev pub advance_state : LayoutState → ℕ → ℕ → LayoutState
+advance_state (count, local_bytes, central_bytes) name_len data_len =
+    (count + 1, local_bytes + local_record_len name_len data_len, central_bytes + central_record_len name_len)
+
+-- Linear layout fold from an arbitrary initial state `(count, local_bytes, central_bytes)`.
+abbrev pub layout_fold : LayoutState → List (ℕ × ℕ) → Option (LayoutState × List PlacedSpec)
+layout_fold st [] = Some (st, [])
+layout_fold (count, local_bytes, central_bytes) ((n, d) ∷ rest) =
+    cond
+        (step_fits count local_bytes central_bytes n d)
+        (elim (layout_fold (advance_state (count, local_bytes, central_bytes) n d) rest) [
+            | None ↦ None
+            | Some (st_end, ps) ↦ Some (st_end, mk_placed (count, local_bytes, central_bytes) n d ∷ ps)
+        ])
+        None
+
+abbrev pub layout_fold_from_zero : List (ℕ × ℕ) → Option (LayoutState × List PlacedSpec)
+layout_fold_from_zero ds = layout_fold (0, 0, 0) ds
+
+-- Per-entry pure placement validity matching `PlacedEntry.ok`.
+abbrev pub PlacedSpecOk : PlacedSpec → Type 0
+PlacedSpecOk e =
+    (e.index < 65534)
+    × (e.name_len ≤ 65535)
+    × (e.data_len < 4294967295)
+    × (e.payload_start ≡ e.local_offset + 30 + e.name_len)
+    × (e.payload_end ≡ e.payload_start + e.data_len)
+    × (e.local_end ≡ e.payload_end)
+    × (e.local_offset < e.local_end)
+    × (e.local_end < 4294967295)
+    × (e.central_end ≡ e.central_offset + 46 + e.name_len)
+    × (e.central_offset < e.central_end)
+    × (e.central_end < 4294967295)
+
+-- Strong prefix invariant relating placed entries and cursor counters.
+pub record PrefixInv (entries : List PlacedSpec) (count local_end central_len : ℕ) : Type 0 where
+    pub len_eq : length entries ≡ count
+    pub count_le : count ≤ 65534
+    pub size_le : archive_size local_end central_len ≤ 4294967295
+    pub empty_zero : count ≡ 0 → (local_end ≡ 0) × (central_len ≡ 0)
+    pub first_zero : (e : PlacedSpec) → get_elem? entries 0 ≡ Some e →
+        (e.local_offset ≡ 0) × (e.central_offset ≡ 0)
+    pub contig : (i : ℕ) (e1 e2 : PlacedSpec) →
+        get_elem? entries i ≡ Some e1 →
+        get_elem? entries (suc i) ≡ Some e2 →
+        (e2.local_offset ≡ e1.local_end) × (e2.central_offset ≡ e1.central_end)
+    pub last_end : (e : PlacedSpec) →
+        0 < count →
+        get_elem? entries (count - 1) ≡ Some e →
+        (e.local_end ≡ local_end) × (e.central_end ≡ central_len)
+    pub idx_eq : (i : ℕ) (e : PlacedSpec) →
+        get_elem? entries i ≡ Some e →
+        e.index ≡ i
+    pub entry_ok : (i : ℕ) (e : PlacedSpec) →
+        get_elem? entries i ≡ Some e →
+        PlacedSpecOk e
+
+-- Exact Boolean equality checks over pure placement records, lists, and states.
+abbrev pub placed_spec_eq_bool : PlacedSpec → PlacedSpec → Bool
+placed_spec_eq_bool a b =
+    eqb a.index b.index
+    && eqb a.local_offset b.local_offset
+    && eqb a.name_len b.name_len
+    && eqb a.data_len b.data_len
+    && eqb a.payload_start b.payload_start
+    && eqb a.payload_end b.payload_end
+    && eqb a.local_end b.local_end
+    && eqb a.central_offset b.central_offset
+    && eqb a.central_end b.central_end
+
+abbrev pub placed_specs_eq_bool : List PlacedSpec → List PlacedSpec → Bool
+placed_specs_eq_bool [] [] = true
+placed_specs_eq_bool (x ∷ xs) (y ∷ ys) = placed_spec_eq_bool x y && placed_specs_eq_bool xs ys
+placed_specs_eq_bool _ _ = false
+
+abbrev pub layout_state_eq_bool : LayoutState → LayoutState → Bool
+layout_state_eq_bool (c1, l1, d1) (c2, l2, d2) =
+    eqb c1 c2 && eqb l1 l2 && eqb d1 d2
+
+abbrev pub layout_fold_succeeds_pairs : List (ℕ × ℕ) → Bool
+layout_fold_succeeds_pairs ds =
+    elim (layout_fold_from_zero ds) [
+        | None ↦ false
+        | Some _ ↦ true
+    ]
+
+abbrev pub layout_fold_matches_pairs : List (ℕ × ℕ) → LayoutState → List PlacedSpec → Bool
+layout_fold_matches_pairs ds st ps =
+    elim (layout_fold_from_zero ds) [
+        | None ↦ false
+        | Some (st', ps') ↦ layout_state_eq_bool st st' && placed_specs_eq_bool ps ps'
+    ]
+
+-- Bridges from generated Rust types to pure specification types.
+abbrev pub dim_pair : layout-EntryDim → ℕ × ℕ
+dim_pair d = (d.name_len, d.data_len)
+
+abbrev pub dims_to_pairs : List layout-EntryDim → List (ℕ × ℕ)
+dims_to_pairs ds = map dim_pair ds
+
+abbrev pub placed_spec_of : limits-PlacedEntry → PlacedSpec
+placed_spec_of e = record {
+    index = e.index;
+    local_offset = e.local_offset;
+    name_len = e.name_len;
+    data_len = e.data_len;
+    payload_start = e.payload_start;
+    payload_end = e.payload_end;
+    local_end = e.local_end;
+    central_offset = e.central_offset;
+    central_end = e.central_end;
+}
+
+abbrev pub placed_specs_of : List limits-PlacedEntry → List PlacedSpec
+placed_specs_of es = map placed_spec_of es
+
+abbrev pub state_of : limits-LayoutCursor → LayoutState
+state_of c = (c.count, c.local_end, c.central_len)
+
+abbrev pub layout_prefix_inv : List limits-PlacedEntry → limits-LayoutCursor → Type 0
+layout_prefix_inv entries cursor =
+    PrefixInv (placed_specs_of entries) cursor.count cursor.local_end cursor.central_len
+
+abbrev pub layout_fold_succeeds : List layout-EntryDim → Bool
+layout_fold_succeeds ds = layout_fold_succeeds_pairs (dims_to_pairs ds)
+
+abbrev pub layout_fold_matches : List layout-EntryDim → layout-LayoutPlan → Bool
+layout_fold_matches ds p =
+    layout_fold_matches_pairs (dims_to_pairs ds) (state_of p.cursor) (placed_specs_of p.entries)
+
+-- Exact error variant returned at the first failing layout step.
+-- Matches `checked_layout_step`, `LayoutCursor::step`, and `LayoutPlan::push`:
+--   1. `TooManyEntries` when `65534 <= count`
+--   2. `NameTooLong` when `count < 65534` and `65535 < name_len`
+--   3. `TooLarge` when `count < 65534`, `name_len <= 65535`, and `!step_fits`
+abbrev pub step_error : ℕ → ℕ → ℕ → ℕ → ℕ → Option error-Error
+step_error count local_bytes central_bytes name_len data_len =
+    cond (leb 65534 count) (Some error-Error.TooManyEntries)
+        (cond (ltb 65535 name_len) (Some error-Error.NameTooLong)
+            (cond (step_fits count local_bytes central_bytes name_len data_len)
+                None
+                (Some error-Error.TooLarge)))
+
+abbrev pub layout_fold_err : LayoutState → List (ℕ × ℕ) → Option error-Error
+layout_fold_err _ [] = None
+layout_fold_err (count, local_bytes, central_bytes) ((n, d) ∷ rest) =
+    elim (step_error count local_bytes central_bytes n d) [
+        | Some err ↦ Some err
+        | None ↦ layout_fold_err (advance_state (count, local_bytes, central_bytes) n d) rest
+    ]
+
+abbrev pub layout_fold_err_from_zero : List layout-EntryDim → Option error-Error
+layout_fold_err_from_zero ds = layout_fold_err (0, 0, 0) (dims_to_pairs ds)
+
+-- ============================================================================
+-- Slice 3A: Exact relative-name validation and deterministic duplicate refusal
+-- ============================================================================
+
+-- Allowed byte inside a relative path segment:
+-- printable ASCII (33..=126) excluding '/' (47), '\' (92), and ':' (58).
+-- Excludes NUL/control (< 33), space (32), DEL (127), and non-ASCII (>= 128).
+abbrev pub seg_byte_ok : ℕ → Bool
+seg_byte_ok b =
+    leb 33 b && leb b 126 && not (eqb b 47) && not (eqb b 92) && not (eqb b 58)
+
+-- Segment DFA state:
+--   0 = empty (before first byte, or immediately after '/')
+--   1 = "."
+--   2 = ".."
+--   3 = valid non-empty segment distinct from "." and ".."
+abbrev pub name_step : ℕ → ℕ → Option ℕ
+name_step st b =
+    cond (eqb b 47)
+        (cond (eqb st 3) (Some 0) None)
+        (cond (seg_byte_ok b)
+            (cond (eqb b 46)
+                (cond (eqb st 0) (Some 1)
+                    (cond (eqb st 1) (Some 2) (Some 3)))
+                (Some 3))
+            None)
+
+abbrev pub name_scan_state : ℕ → List ℕ → Option ℕ
+name_scan_state st [] = Some st
+name_scan_state st (b ∷ rest) =
+    elim (name_step st b) [
+        | None ↦ None
+        | Some st' ↦ name_scan_state st' rest
+    ]
+
+abbrev pub name_scan : ℕ → List ℕ → Bool
+name_scan st [] = eqb st 3
+name_scan st (b ∷ rest) =
+    elim (name_step st b) [
+        | None ↦ false
+        | Some st' ↦ name_scan st' rest
+    ]
+
+abbrev pub valid_name_bytes : List ℕ → Bool
+valid_name_bytes s = name_scan 0 s
+
+abbrev pub valid_name : List ℕ → Bool
+valid_name s = leb 1 (length s) && leb (length s) 65535 && valid_name_bytes s
+
+-- Independent structural segment-based specification (proved equivalent to `valid_name_bytes`).
+abbrev pub is_dot_or_dotdot : List ℕ → Bool
+is_dot_or_dotdot [ a ] = eqb a 46
+is_dot_or_dotdot [ a, b ] = eqb a 46 && eqb b 46
+is_dot_or_dotdot _ = false
+
+abbrev pub all_seg_bytes : List ℕ → Bool
+all_seg_bytes [] = true
+all_seg_bytes (b ∷ rest) = seg_byte_ok b && all_seg_bytes rest
+
+abbrev pub valid_segment : List ℕ → Bool
+valid_segment seg =
+    ltb 0 (length seg) && all_seg_bytes seg && not (is_dot_or_dotdot seg)
+
+abbrev pub split_slash_acc : List ℕ → List ℕ → List (List ℕ)
+split_slash_acc cur [] = [ cur ]
+split_slash_acc cur (b ∷ rest) =
+    cond (eqb b 47)
+        (cur ∷ split_slash_acc [] rest)
+        (split_slash_acc (cur ++ [ b ]) rest)
+
+abbrev pub split_slash : List ℕ → List (List ℕ)
+split_slash s = split_slash_acc [] s
+
+abbrev pub all_valid_segments : List (List ℕ) → Bool
+all_valid_segments [] = true
+all_valid_segments (seg ∷ rest) = valid_segment seg && all_valid_segments rest
+
+abbrev pub valid_name_structural : List ℕ → Bool
+valid_name_structural s =
+    leb 1 (length s) && leb (length s) 65535 && all_valid_segments (split_slash s)
+
+-- Exact byte-slice equality, membership, and duplicate detection.
+abbrev pub bytes_eq_spec : List ℕ → List ℕ → Bool
+bytes_eq_spec [] [] = true
+bytes_eq_spec (a ∷ xs) (b ∷ ys) = eqb a b && bytes_eq_spec xs ys
+bytes_eq_spec _ _ = false
+
+abbrev pub contains_bytes_spec : List (List ℕ) → List ℕ → Bool
+contains_bytes_spec [] _ = false
+contains_bytes_spec (x ∷ xs) y = bytes_eq_spec x y || contains_bytes_spec xs y
+
+abbrev pub has_dups_spec : List (List ℕ) → Bool
+has_dups_spec [] = false
+has_dups_spec (x ∷ xs) = contains_bytes_spec xs x || has_dups_spec xs
+
+-- ============================================================================
+-- Slice 3B: Little-endian encoding/decoding and strict ZIP32 STORE profile codecs
+-- ============================================================================
+
+abbrev pub le16 : ℕ → List ℕ
+le16 n = [ n % 256, (n / 256) % 256 ]
+
+abbrev pub le32 : ℕ → List ℕ
+le32 n = [ n % 256, (n / 256) % 256, (n / 65536) % 256, (n / 16777216) % 256 ]
+
+abbrev pub read_le16_opt : List ℕ → ℕ → Option ℕ
+read_le16_opt buf pos =
+    elim (get_elem? buf pos) [
+        | None ↦ None
+        | Some b0 ↦ elim (get_elem? buf (pos + 1)) [
+            | None ↦ None
+            | Some b1 ↦ Some (b0 + b1 * 256)
+        ]
+    ]
+
+abbrev pub read_le32_opt : List ℕ → ℕ → Option ℕ
+read_le32_opt buf pos =
+    elim (get_elem? buf pos) [
+        | None ↦ None
+        | Some b0 ↦ elim (get_elem? buf (pos + 1)) [
+            | None ↦ None
+            | Some b1 ↦ elim (get_elem? buf (pos + 2)) [
+                | None ↦ None
+                | Some b2 ↦ elim (get_elem? buf (pos + 3)) [
+                    | None ↦ None
+                    | Some b3 ↦ Some (b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
+                ]
+            ]
+        ]
+    ]
+
+-- Deterministic header encoders (exact byte layouts per APPNOTE 6.3.x).
+abbrev pub encode_local_header : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+encode_local_header ver_needed dos_time dos_date crc size name_len =
+    le32 67324752
+    ++ le16 ver_needed
+    ++ le16 0
+    ++ le16 0
+    ++ le16 dos_time
+    ++ le16 dos_date
+    ++ le32 crc
+    ++ le32 size
+    ++ le32 size
+    ++ le16 name_len
+    ++ le16 0
+
+abbrev pub encode_central_header : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ
+encode_central_header ver_needed dos_time dos_date crc size name_len local_offset =
+    le32 33639248
+    ++ le16 20
+    ++ le16 ver_needed
+    ++ le16 0
+    ++ le16 0
+    ++ le16 dos_time
+    ++ le16 dos_date
+    ++ le32 crc
+    ++ le32 size
+    ++ le32 size
+    ++ le16 name_len
+    ++ le16 0
+    ++ le16 0
+    ++ le16 0
+    ++ le16 0
+    ++ le32 0
+    ++ le32 local_offset
+
+abbrev pub encode_eocd : ℕ → ℕ → ℕ → List ℕ
+encode_eocd entry_count cd_size cd_offset =
+    le32 101010256
+    ++ le16 0
+    ++ le16 0
+    ++ le16 entry_count
+    ++ le16 entry_count
+    ++ le32 cd_size
+    ++ le32 cd_offset
+    ++ le16 0
+
+-- Pure header specification records (independent of Rust structs / ghost fields).
+pub record LocalHeaderSpec : Type 0 where
+    pub version_needed : ℕ
+    pub dos_time : ℕ
+    pub dos_date : ℕ
+    pub crc32 : ℕ
+    pub size : ℕ
+    pub name_len : ℕ
+
+pub record CentralHeaderSpec : Type 0 where
+    pub version_needed : ℕ
+    pub dos_time : ℕ
+    pub dos_date : ℕ
+    pub crc32 : ℕ
+    pub size : ℕ
+    pub name_len : ℕ
+    pub local_offset : ℕ
+
+pub record EocdSpec : Type 0 where
+    pub entry_count : ℕ
+    pub cd_size : ℕ
+    pub cd_offset : ℕ
+
+abbrev pub local_header_spec_of : codec-LocalHeader → LocalHeaderSpec
+local_header_spec_of h = record {
+    version_needed = h.version_needed;
+    dos_time = h.dos_time;
+    dos_date = h.dos_date;
+    crc32 = h.crc32;
+    size = h.size;
+    name_len = h.name_len;
+}
+
+abbrev pub central_header_spec_of : codec-CentralHeader → CentralHeaderSpec
+central_header_spec_of h = record {
+    version_needed = h.version_needed;
+    dos_time = h.dos_time;
+    dos_date = h.dos_date;
+    crc32 = h.crc32;
+    size = h.size;
+    name_len = h.name_len;
+    local_offset = h.local_offset;
+}
+
+abbrev pub eocd_spec_of : codec-EocdRecord → EocdSpec
+eocd_spec_of e = record {
+    entry_count = e.entry_count;
+    cd_size = e.cd_size;
+    cd_offset = e.cd_offset;
+}
+
+-- Strict field-level local header parser (30 fixed bytes).
+abbrev pub parse_local_header_fields :
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Result LocalHeaderSpec error-Error
+parse_local_header_fields sig ver flags method time date crc comp uncomp name_len extra_len =
+    cond (not (eqb sig 67324752))
+        (Err error-Error.BadSignature)
+        (cond (ltb 20 ver || not (eqb flags 0) || not (eqb method 0) || not (eqb extra_len 0))
+            (Err error-Error.UnsupportedProfile)
+            (cond (not (eqb comp uncomp))
+                (Err error-Error.SizeMismatch)
+                (cond (eqb comp 4294967295)
+                    (Err error-Error.UnsupportedProfile)
+                    (cond (eqb name_len 0)
+                        (Err error-Error.BadEntryName)
+                        (Ok (record {
+                            version_needed = ver;
+                            dos_time = time;
+                            dos_date = date;
+                            crc32 = crc;
+                            size = comp;
+                            name_len = name_len;
+                        }))))))
+
+abbrev pub parse_local_header_spec : List ℕ → ℕ → Result LocalHeaderSpec error-Error
+parse_local_header_spec buf pos =
+    cond (ltb (length buf) (pos + 30))
+        (Err error-Error.Truncated)
+        (elim (read_le32_opt buf pos) [
+            | None ↦ Err error-Error.Truncated
+            | Some sig ↦ elim (read_le16_opt buf (pos + 4)) [
+                | None ↦ Err error-Error.Truncated
+                | Some ver ↦ elim (read_le16_opt buf (pos + 6)) [
+                    | None ↦ Err error-Error.Truncated
+                    | Some flags ↦ elim (read_le16_opt buf (pos + 8)) [
+                        | None ↦ Err error-Error.Truncated
+                        | Some method ↦ elim (read_le16_opt buf (pos + 10)) [
+                            | None ↦ Err error-Error.Truncated
+                            | Some time ↦ elim (read_le16_opt buf (pos + 12)) [
+                                | None ↦ Err error-Error.Truncated
+                                | Some date ↦ elim (read_le32_opt buf (pos + 14)) [
+                                    | None ↦ Err error-Error.Truncated
+                                    | Some crc ↦ elim (read_le32_opt buf (pos + 18)) [
+                                        | None ↦ Err error-Error.Truncated
+                                        | Some comp ↦ elim (read_le32_opt buf (pos + 22)) [
+                                            | None ↦ Err error-Error.Truncated
+                                            | Some uncomp ↦ elim (read_le16_opt buf (pos + 26)) [
+                                                | None ↦ Err error-Error.Truncated
+                                                | Some name_len ↦ elim (read_le16_opt buf (pos + 28)) [
+                                                    | None ↦ Err error-Error.Truncated
+                                                    | Some extra_len ↦
+                                                        parse_local_header_fields
+                                                            sig ver flags method time date
+                                                            crc comp uncomp name_len extra_len
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+-- Strict field-level central directory header parser (46 fixed bytes).
+-- `version_made_by`, `int_attr`, and `ext_attr` are ignored on read for interoperability
+-- with POSIX/DOS encoders (e.g. Python `zipfile`), while writer always emits deterministic
+-- `version_made_by = 20`, `int_attr = 0`, `ext_attr = 0`.
+abbrev pub parse_central_header_fields :
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Result CentralHeaderSpec error-Error
+parse_central_header_fields sig ver flags method time date crc comp uncomp name_len extra_len comment_len disk local_offset =
+    cond (not (eqb sig 33639248))
+        (Err error-Error.BadSignature)
+        (cond (ltb 20 ver || not (eqb flags 0) || not (eqb method 0) || not (eqb extra_len 0) || not (eqb comment_len 0) || not (eqb disk 0))
+            (Err error-Error.UnsupportedProfile)
+            (cond (not (eqb comp uncomp))
+                (Err error-Error.SizeMismatch)
+                (cond (eqb comp 4294967295 || eqb local_offset 4294967295)
+                    (Err error-Error.UnsupportedProfile)
+                    (cond (eqb name_len 0)
+                        (Err error-Error.BadEntryName)
+                        (Ok (record {
+                            version_needed = ver;
+                            dos_time = time;
+                            dos_date = date;
+                            crc32 = crc;
+                            size = comp;
+                            name_len = name_len;
+                            local_offset = local_offset;
+                        }))))))
+
+abbrev pub parse_central_header_spec : List ℕ → ℕ → Result CentralHeaderSpec error-Error
+parse_central_header_spec buf pos =
+    cond (ltb (length buf) (pos + 46))
+        (Err error-Error.Truncated)
+        (elim (read_le32_opt buf pos) [
+            | None ↦ Err error-Error.Truncated
+            | Some sig ↦ elim (read_le16_opt buf (pos + 6)) [
+                | None ↦ Err error-Error.Truncated
+                | Some ver ↦ elim (read_le16_opt buf (pos + 8)) [
+                    | None ↦ Err error-Error.Truncated
+                    | Some flags ↦ elim (read_le16_opt buf (pos + 10)) [
+                        | None ↦ Err error-Error.Truncated
+                        | Some method ↦ elim (read_le16_opt buf (pos + 12)) [
+                            | None ↦ Err error-Error.Truncated
+                            | Some time ↦ elim (read_le16_opt buf (pos + 14)) [
+                                | None ↦ Err error-Error.Truncated
+                                | Some date ↦ elim (read_le32_opt buf (pos + 16)) [
+                                    | None ↦ Err error-Error.Truncated
+                                    | Some crc ↦ elim (read_le32_opt buf (pos + 20)) [
+                                        | None ↦ Err error-Error.Truncated
+                                        | Some comp ↦ elim (read_le32_opt buf (pos + 24)) [
+                                            | None ↦ Err error-Error.Truncated
+                                            | Some uncomp ↦ elim (read_le16_opt buf (pos + 28)) [
+                                                | None ↦ Err error-Error.Truncated
+                                                | Some name_len ↦ elim (read_le16_opt buf (pos + 30)) [
+                                                    | None ↦ Err error-Error.Truncated
+                                                    | Some extra_len ↦ elim (read_le16_opt buf (pos + 32)) [
+                                                        | None ↦ Err error-Error.Truncated
+                                                        | Some comment_len ↦ elim (read_le16_opt buf (pos + 34)) [
+                                                            | None ↦ Err error-Error.Truncated
+                                                            | Some disk ↦ elim (read_le32_opt buf (pos + 42)) [
+                                                                | None ↦ Err error-Error.Truncated
+                                                                | Some local_offset ↦
+                                                                    parse_central_header_fields
+                                                                        sig ver flags method time date
+                                                                        crc comp uncomp name_len extra_len
+                                                                        comment_len disk local_offset
+                                                            ]
+                                                        ]
+                                                    ]
+                                                ]
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+-- Strict field-level EOCD parser (22 fixed bytes).
+abbrev pub parse_eocd_fields :
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Result EocdSpec error-Error
+parse_eocd_fields sig disk cd_disk disk_entries total_entries cd_size cd_offset comment_len =
+    cond (not (eqb sig 101010256))
+        (Err error-Error.BadSignature)
+        (cond (not (eqb disk 0)
+               || not (eqb cd_disk 0)
+               || not (eqb disk_entries total_entries)
+               || ltb 65534 total_entries
+               || eqb cd_size 4294967295
+               || eqb cd_offset 4294967295
+               || not (eqb comment_len 0))
+            (Err error-Error.UnsupportedProfile)
+            (Ok (record {
+                entry_count = total_entries;
+                cd_size = cd_size;
+                cd_offset = cd_offset;
+            })))
+
+abbrev pub parse_eocd_spec : List ℕ → ℕ → Result EocdSpec error-Error
+parse_eocd_spec buf pos =
+    cond (ltb (length buf) (pos + 22))
+        (Err error-Error.Truncated)
+        (elim (read_le32_opt buf pos) [
+            | None ↦ Err error-Error.Truncated
+            | Some sig ↦ elim (read_le16_opt buf (pos + 4)) [
+                | None ↦ Err error-Error.Truncated
+                | Some disk ↦ elim (read_le16_opt buf (pos + 6)) [
+                    | None ↦ Err error-Error.Truncated
+                    | Some cd_disk ↦ elim (read_le16_opt buf (pos + 8)) [
+                        | None ↦ Err error-Error.Truncated
+                        | Some disk_entries ↦ elim (read_le16_opt buf (pos + 10)) [
+                            | None ↦ Err error-Error.Truncated
+                            | Some total_entries ↦ elim (read_le32_opt buf (pos + 12)) [
+                                | None ↦ Err error-Error.Truncated
+                                | Some cd_size ↦ elim (read_le32_opt buf (pos + 16)) [
+                                    | None ↦ Err error-Error.Truncated
+                                    | Some cd_offset ↦ elim (read_le16_opt buf (pos + 20)) [
+                                        | None ↦ Err error-Error.Truncated
+                                        | Some comment_len ↦
+                                            parse_eocd_fields
+                                                sig disk cd_disk disk_entries total_entries
+                                                cd_size cd_offset comment_len
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+-- ============================================================================
+-- Slice 4A: Independent IEEE 802.3 / ISO 3309 CRC-32 specification
+-- ============================================================================
+
+abbrev pub CRC32_POLY_SPEC : ℕ
+CRC32_POLY_SPEC = 3988292384
+
+abbrev pub CRC32_MASK_SPEC : ℕ
+CRC32_MASK_SPEC = 4294967295
+
+abbrev pub all_u8 : List ℕ → Bool
+all_u8 [] = true
+all_u8 (b ∷ rest) = ltb b 256 && all_u8 rest
+
+abbrev pub crc32_bit_step : ℕ → ℕ
+crc32_bit_step c =
+    cond (eqb (bit_and c 1) 1) (bit_xor (c / 2) 3988292384) (c / 2)
+
+abbrev pub crc32_byte_step : ℕ → ℕ → ℕ
+crc32_byte_step c b =
+    crc32_bit_step
+        (crc32_bit_step
+            (crc32_bit_step
+                (crc32_bit_step
+                    (crc32_bit_step
+                        (crc32_bit_step
+                            (crc32_bit_step
+                                (crc32_bit_step (bit_xor c b))))))))
+
+abbrev pub crc32_raw_fold : ℕ → List ℕ → ℕ
+crc32_raw_fold reg [] = reg
+crc32_raw_fold reg (b ∷ rest) = crc32_raw_fold (crc32_byte_step reg b) rest
+
+abbrev pub crc32_update_spec : ℕ → List ℕ → ℕ
+crc32_update_spec crc bytes =
+    bit_xor (crc32_raw_fold (bit_xor crc 4294967295) bytes) 4294967295
+
+abbrev pub crc32_spec : List ℕ → ℕ
+crc32_spec bytes =
+    bit_xor (crc32_raw_fold 4294967295 bytes) 4294967295
+
+-- ============================================================================
+-- Slice 4B: Deterministic archive encoding, bounded parsing, and round-trip specs
+-- ============================================================================
+
+abbrev pub between_bytes : List ℕ → ℕ → ℕ → List ℕ
+between_bytes xs start end = drop start (take end xs)
+
+abbrev pub entry_pair : writer-ArchiveEntry → List ℕ × List ℕ
+entry_pair e = (e.name, e.«data»)
+
+abbrev pub entry_pairs : List writer-ArchiveEntry → List (List ℕ × List ℕ)
+entry_pairs es = map entry_pair es
+
+abbrev pub pair_dim : List ℕ × List ℕ → ℕ × ℕ
+pair_dim (n, d) = (length n, length d)
+
+abbrev pub pair_dims : List (List ℕ × List ℕ) → List (ℕ × ℕ)
+pair_dims es = map pair_dim es
+
+abbrev pub pair_name : List ℕ × List ℕ → List ℕ
+pair_name (n, _) = n
+
+abbrev pub pair_names : List (List ℕ × List ℕ) → List (List ℕ)
+pair_names es = map pair_name es
+
+abbrev pub all_valid_names : List (List ℕ) → Bool
+all_valid_names [] = true
+all_valid_names (n ∷ rest) = valid_name n && all_valid_names rest
+
+abbrev pub all_u8_entries : List (List ℕ × List ℕ) → Bool
+all_u8_entries [] = true
+all_u8_entries ((n, d) ∷ rest) = all_u8 n && all_u8 d && all_u8_entries rest
+
+abbrev pub encode_local_entry : List ℕ → List ℕ → List ℕ
+encode_local_entry name body =
+    encode_local_header 20 0 33 (crc32_spec body) (length body) (length name) ++ name ++ body
+
+abbrev pub encode_central_entry : ℕ → List ℕ → List ℕ → List ℕ
+encode_central_entry local_offset name body =
+    encode_central_header 20 0 33 (crc32_spec body) (length body) (length name) local_offset ++ name
+
+abbrev pub encode_locals : List (List ℕ × List ℕ) → List ℕ
+encode_locals [] = []
+encode_locals ((name, body) ∷ rest) = encode_local_entry name body ++ encode_locals rest
+
+abbrev pub encode_centrals_from : ℕ → List (List ℕ × List ℕ) → List ℕ
+encode_centrals_from _ [] = []
+encode_centrals_from off ((name, body) ∷ rest) =
+    encode_central_entry off name body
+    ++ encode_centrals_from (off + local_record_len (length name) (length body)) rest
+
+abbrev pub encode_centrals : List (List ℕ × List ℕ) → List ℕ
+encode_centrals es = encode_centrals_from 0 es
+
+abbrev pub encode_archive_spec : List (List ℕ × List ℕ) → List ℕ
+encode_archive_spec es =
+    encode_locals es
+    ++ encode_centrals es
+    ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))
+
+abbrev pub entries_valid_and_fit : List (List ℕ × List ℕ) → Bool
+entries_valid_and_fit es =
+    all_valid_names (pair_names es)
+    && not (has_dups_spec (pair_names es))
+    && layout_fold_succeeds_pairs (pair_dims es)
+
+abbrev pub write_step_error : LayoutState → List (List ℕ) → List ℕ → List ℕ → Option error-Error
+write_step_error (count, local_bytes, central_bytes) existing name body =
+    cond (ltb 65535 (length name)) (Some error-Error.NameTooLong)
+        (cond (not (valid_name name)) (Some error-Error.BadEntryName)
+            (cond (contains_bytes_spec existing name) (Some error-Error.DuplicateEntryName)
+                (step_error count local_bytes central_bytes (length name) (length body))))
+
+abbrev pub write_entries_err_from : LayoutState → List (List ℕ) → List (List ℕ × List ℕ) → Option error-Error
+write_entries_err_from _ _ [] = None
+write_entries_err_from st existing ((n, d) ∷ rest) =
+    elim (write_step_error st existing n d) [
+        | Some err ↦ Some err
+        | None ↦ write_entries_err_from (advance_state st (length n) (length d)) (existing ++ [ n ]) rest
+    ]
+
+abbrev pub write_entries_err_spec : List (List ℕ × List ℕ) → Option error-Error
+write_entries_err_spec es = write_entries_err_from (0, 0, 0) [] es
+
+-- Pure parsed entry specification (independent of Rust structs / ghost fields).
+pub record ParsedEntrySpec : Type 0 where
+    pub name : List ℕ
+    pub «data» : List ℕ
+    pub crc32 : ℕ
+    pub local_offset : ℕ
+    pub version_needed : ℕ
+    pub dos_time : ℕ
+    pub dos_date : ℕ
+
+abbrev pub parsed_spec_of : reader-ParsedEntry → ParsedEntrySpec
+parsed_spec_of e = record {
+    name = e.name;
+    «data» = e.«data»;
+    crc32 = e.crc32;
+    local_offset = e.local_offset;
+    version_needed = e.version_needed;
+    dos_time = e.dos_time;
+    dos_date = e.dos_date;
+}
+
+abbrev pub parsed_specs_of : List reader-ParsedEntry → List ParsedEntrySpec
+parsed_specs_of es = map parsed_spec_of es
+
+abbrev pub parsed_name_of : reader-ParsedEntry → List ℕ
+parsed_name_of e = e.name
+
+abbrev pub parsed_names_of : List reader-ParsedEntry → List (List ℕ)
+parsed_names_of es = map parsed_name_of es
+
+-- First index whose parsed name equals `nm`, if any.
+abbrev pub find_parsed_index : List reader-ParsedEntry → List ℕ → Option ℕ
+find_parsed_index [] _ = None
+find_parsed_index (e ∷ es) nm =
+    cond (bytes_eq_spec e.name nm) (Some 0)
+        (elim (find_parsed_index es nm) [
+            | None ↦ None
+            | Some i ↦ Some (suc i)
+         ])
+
+-- First written pair whose name equals `nm`, if any.
+abbrev pub find_pair_index : List (List ℕ × List ℕ) → List ℕ → Option ℕ
+find_pair_index [] _ = None
+find_pair_index ((nm, _) ∷ rest) want =
+    cond (bytes_eq_spec nm want) (Some 0)
+        (elim (find_pair_index rest want) [
+            | None ↦ None
+            | Some i ↦ Some (suc i)
+         ])
+
+abbrev pub contains_parsed_name : List reader-ParsedEntry → List ℕ → Bool
+contains_parsed_name es nm =
+    elim (find_parsed_index es nm) [
+        | None ↦ false
+        | Some _ ↦ true
+    ]
+
+abbrev pub parsed_payload_at : List reader-ParsedEntry → ℕ → List ℕ
+parsed_payload_at es i =
+    elim (get_elem? es i) [
+        | None ↦ []
+        | Some e ↦ e.«data»
+    ]
+
+abbrev pub parsed_crc_at : List reader-ParsedEntry → ℕ → ℕ
+parsed_crc_at es i =
+    elim (get_elem? es i) [
+        | None ↦ 0
+        | Some e ↦ e.crc32
+    ]
+
+abbrev pub parsed_spec_name : ParsedEntrySpec → List ℕ
+parsed_spec_name e = e.name
+
+abbrev pub parsed_spec_names : List ParsedEntrySpec → List (List ℕ)
+parsed_spec_names es = map parsed_spec_name es
+
+abbrev pub expected_parsed_entries_from : ℕ → List (List ℕ × List ℕ) → List ParsedEntrySpec
+expected_parsed_entries_from _ [] = []
+expected_parsed_entries_from off ((name, body) ∷ rest) =
+    record {
+        name = name;
+        «data» = body;
+        crc32 = crc32_spec body;
+        local_offset = off;
+        version_needed = 20;
+        dos_time = 0;
+        dos_date = 33;
+    } ∷ expected_parsed_entries_from (off + local_record_len (length name) (length body)) rest
+
+abbrev pub expected_parsed_entries : List (List ℕ × List ℕ) → List ParsedEntrySpec
+expected_parsed_entries es = expected_parsed_entries_from 0 es
+
+abbrev pub parsed_spec_offset : ParsedEntrySpec → ℕ
+parsed_spec_offset e = e.local_offset
+
+abbrev pub parsed_spec_offsets : List ParsedEntrySpec → List ℕ
+parsed_spec_offsets es = map parsed_spec_offset es
+
+abbrev pub parsed_offsets_of : List reader-ParsedEntry → List ℕ
+parsed_offsets_of es = map (λ e. e.local_offset) es
+
+abbrev pub expected_parsed_offsets_from : ℕ → List (List ℕ × List ℕ) → List ℕ
+expected_parsed_offsets_from _ [] = []
+expected_parsed_offsets_from off ((name, body) ∷ rest) =
+    off ∷ expected_parsed_offsets_from (off + local_record_len (length name) (length body)) rest
+
+abbrev pub expected_parsed_offsets : List (List ℕ × List ℕ) → List ℕ
+expected_parsed_offsets es = expected_parsed_offsets_from 0 es
+
+abbrev pub headers_agree : LocalHeaderSpec → CentralHeaderSpec → Bool
+headers_agree lh ch =
+    eqb lh.version_needed ch.version_needed
+    && eqb lh.dos_time ch.dos_time
+    && eqb lh.dos_date ch.dos_date
+    && eqb lh.crc32 ch.crc32
+    && eqb lh.size ch.size
+    && eqb lh.name_len ch.name_len
+
+-- Independent bounded ZIP32 STORE entry-by-entry archive parser specification.
+abbrev pub parse_entries_from :
+    List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List (List ℕ) → Result (List ParsedEntrySpec) error-Error
+parse_entries_from _ zero cd_pos local_pos cd_offset eocd_pos _ =
+    cond (not (eqb cd_pos eocd_pos))
+        (Err error-Error.TrailingBytes)
+        (cond (not (eqb local_pos cd_offset))
+            (Err error-Error.TrailingBytes)
+            (Ok []))
+parse_entries_from buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen =
+    cond (ltb eocd_pos (cd_pos + 46))
+        (Err error-Error.Truncated)
+        (elim (parse_central_header_spec buf cd_pos) [
+            | Err e ↦ Err e
+            | Ok ch ↦
+                cond (ltb eocd_pos (cd_pos + 46 + ch.name_len))
+                    (Err error-Error.Truncated)
+                    (elim (valid_name (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len))) [
+                        | false ↦ Err error-Error.BadEntryName
+                        | true ↦
+                            elim (contains_bytes_spec seen (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len))) [
+                                | true ↦ Err error-Error.DuplicateEntryName
+                                | false ↦
+                                    cond (not (eqb ch.local_offset local_pos))
+                                        (Err error-Error.BadOffset)
+                                        (cond (ltb cd_offset (local_pos + 30))
+                                            (Err error-Error.Truncated)
+                                            (elim (parse_local_header_spec buf local_pos) [
+                                                | Err e ↦ Err e
+                                                | Ok lh ↦
+                                                    cond (not (headers_agree lh ch))
+                                                        (Err error-Error.HeaderMismatch)
+                                                        (cond (ltb cd_offset (local_pos + 30 + lh.name_len + lh.size))
+                                                            (Err error-Error.Truncated)
+                                                            (cond (not (bytes_eq_spec
+                                                                        (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len))
+                                                                        (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len))))
+                                                                (Err error-Error.HeaderMismatch)
+                                                                (cond (not (eqb (crc32_spec (between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size))) ch.crc32))
+                                                                    (Err error-Error.CrcMismatch)
+                                                                    (elim (parse_entries_from
+                                                                            buf
+                                                                            rem
+                                                                            (cd_pos + 46 + ch.name_len)
+                                                                            (local_pos + 30 + lh.name_len + lh.size)
+                                                                            cd_offset
+                                                                            eocd_pos
+                                                                            (seen ++ [ between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ])) [
+                                                                        | Err e ↦ Err e
+                                                                        | Ok rest ↦
+                                                                            Ok (record {
+                                                                                name = between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len);
+                                                                                «data» = between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size);
+                                                                                crc32 = ch.crc32;
+                                                                                local_offset = ch.local_offset;
+                                                                                version_needed = ch.version_needed;
+                                                                                dos_time = ch.dos_time;
+                                                                                dos_date = ch.dos_date;
+                                                                            } ∷ rest)
+                                                                    ]))))
+                                            ]))
+                            ]
+                    ])
+        ])
+
+abbrev pub parse_archive_spec : List ℕ → Result (List ParsedEntrySpec) error-Error
+parse_archive_spec buf =
+    cond (ltb (length buf) 22)
+        (Err error-Error.Truncated)
+        (cond (ltb 4294967295 (length buf))
+            (Err error-Error.TooLarge)
+            (elim (parse_eocd_spec buf (length buf - 22)) [
+                | Err e ↦ Err e
+                | Ok eocd ↦
+                    cond (not (eqb (eocd.cd_offset + eocd.cd_size) (length buf - 22)))
+                        (Err error-Error.BadOffset)
+                        (parse_entries_from buf eocd.entry_count eocd.cd_offset 0 eocd.cd_offset (length buf - 22) [])
+            ]))
+
+-- Entry-level local/central agreement for a parsed entry inside `buf`.
+-- Reader-facing: any successful parse recovers entries that satisfy this.
+abbrev pub LocalCentralAgreement : List ℕ → ParsedEntrySpec → Type 0
+LocalCentralAgreement buf e =
+    (cd_pos : ℕ) × (ch : CentralHeaderSpec) × (lh : LocalHeaderSpec)
+    × (parse_central_header_spec buf cd_pos ≡ Ok ch)
+    × (parse_local_header_spec buf e.local_offset ≡ Ok lh)
+    × (headers_agree lh ch ≡ true)
+    × (ch.local_offset ≡ e.local_offset)
+    × (ch.version_needed ≡ e.version_needed)
+    × (ch.dos_time ≡ e.dos_time)
+    × (ch.dos_date ≡ e.dos_date)
+    × (ch.crc32 ≡ e.crc32)
+    × (ch.size ≡ length e.«data»)
+    × (lh.size ≡ length e.«data»)
+    × (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ≡ e.name)
+    × (between_bytes buf (e.local_offset + 30) (e.local_offset + 30 + lh.name_len) ≡ e.name)
+    × (between_bytes buf (e.local_offset + 30 + lh.name_len) (e.local_offset + 30 + lh.name_len + lh.size) ≡ e.«data»)
+    × (crc32_spec e.«data» ≡ e.crc32)
+    × (valid_name e.name ≡ true)
+
+-- Round 3: layout positions of the bytes `write_archive` returns.
+-- `prefix_local_offset es i` is the local-record offset of entry `i`.
+-- `central_record_pos es i` is the byte position of that entry's central header.
+abbrev pub prefix_local_offset : List (List ℕ × List ℕ) → ℕ → ℕ
+prefix_local_offset es i = length (encode_locals (take i es))
+
+abbrev pub central_record_pos : List (List ℕ × List ℕ) → ℕ → ℕ
+central_record_pos es i =
+    length (encode_locals es) + length (encode_centrals (take i es))
+
+-- Round 4: structural readback separated from payload and checksum equality.
+abbrev pub pair_payload : List ℕ × List ℕ → List ℕ
+pair_payload (_, body) = body
+
+abbrev pub pair_payloads : List (List ℕ × List ℕ) → List (List ℕ)
+pair_payloads es = map pair_payload es
+
+abbrev pub pair_crc : List ℕ × List ℕ → ℕ
+pair_crc (_, body) = crc32_spec body
+
+abbrev pub pair_crcs : List (List ℕ × List ℕ) → List ℕ
+pair_crcs es = map pair_crc es
+
+abbrev pub parsed_payload_of : reader-ParsedEntry → List ℕ
+parsed_payload_of e = e.«data»
+
+abbrev pub parsed_payloads_of : List reader-ParsedEntry → List (List ℕ)
+parsed_payloads_of es = map parsed_payload_of es
+
+abbrev pub parsed_crc_of : reader-ParsedEntry → ℕ
+parsed_crc_of e = e.crc32
+
+abbrev pub parsed_crcs_of : List reader-ParsedEntry → List ℕ
+parsed_crcs_of es = map parsed_crc_of es
+
+abbrev pub parsed_spec_payload : ParsedEntrySpec → List ℕ
+parsed_spec_payload e = e.«data»
+
+abbrev pub parsed_spec_payloads : List ParsedEntrySpec → List (List ℕ)
+parsed_spec_payloads es = map parsed_spec_payload es
+
+abbrev pub parsed_spec_crc : ParsedEntrySpec → ℕ
+parsed_spec_crc e = e.crc32
+
+abbrev pub parsed_spec_crcs : List ParsedEntrySpec → List ℕ
+parsed_spec_crcs es = map parsed_spec_crc es
+
+-- Task 62: payload span of entry `i` inside the local region written by `write_archive`.
+-- Start is the layout local offset plus the 30-byte local header and the entry name.
+-- End is that start plus the payload length. The local region ends at `length (encode_locals es)`.
+abbrev pub payload_span_start : List (List ℕ × List ℕ) → ℕ → List ℕ → ℕ
+payload_span_start es i nm = prefix_local_offset es i + 30 + length nm
+
+abbrev pub payload_span_end : List (List ℕ × List ℕ) → ℕ → List ℕ → List ℕ → ℕ
+payload_span_end es i nm dt = payload_span_start es i nm + length dt
+
+abbrev pub local_region_len : List (List ℕ × List ℕ) → ℕ
+local_region_len es = length (encode_locals es)
+
+-- Stable machine-readable error codes as byte lists. `Error::code` returns these.
+abbrev pub error_code : error-Error → List ℕ
+error_code e =
+    elim e [
+      | error-Error.TooLarge ↦ [ 122, 105, 112, 51, 50, 46, 116, 111, 111, 95, 108, 97, 114, 103, 101 ]
+      | error-Error.TooManyEntries ↦ [ 122, 105, 112, 51, 50, 46, 116, 111, 111, 95, 109, 97, 110, 121, 95, 101, 110, 116, 114, 105, 101, 115 ]
+      | error-Error.NameTooLong ↦ [ 122, 105, 112, 51, 50, 46, 110, 97, 109, 101, 95, 116, 111, 111, 95, 108, 111, 110, 103 ]
+      | error-Error.BadEntryName ↦ [ 122, 105, 112, 51, 50, 46, 98, 97, 100, 95, 101, 110, 116, 114, 121, 95, 110, 97, 109, 101 ]
+      | error-Error.DuplicateEntryName ↦ [ 122, 105, 112, 51, 50, 46, 100, 117, 112, 108, 105, 99, 97, 116, 101, 95, 101, 110, 116, 114, 121, 95, 110, 97, 109, 101 ]
+      | error-Error.Truncated ↦ [ 122, 105, 112, 51, 50, 46, 116, 114, 117, 110, 99, 97, 116, 101, 100 ]
+      | error-Error.BadSignature ↦ [ 122, 105, 112, 51, 50, 46, 98, 97, 100, 95, 115, 105, 103, 110, 97, 116, 117, 114, 101 ]
+      | error-Error.UnsupportedProfile ↦ [ 122, 105, 112, 51, 50, 46, 117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100, 95, 112, 114, 111, 102, 105, 108, 101 ]
+      | error-Error.CrcMismatch ↦ [ 122, 105, 112, 51, 50, 46, 99, 114, 99, 95, 109, 105, 115, 109, 97, 116, 99, 104 ]
+      | error-Error.HeaderMismatch ↦ [ 122, 105, 112, 51, 50, 46, 104, 101, 97, 100, 101, 114, 95, 109, 105, 115, 109, 97, 116, 99, 104 ]
+      | error-Error.TrailingBytes ↦ [ 122, 105, 112, 51, 50, 46, 116, 114, 97, 105, 108, 105, 110, 103, 95, 98, 121, 116, 101, 115 ]
+      | error-Error.SizeMismatch ↦ [ 122, 105, 112, 51, 50, 46, 115, 105, 122, 101, 95, 109, 105, 115, 109, 97, 116, 99, 104 ]
+      | error-Error.BadOffset ↦ [ 122, 105, 112, 51, 50, 46, 98, 97, 100, 95, 111, 102, 102, 115, 101, 116 ]
+    ]

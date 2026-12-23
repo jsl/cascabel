@@ -1,0 +1,43 @@
+// Stable error enum for `shed_zip32`.
+
+/// Errors produced by ZIP32 layout, validation, encoding, or decoding.
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    TooLarge,
+    TooManyEntries,
+    NameTooLong,
+    BadEntryName,
+    DuplicateEntryName,
+    Truncated,
+    BadSignature,
+    UnsupportedProfile,
+    CrcMismatch,
+    HeaderMismatch,
+    TrailingBytes,
+    SizeMismatch,
+    BadOffset,
+}
+
+impl Error {
+    /// Stable machine-readable error code.
+    #[total]
+    pub fn code(&self) -> &'static str
+        ensures { result.now ≡ specs.error_code self.now }
+    {
+        match self {
+            Error::TooLarge => "zip32.too_large",
+            Error::TooManyEntries => "zip32.too_many_entries",
+            Error::NameTooLong => "zip32.name_too_long",
+            Error::BadEntryName => "zip32.bad_entry_name",
+            Error::DuplicateEntryName => "zip32.duplicate_entry_name",
+            Error::Truncated => "zip32.truncated",
+            Error::BadSignature => "zip32.bad_signature",
+            Error::UnsupportedProfile => "zip32.unsupported_profile",
+            Error::CrcMismatch => "zip32.crc_mismatch",
+            Error::HeaderMismatch => "zip32.header_mismatch",
+            Error::TrailingBytes => "zip32.trailing_bytes",
+            Error::SizeMismatch => "zip32.size_mismatch",
+            Error::BadOffset => "zip32.bad_offset",
+        }
+    }
+}

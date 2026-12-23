@@ -1,0 +1,208 @@
+-- Loop invariants and measures for `shed_zip32` (Slices 1–4).
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.shed_zip32.crate.given use
+    codec-copy_prefix-given,
+    crc-crc32_update-given,
+    layout-impl-LayoutPlan-resolve_local_offset-given, layout-plan_layout-given,
+    name-bytes_eq-given, name-contains_name-given, name-has_duplicate_names-given,
+    name-valid_entry_name-given,
+    reader-find_index-given, reader-parse_archive-given, reader-parsed_names-given,
+    reader-slice_to_vec-given, reader-stream_roundtrip-given,
+    writer-push_slice-given, writer-write_archive-given
+from Rattle.shed_zip32.specs use
+    all_u8, all_u8_entries, between_bytes, bytes_eq_spec, contains_bytes_spec, crc32_raw_fold,
+    dims_to_pairs, encode_centrals, encode_locals, entries_valid_and_fit, entry_pairs,
+    find_parsed_index, has_dups_spec, layout_fold_from_zero, layout_fold_matches_pairs, name_scan, pair_dims,
+    pair_names, parse_entries_from, parsed_names_of, parsed_spec_names, parsed_specs_of, placed_specs_of, state_of,
+    write_entries_err_from
+from Rattle.shed_zip32.types use limits-PlacedEntry, reader-ParsedEntry
+from RattleGenerated.Prelude use
+    Err, List, Ok, Some, [], bit_xor, drop, false, length, take, true, ℕ, ◌+◌, ◌++◌, ◌-◌, ◌<◌, ◌||◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use get_elem?
+
+abbrev pub layout-impl-LayoutPlan-resolve_local_offset {𝓁} :
+    layout-impl-LayoutPlan-resolve_local_offset-given {𝓁, _}
+layout-impl-LayoutPlan-resolve_local_offset = record {
+    loop-i = λ now.
+        (now.i ≤ length now.self.now.entries)
+        × ((j : ℕ) (e : limits-PlacedEntry) →
+            j < now.i →
+            get_elem? now.self.now.entries j ≡ Some e →
+            e.local_offset ≢ now.offset);
+    loop-i-measure = λ now. length now.self.entries - now.i;
+}
+
+abbrev pub layout-plan_layout {𝓁} : layout-plan_layout-given {𝓁, _}
+layout-plan_layout = record {
+    loop-i = λ now.
+        (now.i ≤ length now.dims.now)
+        × (layout_fold_from_zero (take now.i (dims_to_pairs now.dims.now))
+           ≡ Some (state_of now.plan.cursor, placed_specs_of now.plan.entries));
+    loop-i-measure = λ now. length now.dims - now.i;
+}
+
+abbrev pub name-valid_entry_name {𝓁} : name-valid_entry_name-given {𝓁, _}
+name-valid_entry_name = record {
+    loop-i = λ now.
+        (now.i ≤ length now.name.now)
+        × (now.state ≤ 3)
+        × (name_scan 0 now.name.now ≡ name_scan now.state (drop now.i now.name.now));
+    loop-i-measure = λ now. length now.name - now.i;
+}
+
+abbrev pub name-bytes_eq {𝓁} : name-bytes_eq-given {𝓁, _}
+name-bytes_eq = record {
+    loop-i = λ now.
+        (now.i ≤ length now.a.now)
+        × (bytes_eq_spec now.a.now now.b.now
+           ≡ bytes_eq_spec (drop now.i now.a.now) (drop now.i now.b.now));
+    loop-i-measure = λ now. length now.a - now.i;
+}
+
+abbrev pub name-contains_name {𝓁} : name-contains_name-given {𝓁, _}
+name-contains_name = record {
+    loop-i = λ now.
+        (now.i ≤ length now.existing.now)
+        × (contains_bytes_spec now.existing.now now.name.now
+           ≡ contains_bytes_spec (drop now.i now.existing.now) now.name.now);
+    loop-i-measure = λ now. length now.existing - now.i;
+}
+
+abbrev pub name-has_duplicate_names {𝓁} : name-has_duplicate_names-given {𝓁, _}
+name-has_duplicate_names = record {
+    loop-i = λ now.
+        (now.i ≤ length now.names.now)
+        × (has_dups_spec now.names.now ≡ has_dups_spec (drop now.i now.names.now));
+    loop-i-measure = λ now. length now.names - now.i;
+    loop-j = λ now.
+        (now.i < length now.names.now)
+        × (now.i + 1 ≤ now.j)
+        × (now.j ≤ length now.names.now)
+        × ((x : List ℕ) → get_elem? now.names.now now.i ≡ Some x →
+            has_dups_spec now.names.now
+            ≡ (contains_bytes_spec (drop now.j now.names.now) x
+               || has_dups_spec (drop (now.i + 1) now.names.now)));
+    loop-j-measure = λ now. length now.names - now.j;
+}
+
+abbrev pub crc-crc32_update {𝓁} : crc-crc32_update-given {𝓁, _}
+crc-crc32_update = record {
+    loop-i = λ now.
+        (now.i ≤ length now.bytes.now)
+        × (now.reg ≡ crc32_raw_fold (bit_xor now.crc 4294967295) (take now.i now.bytes.now));
+    loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub codec-copy_prefix {𝓁} : codec-copy_prefix-given {𝓁, _}
+codec-copy_prefix = record {
+    loop-i = λ now.
+        (now.i ≤ length now.src.now)
+        × (now.out ≡ take now.i now.src.now);
+    loop-i-measure = λ now. length now.src - now.i;
+}
+
+abbrev pub writer-push_slice {𝓁} : writer-push_slice-given {𝓁, _}
+writer-push_slice = record {
+    loop-i = λ now.
+        (now.i ≤ length now.src.now)
+        × (now.out.old ≡ now.args.out.old ++ take now.i now.src.now)
+        × (all_u8 (take now.i now.src.now) ≡ true);
+    loop-i-measure = λ now. length now.src - now.i;
+}
+
+abbrev pub writer-write_archive {𝓁} : writer-write_archive-given {𝓁, _}
+writer-write_archive = record {
+    loop-i = λ now.
+        (now.i ≤ length now.entries.now)
+        × (all_u8_entries (take now.i (entry_pairs now.entries.now)) ≡ true)
+        × (entries_valid_and_fit (take now.i (entry_pairs now.entries.now)) ≡ true)
+        × (now.writer.names ≡ pair_names (take now.i (entry_pairs now.entries.now)))
+        × (now.writer.local_buf ≡ encode_locals (take now.i (entry_pairs now.entries.now)))
+        × (now.writer.central_buf ≡ encode_centrals (take now.i (entry_pairs now.entries.now)))
+        × (layout_fold_matches_pairs
+            (pair_dims (take now.i (entry_pairs now.entries.now)))
+            (state_of now.writer.plan.cursor)
+            (placed_specs_of now.writer.plan.entries)
+           ≡ true)
+        × (write_entries_err_from (0, 0, 0) [] (entry_pairs now.entries.now)
+           ≡ write_entries_err_from (state_of now.writer.plan.cursor) now.writer.names (drop now.i (entry_pairs now.entries.now)));
+    loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub reader-stream_roundtrip {𝓁} : reader-stream_roundtrip-given {𝓁, _}
+reader-stream_roundtrip = record {
+    loop-i = λ now.
+        (now.i ≤ length now.entries.now)
+        × (all_u8_entries (take now.i (entry_pairs now.entries.now)) ≡ true)
+        × (entries_valid_and_fit (take now.i (entry_pairs now.entries.now)) ≡ true)
+        × (now.writer.names ≡ pair_names (take now.i (entry_pairs now.entries.now)))
+        × (now.writer.local_buf ≡ encode_locals (take now.i (entry_pairs now.entries.now)))
+        × (now.writer.central_buf ≡ encode_centrals (take now.i (entry_pairs now.entries.now)))
+        × (layout_fold_matches_pairs
+            (pair_dims (take now.i (entry_pairs now.entries.now)))
+            (state_of now.writer.plan.cursor)
+            (placed_specs_of now.writer.plan.entries)
+           ≡ true)
+        × (write_entries_err_from (0, 0, 0) [] (entry_pairs now.entries.now)
+           ≡ write_entries_err_from (state_of now.writer.plan.cursor) now.writer.names (drop now.i (entry_pairs now.entries.now)));
+    loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub reader-slice_to_vec {𝓁} : reader-slice_to_vec-given {𝓁, _}
+reader-slice_to_vec = record {
+    loop-i = λ now.
+        (now.start ≤ now.i)
+        × (now.i ≤ now.end)
+        × (now.end ≤ length now.bytes.now)
+        × (now.out ≡ between_bytes now.bytes.now now.start now.i)
+        × (all_u8 now.out ≡ true);
+    loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub reader-parsed_names {𝓁} : reader-parsed_names-given {𝓁, _}
+reader-parsed_names = record {
+    loop-i = λ now.
+        (now.i ≤ length now.entries.now)
+        × (now.out ≡ parsed_names_of (take now.i now.entries.now));
+    loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub reader-find_index {𝓁} : reader-find_index-given {𝓁, _}
+reader-find_index = record {
+    loop-i = λ now.
+        (now.i ≤ length now.entries.now)
+        × ((j : ℕ) (e : reader-ParsedEntry) →
+            j < now.i →
+            get_elem? now.entries.now j ≡ Some e →
+            bytes_eq_spec e.name now.name.now ≡ false);
+    loop-i-measure = λ now. length now.entries - now.i;
+}
+
+abbrev pub reader-parse_archive {𝓁} : reader-parse_archive-given {𝓁, _}
+reader-parse_archive = record {
+    loop-idx = λ now.
+        (now.idx ≤ now.entry_count)
+        × (now.entry_count ≤ 65534)
+        × (now.cd_offset ≤ now.cd_pos)
+        × (now.cd_pos ≤ now.eocd_pos)
+        × (now.local_pos ≤ now.cd_offset)
+        × (now.eocd_pos + 22 ≡ length now.bytes.now)
+        × (now.cd_offset + now.cd_size ≡ now.eocd_pos)
+        × (now.cd_offset < 4294967295)
+        × (now.cd_size < 4294967295)
+        × (now.seen ≡ parsed_spec_names (parsed_specs_of now.out))
+        × (has_dups_spec now.seen ≡ false)
+        × (parse_entries_from
+            now.bytes.now now.entry_count now.cd_offset 0 now.cd_offset now.eocd_pos []
+           ≡ elim (parse_entries_from
+                    now.bytes.now (now.entry_count - now.idx) now.cd_pos now.local_pos
+                    now.cd_offset now.eocd_pos now.seen) [
+                | Err e ↦ Err e
+                | Ok rest ↦ Ok (parsed_specs_of now.out ++ rest)
+             ]);
+    loop-idx-measure = λ now. now.entry_count - now.idx;
+}

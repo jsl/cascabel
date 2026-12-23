@@ -1,0 +1,326 @@
+-- Position-exact local/central agreement for every archive that the reader accepts.
+-- `parse_archive_spec-located` is the result. With the `ok_spec` clause of `parse_archive`
+-- it applies to each entry that function returns. No clause of any function changes here,
+-- and the lemmas read only the reader's own walk, with no writer hypothesis.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Located ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.shed_zip32.crate.proofs.LocalProgress use parse_entries_from-done
+from Rattle.shed_zip32.crate.proofs.NameLemmas use bytes_eq_spec-iff
+from Rattle.shed_zip32.crate.proofs.RoundTripLemmas use between_bytes-len
+from Rattle.shed_zip32.specs use
+    CentralHeaderSpec, EocdSpec, LocalHeaderSpec, ParsedEntrySpec,
+    between_bytes, bytes_eq_spec, crc32_spec, headers_agree,
+    parse_archive_spec, parse_central_header_spec, parse_entries_from,
+    parse_eocd_spec, parse_local_header_spec, read_le16_opt, valid_name
+from Rattle.shed_zip32.types use error-Error
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Result, Some, [], eqb, false, length, ltb, refl, true, ℕ,
+    ◌++◌, ◌+◌, ◌-◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Agreement at the exact position of entry `k`.
+-- `LocalCentralAgreement` only says that some central header agrees. The clauses below
+-- place entry `k` in the central directory named by the end record, and its local record
+-- directly after the local records of the entries before it.
+abbrev pub central_prefix_len : List ParsedEntrySpec → ℕ → ℕ
+central_prefix_len _ zero = 0
+central_prefix_len [] (suc _) = 0
+central_prefix_len (e ∷ es) (suc k) = 46 + length e.name + central_prefix_len es k
+
+abbrev pub local_prefix_len : List ParsedEntrySpec → ℕ → ℕ
+local_prefix_len _ zero = 0
+local_prefix_len [] (suc _) = 0
+local_prefix_len (e ∷ es) (suc k) = 30 + length e.name + length e.«data» + local_prefix_len es k
+
+-- Entry `e` has its central record at `cd_at` and its local record at `local_at`.
+-- The directory record itself names `local_at` and carries the returned version, time,
+-- date and checksum. Both records lie inside their regions, both store the same name bytes, and both
+-- carry extra length 0 (local offset 28, central offset 30) and comment length 0
+-- (central offset 32) in the archive bytes.
+abbrev pub EntryLocatedAt : List ℕ → ℕ → ℕ → ℕ → ℕ → ParsedEntrySpec → Type 0
+EntryLocatedAt buf cd_at local_at cd_offset eocd_pos e =
+    (ch : CentralHeaderSpec) × (lh : LocalHeaderSpec)
+    × (parse_central_header_spec buf cd_at ≡ Ok ch)
+    × (parse_local_header_spec buf local_at ≡ Ok lh)
+    × (headers_agree lh ch ≡ true)
+    × (e.local_offset ≡ local_at)
+    × (ch.local_offset ≡ local_at)
+    × (ch.version_needed ≡ e.version_needed)
+    × (ch.dos_time ≡ e.dos_time)
+    × (ch.dos_date ≡ e.dos_date)
+    × (ch.crc32 ≡ e.crc32)
+    × (ch.name_len ≡ length e.name)
+    × (lh.size ≡ length e.«data»)
+    × (between_bytes buf (cd_at + 46) (cd_at + 46 + length e.name) ≡ e.name)
+    × (between_bytes buf (local_at + 30) (local_at + 30 + length e.name) ≡ e.name)
+    × (between_bytes buf (local_at + 30 + length e.name) (local_at + 30 + length e.name + length e.«data») ≡ e.«data»)
+    × (local_at + 30 + length e.name + length e.«data» ≤ cd_offset)
+    × (cd_at + 46 + length e.name ≤ eocd_pos)
+    × (crc32_spec e.«data» ≡ ch.crc32)
+    × (valid_name e.name ≡ true)
+    × (read_le16_opt buf (local_at + 28) ≡ Some 0)
+    × (read_le16_opt buf (cd_at + 30) ≡ Some 0)
+    × (read_le16_opt buf (cd_at + 32) ≡ Some 0)
+
+abbrev pub LocatedAgreement : List ℕ → List ParsedEntrySpec → ℕ → ParsedEntrySpec → Type 0
+LocatedAgreement buf es k e =
+    (eocd : EocdSpec)
+    × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+    × (eocd.entry_count ≡ length es)
+    × (eocd.cd_offset + eocd.cd_size ≡ length buf - 22)
+    × EntryLocatedAt buf
+        (eocd.cd_offset + central_prefix_len es k)
+        (local_prefix_len es k)
+        eocd.cd_offset
+        (length buf - 22)
+        e
+
+-- A local header that parses stores extra length 0 at offset 28.
+parse_local_header-no-extra :
+    (buf : List ℕ) (pos : ℕ) (h : LocalHeaderSpec)
+    → parse_local_header_spec buf pos ≡ Ok h
+    → read_le16_opt buf (pos + 28) ≡ Some 0
+parse_local_header-no-extra buf pos h h_ok = grind only h_ok
+
+-- A central header that parses stores extra length 0 at offset 30 and comment length 0 at 32.
+parse_central_header-no-extra :
+    (buf : List ℕ) (pos : ℕ) (h : CentralHeaderSpec)
+    → parse_central_header_spec buf pos ≡ Ok h
+    → (read_le16_opt buf (pos + 30) ≡ Some 0) × (read_le16_opt buf (pos + 32) ≡ Some 0)
+parse_central_header-no-extra buf pos h h_ok = (grind only h_ok, grind only h_ok)
+
+-- Moving a located entry along equal positions.
+located-at :
+    (buf : List ℕ) (c1 c2 l1 l2 cd_offset eocd_pos : ℕ) (e : ParsedEntrySpec)
+    → c1 ≡ c2 → l1 ≡ l2
+    → EntryLocatedAt buf c1 l1 cd_offset eocd_pos e
+    → EntryLocatedAt buf c2 l2 cd_offset eocd_pos e
+located-at buf c1 c2 l1 l2 cd_offset eocd_pos e hc hl h =
+    subst (λ l. EntryLocatedAt buf c2 l cd_offset eocd_pos e) hl
+        (subst (λ c. EntryLocatedAt buf c l1 cd_offset eocd_pos e) hc h)
+
+-- One accepted step of the walk, read at its own cursors.
+parse_entries_step-headers :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → parse_entries_from buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (ch : CentralHeaderSpec) × (lh : LocalHeaderSpec) × (tail : List ParsedEntrySpec)
+      × (parse_central_header_spec buf cd_pos ≡ Ok ch)
+      × (parse_local_header_spec buf local_pos ≡ Ok lh)
+      × (headers_agree lh ch ≡ true)
+      × (ch.local_offset ≡ local_pos)
+      × (cd_pos + 46 + ch.name_len ≤ eocd_pos)
+      × (local_pos + 30 + lh.name_len + lh.size ≤ cd_offset)
+      × (valid_name (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len)) ≡ true)
+      × (bytes_eq_spec
+            (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len))
+            (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len)) ≡ true)
+      × (crc32_spec (between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size))
+            ≡ ch.crc32)
+      × (parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size)
+            cd_offset eocd_pos (seen ++ [ between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ]) ≡ Ok tail)
+      × (rest ≡ record {
+            name = between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len);
+            «data» = between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size);
+            crc32 = ch.crc32;
+            local_offset = ch.local_offset;
+            version_needed = ch.version_needed;
+            dos_time = ch.dos_time;
+            dos_date = ch.dos_date;
+         } ∷ tail)
+parse_entries_step-headers buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok =
+    g_ch (parse_central_header_spec buf cd_pos) refl
+  where
+    S : Type 0
+    S = (ch : CentralHeaderSpec) × (lh : LocalHeaderSpec) × (tail : List ParsedEntrySpec)
+        × (parse_central_header_spec buf cd_pos ≡ Ok ch)
+        × (parse_local_header_spec buf local_pos ≡ Ok lh)
+        × (headers_agree lh ch ≡ true)
+        × (ch.local_offset ≡ local_pos)
+        × (cd_pos + 46 + ch.name_len ≤ eocd_pos)
+        × (local_pos + 30 + lh.name_len + lh.size ≤ cd_offset)
+        × (valid_name (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len)) ≡ true)
+        × (bytes_eq_spec
+            (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len))
+            (between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len)) ≡ true)
+        × (crc32_spec (between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size))
+            ≡ ch.crc32)
+        × (parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size)
+            cd_offset eocd_pos (seen ++ [ between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ]) ≡ Ok tail)
+        × (rest ≡ record {
+            name = between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len);
+            «data» = between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size);
+            crc32 = ch.crc32;
+            local_offset = ch.local_offset;
+            version_needed = ch.version_needed;
+            dos_time = ch.dos_time;
+            dos_date = ch.dos_date;
+         } ∷ tail)
+    g_ch : (rc : Result CentralHeaderSpec error-Error) → parse_central_header_spec buf cd_pos ≡ rc → S
+    g_ch (Err _) hc = absurd (grind only (hc, h_ok))
+    g_ch (Ok ch) hc = g_lh (parse_local_header_spec buf local_pos) refl hc
+      where
+        g_lh : (rl : Result LocalHeaderSpec error-Error) → parse_local_header_spec buf local_pos ≡ rl
+            → parse_central_header_spec buf cd_pos ≡ Ok ch → S
+        g_lh (Err _) hl hc1 = absurd (grind only (hl, hc1, h_ok))
+        g_lh (Ok lh) hl hc1 =
+            g_rec (parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size)
+                    cd_offset eocd_pos (seen ++ [ between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ]))
+                refl hc1 hl
+          where
+            g_rec : (rr : Result (List ParsedEntrySpec) error-Error)
+                → parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size)
+                    cd_offset eocd_pos (seen ++ [ between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) ]) ≡ rr
+                → parse_central_header_spec buf cd_pos ≡ Ok ch
+                → parse_local_header_spec buf local_pos ≡ Ok lh → S
+            g_rec (Err _) hr hc2 hl2 = absurd (grind only (hc2, hl2, hr, h_ok))
+            g_rec (Ok tail) hr hc2 hl2 =
+                (ch, lh, tail, hc2, hl2,
+                 grind only (hc2, hl2, hr, h_ok), grind only (hc2, hl2, hr, h_ok),
+                 grind only (hc2, hl2, hr, h_ok), grind only (hc2, hl2, hr, h_ok),
+                 grind only (hc2, hl2, hr, h_ok), grind only (hc2, hl2, hr, h_ok),
+                 grind only (hc2, hl2, hr, h_ok), hr, grind only (hc2, hl2, hr, h_ok))
+
+-- One successful step locates its own entry and advances both cursors by its record lengths.
+parse_entries_step-located :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (head_e : ParsedEntrySpec) × (tail : List ParsedEntrySpec) × (cd_pos' local_pos' : ℕ)
+      × (rest ≡ head_e ∷ tail)
+      × (cd_pos' ≡ cd_pos + (46 + length head_e.name))
+      × (local_pos' ≡ local_pos + (30 + length head_e.name + length head_e.«data»))
+      × (parse_entries_from buf rem cd_pos' local_pos' cd_offset eocd_pos (seen ++ [ head_e.name ]) ≡ Ok tail)
+      × EntryLocatedAt buf cd_pos local_pos cd_offset eocd_pos head_e
+parse_entries_step-located buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok =
+    let u = parse_entries_step-headers buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let ch = u.0 in
+    let lh = u.1 in
+    let nm = between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) in
+    let dt = between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size) in
+    let head_e : ParsedEntrySpec = record {
+        name = nm;
+        «data» = dt;
+        crc32 = ch.crc32;
+        local_offset = ch.local_offset;
+        version_needed = ch.version_needed;
+        dos_time = ch.dos_time;
+        dos_date = ch.dos_date;
+    } in
+    let h_chn : ch.name_len ≡ length nm =
+        sym (between_bytes-len buf (cd_pos + 46) (cd_pos + 46 + ch.name_len) omega (omega only (u.7, h_eocd)) ∙ omega) in
+    let h_lhn : lh.name_len ≡ length nm = grind only (u.5, h_chn) in
+    let h_lhs : lh.size ≡ length dt =
+        sym (between_bytes-len buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size)
+                omega (omega only (u.8, h_cdo)) ∙ omega) in
+    let h_cx = parse_central_header-no-extra buf cd_pos ch u.3 in
+    (head_e, u.2, cd_pos + 46 + ch.name_len, local_pos + 30 + lh.name_len + lh.size, u.13,
+     omega only h_chn,
+     omega only (h_lhn, h_lhs),
+     u.12,
+     (ch, lh, u.3, u.4, u.5, u.6, u.6, refl, refl, refl, refl, h_chn, h_lhs,
+      ap (λ n. between_bytes buf (cd_pos + 46) (cd_pos + 46 + n)) (sym h_chn),
+      ap (λ n. between_bytes buf (local_pos + 30) (local_pos + 30 + n)) (sym h_lhn)
+        ∙ (bytes_eq_spec-iff (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len)) nm).0 u.10,
+      ap (λ n. between_bytes buf (local_pos + 30 + n) (local_pos + 30 + n + length dt)) (sym h_lhn)
+        ∙ ap (λ n. between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + n)) (sym h_lhs),
+      omega only (u.8, h_lhn, h_lhs),
+      omega only (u.7, h_chn),
+      u.11, u.9,
+      parse_local_header-no-extra buf local_pos lh u.4,
+      h_cx.0, h_cx.1))
+
+parse_entries_from-located :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    (k : ℕ) (e : ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → get_elem? rest k ≡ Some e
+    → EntryLocatedAt buf (cd_pos + central_prefix_len rest k) (local_pos + local_prefix_len rest k)
+        cd_offset eocd_pos e
+parse_entries_from-located buf zero cd_pos local_pos cd_offset eocd_pos seen rest k e _ _ h_ok hk =
+    let done = parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    absurd (grind only (done.0, hk))
+parse_entries_from-located buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest zero e h_cdo h_eocd h_ok hk =
+    let sp = parse_entries_step-located buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let h0 : get_elem? (sp.0 ∷ sp.1) 0 ≡ Some e = ap (λ r. get_elem? r 0) (sym sp.4) ∙ hk in
+    let ee : sp.0 ≡ e = grind only h0 in
+    located-at buf cd_pos (cd_pos + 0) local_pos (local_pos + 0) cd_offset eocd_pos e omega omega
+        (subst (EntryLocatedAt buf cd_pos local_pos cd_offset eocd_pos) ee sp.8)
+parse_entries_from-located buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest (suc k) e h_cdo h_eocd h_ok hk =
+    let sp = parse_entries_step-located buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let ht : get_elem? sp.1 k ≡ Some e = ap (λ r. get_elem? r (suc k)) (sym sp.4) ∙ hk in
+    let ih = parse_entries_from-located buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) sp.1 k e
+        h_cdo h_eocd sp.7 ht in
+    let hcp : central_prefix_len rest (suc k) ≡ 46 + length sp.0.name + central_prefix_len sp.1 k =
+        ap (λ r. central_prefix_len r (suc k)) sp.4 in
+    let hlp : local_prefix_len rest (suc k)
+            ≡ 30 + length sp.0.name + length sp.0.«data» + local_prefix_len sp.1 k =
+        ap (λ r. local_prefix_len r (suc k)) sp.4 in
+    located-at buf
+        (sp.2 + central_prefix_len sp.1 k) (cd_pos + central_prefix_len rest (suc k))
+        (sp.3 + local_prefix_len sp.1 k) (local_pos + local_prefix_len rest (suc k))
+        cd_offset eocd_pos e
+        (omega only (sp.5, hcp)) (omega only (sp.6, hlp)) ih
+
+parse_entries_from-count :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → rem ≡ length rest
+parse_entries_from-count buf zero cd_pos local_pos cd_offset eocd_pos seen rest _ _ h_ok =
+    let done = parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    sym (ap length done.0)
+parse_entries_from-count buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok =
+    let u = parse_entries_step-located buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let ih = parse_entries_from-count buf rem u.2 u.3 cd_offset eocd_pos (seen ++ [ u.0.name ]) u.1 h_cdo h_eocd u.7 in
+    ap suc ih ∙ sym (ap length u.4)
+
+-- Archive success exposes the end record that every located entry is measured from.
+parse_archive_spec-frame :
+    (buf : List ℕ) (out : List ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → (eocd : EocdSpec)
+      × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+      × (eocd.cd_offset + eocd.cd_size ≡ length buf - 22)
+      × (parse_entries_from buf eocd.entry_count eocd.cd_offset 0 eocd.cd_offset (length buf - 22) [] ≡ Ok out)
+unfolding parse_archive_spec
+parse_archive_spec-frame buf out h_ok =
+    g_eocd (parse_eocd_spec buf (length buf - 22)) refl
+  where
+    F : Type 0
+    F = (eocd : EocdSpec)
+        × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+        × (eocd.cd_offset + eocd.cd_size ≡ length buf - 22)
+        × (parse_entries_from buf eocd.entry_count eocd.cd_offset 0 eocd.cd_offset (length buf - 22) [] ≡ Ok out)
+    g_eocd : (re : Result EocdSpec error-Error) → parse_eocd_spec buf (length buf - 22) ≡ re → F
+    g_eocd (Err _) hre = absurd (grind only (hre, h_ok))
+    g_eocd (Ok eocd) hre = (eocd, hre, grind only (hre, h_ok), grind only (hre, h_ok))
+
+pub parse_archive_spec-located :
+    (buf : List ℕ) (out : List ParsedEntrySpec) (k : ℕ) (e : ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? out k ≡ Some e
+    → LocatedAgreement buf out k e
+parse_archive_spec-located buf out k e h_ok hk =
+    let w = parse_archive_spec-frame buf out h_ok in
+    (w.0, w.1,
+     parse_entries_from-count buf w.0.entry_count w.0.cd_offset 0 w.0.cd_offset (length buf - 22) [] out
+        (omega only w.2) omega w.3,
+     w.2,
+     located-at buf
+        (w.0.cd_offset + central_prefix_len out k) (w.0.cd_offset + central_prefix_len out k)
+        (0 + local_prefix_len out k) (local_prefix_len out k)
+        w.0.cd_offset (length buf - 22) e refl omega
+        (parse_entries_from-located buf w.0.entry_count w.0.cd_offset 0 w.0.cd_offset (length buf - 22) [] out k e
+            (omega only w.2) omega w.3 hk))

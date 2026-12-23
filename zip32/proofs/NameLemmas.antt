@@ -1,0 +1,493 @@
+-- Slice 3A checked theorems for `shed_zip32`:
+--   1. `bytes_eq_spec-iff`
+--   2. `contains_bytes_spec-iff`
+--   3. `has_dups_spec-iff`
+--   4. `valid_name-bounds`
+--   5. `valid_name-no-leading-slash`
+--   6. `valid_name-no-trailing-slash`
+--   7. `valid_name-no-dots`
+--   8. `valid_name-all-bytes-ok`
+--   9. `valid_name_bytes-eq-structural` (DFA ≡ split-on-slash structural spec)
+--  10. `valid_name-xlsx-set` (all 6 required XLSX entry names accepted)
+
+from RattleGenerated.Prelude use ThisTarget
+mod NameLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound
+from Rattle.shed_zip32.specs use
+    all_seg_bytes, all_valid_segments, bytes_eq_spec, contains_bytes_spec,
+    has_dups_spec, is_dot_or_dotdot, name_scan, name_step, seg_byte_ok,
+    split_slash, split_slash_acc, valid_name, valid_name_bytes,
+    valid_name_structural, valid_segment
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not,
+    refl, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, lengths
+from std.List use append-nil, append_assoc
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ----------------------------------------------------------------------------
+-- 1. `bytes_eq_spec`, `contains_bytes_spec`, `has_dups_spec` equivalences
+-- ----------------------------------------------------------------------------
+
+pub bytes_eq_spec-refl : (a : List ℕ) → bytes_eq_spec a a ≡ true
+bytes_eq_spec-refl [] = refl
+bytes_eq_spec-refl (x ∷ xs) = grind only (bytes_eq_spec-refl xs)
+
+pub bytes_eq_spec-sound : (a b : List ℕ) → bytes_eq_spec a b ≡ true → a ≡ b
+bytes_eq_spec-sound [] [] _ = refl
+bytes_eq_spec-sound [] (_ ∷ _) h = absurd (grind only h)
+bytes_eq_spec-sound (_ ∷ _) [] h = absurd (grind only h)
+bytes_eq_spec-sound (x ∷ xs) (y ∷ ys) h =
+    let hx : x ≡ y = grind only h in
+    let hxs : bytes_eq_spec xs ys ≡ true = grind only h in
+    grind only (hx, bytes_eq_spec-sound xs ys hxs)
+
+pub bytes_eq_spec-len-ne : (a b : List ℕ) → length a ≢ length b → bytes_eq_spec a b ≡ false
+bytes_eq_spec-len-ne [] [] h = absurd (h refl)
+bytes_eq_spec-len-ne [] (_ ∷ _) _ = refl
+bytes_eq_spec-len-ne (_ ∷ _) [] _ = refl
+bytes_eq_spec-len-ne (_ ∷ xs) (_ ∷ ys) h =
+    grind only (bytes_eq_spec-len-ne xs ys (λ eq. h (ap suc eq)))
+
+pub bytes_eq_spec-sym : (a b : List ℕ) → bytes_eq_spec a b ≡ bytes_eq_spec b a
+bytes_eq_spec-sym [] [] = refl
+bytes_eq_spec-sym [] (_ ∷ _) = refl
+bytes_eq_spec-sym (_ ∷ _) [] = refl
+bytes_eq_spec-sym (x ∷ xs) (y ∷ ys) = grind only (bytes_eq_spec-sym xs ys)
+
+pub bytes_eq_spec-iff : (a b : List ℕ) → (bytes_eq_spec a b ≡ true) ↔ (a ≡ b)
+bytes_eq_spec-iff a b =
+    (bytes_eq_spec-sound a b, λ eq. grind only (eq, bytes_eq_spec-refl a))
+
+pub contains_bytes_spec-iff :
+    (xs : List (List ℕ)) (x : List ℕ)
+    → (contains_bytes_spec xs x ≡ true) ↔ ((i : ℕ) × (get_elem? xs i ≡ Some x))
+contains_bytes_spec-iff [] _ =
+    (λ h. absurd (grind only h), λ p. absurd (grind only p.1))
+contains_bytes_spec-iff (y ∷ ys) x =
+    let ih = contains_bytes_spec-iff ys x in
+    (fwd ih, bwd ih)
+  where
+    fwd : ((contains_bytes_spec ys x ≡ true) ↔ ((i : ℕ) × (get_elem? ys i ≡ Some x)))
+        → contains_bytes_spec (y ∷ ys) x ≡ true → (i : ℕ) × (get_elem? (y ∷ ys) i ≡ Some x)
+    fwd ih h = go (bytes_eq_spec y x) refl h
+      where
+        go : (b : Bool) → bytes_eq_spec y x ≡ b → contains_bytes_spec (y ∷ ys) x ≡ true
+            → (i : ℕ) × (get_elem? (y ∷ ys) i ≡ Some x)
+        go true hb _ =
+            let eq : y ≡ x = bytes_eq_spec-sound y x hb in
+            (0, ap Some eq)
+        go false hb hh =
+            let hr : contains_bytes_spec ys x ≡ true = grind only (hb, hh) in
+            let p = ih.0 hr in
+            (suc p.0, p.1)
+
+    bwd : ((contains_bytes_spec ys x ≡ true) ↔ ((i : ℕ) × (get_elem? ys i ≡ Some x)))
+        → ((i : ℕ) × (get_elem? (y ∷ ys) i ≡ Some x)) → contains_bytes_spec (y ∷ ys) x ≡ true
+    bwd _ (zero, hi) =
+        let eq : y ≡ x = grind only hi in
+        grind only (eq, bytes_eq_spec-refl x)
+    bwd ih (suc i, hi) =
+        let hr : contains_bytes_spec ys x ≡ true = ih.1 (i, hi) in
+        grind only hr
+
+pub has_dups_spec-iff :
+    (xs : List (List ℕ))
+    → (has_dups_spec xs ≡ true) ↔
+        ((i : ℕ) × (j : ℕ) × (x : List ℕ)
+         × (i < j) × (get_elem? xs i ≡ Some x) × (get_elem? xs j ≡ Some x))
+has_dups_spec-iff [] =
+    (λ h. absurd (grind only h), λ p. absurd (grind only p.4))
+has_dups_spec-iff (y ∷ ys) =
+    let ih = has_dups_spec-iff ys in
+    (fwd ih, bwd ih)
+  where
+    fwd : ((has_dups_spec ys ≡ true) ↔ ((i : ℕ) × (j : ℕ) × (x : List ℕ) × (i < j) × (get_elem? ys i ≡ Some x) × (get_elem? ys j ≡ Some x)))
+        → has_dups_spec (y ∷ ys) ≡ true
+        → (i : ℕ) × (j : ℕ) × (x : List ℕ)
+          × (i < j) × (get_elem? (y ∷ ys) i ≡ Some x) × (get_elem? (y ∷ ys) j ≡ Some x)
+    fwd ih h = go (contains_bytes_spec ys y) refl h
+      where
+        go : (b : Bool) → contains_bytes_spec ys y ≡ b → has_dups_spec (y ∷ ys) ≡ true
+            → (i : ℕ) × (j : ℕ) × (x : List ℕ)
+              × (i < j) × (get_elem? (y ∷ ys) i ≡ Some x) × (get_elem? (y ∷ ys) j ≡ Some x)
+        go true hb _ =
+            let p = (contains_bytes_spec-iff ys y).0 hb in
+            (0, suc p.0, y, omega, refl, p.1)
+        go false hb hh =
+            let hr : has_dups_spec ys ≡ true = grind only (hb, hh) in
+            let p = ih.0 hr in
+            (suc p.0, suc p.1, p.2, omega only p.3, p.4, p.5)
+
+    bwd : ((has_dups_spec ys ≡ true) ↔ ((i : ℕ) × (j : ℕ) × (x : List ℕ) × (i < j) × (get_elem? ys i ≡ Some x) × (get_elem? ys j ≡ Some x)))
+        → ((i : ℕ) × (j : ℕ) × (x : List ℕ)
+           × (i < j) × (get_elem? (y ∷ ys) i ≡ Some x) × (get_elem? (y ∷ ys) j ≡ Some x))
+        → has_dups_spec (y ∷ ys) ≡ true
+    bwd _ (_, zero, _, lt, _, _) = absurd (omega only lt)
+    bwd _ (zero, suc j, x, _, hi, hj) =
+        let eq : y ≡ x = grind only hi in
+        let hc : contains_bytes_spec ys y ≡ true =
+            (contains_bytes_spec-iff ys y).1 (j, hj ∙ ap Some (sym eq)) in
+        grind only hc
+    bwd ih (suc i, suc j, x, lt, hi, hj) =
+        let hr : has_dups_spec ys ≡ true =
+            ih.1 (i, j, x, omega only lt, hi, hj) in
+        grind only hr
+
+-- ----------------------------------------------------------------------------
+-- 2. Structural properties of `valid_name` and `name_scan`
+-- ----------------------------------------------------------------------------
+
+pub valid_name-bounds :
+    (s : List ℕ) → valid_name s ≡ true → (1 ≤ length s) × (length s ≤ 65535)
+valid_name-bounds s h = (grind only h, grind only h)
+
+pub valid_name-no-leading-slash : (rest : List ℕ) → valid_name (47 ∷ rest) ≡ false
+valid_name-no-leading-slash rest = grind
+
+name_scan-snoc-slash : (st : ℕ) (xs : List ℕ) → name_scan st (xs ++ [ 47 ]) ≡ false
+name_scan-snoc-slash st [] = grind
+name_scan-snoc-slash st (b ∷ xs) = go (name_step st b) refl (λ st'. name_scan-snoc-slash st' xs)
+  where
+    go : (r : Option ℕ) → name_step st b ≡ r
+        → ((st' : ℕ) → name_scan st' (xs ++ [ 47 ]) ≡ false)
+        → name_scan st ((b ∷ xs) ++ [ 47 ]) ≡ false
+    go None hr _ = grind only hr
+    go (Some st') hr ih = grind only (hr, ih st')
+
+pub valid_name-no-trailing-slash : (xs : List ℕ) → valid_name (xs ++ [ 47 ]) ≡ false
+valid_name-no-trailing-slash xs = grind only (name_scan-snoc-slash 0 xs)
+
+pub valid_name-no-dots : (valid_name [ 46 ] ≡ false) × (valid_name [ 46, 46 ] ≡ false)
+valid_name-no-dots = (grind, grind)
+
+name_step-byte-ok : (st b st' : ℕ) → name_step st b ≡ Some st' → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+name_step-byte-ok st b st' h = go1 (eqb b 47) refl
+  where
+    go1 : (is_sl : Bool) → eqb b 47 ≡ is_sl → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+    go1 true hs = inl (grind only hs)
+    go1 false hs = go2 (seg_byte_ok b) refl hs
+      where
+        go2 : (ok : Bool) → seg_byte_ok b ≡ ok → eqb b 47 ≡ false → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+        go2 true hok _ = inr hok
+        go2 false hok hs' = absurd (grind only (hs', hok, h))
+
+name_scan-all-bytes-ok :
+    (st : ℕ) (s : List ℕ)
+    → name_scan st s ≡ true
+    → (i b : ℕ) → get_elem? s i ≡ Some b → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+name_scan-all-bytes-ok _ [] _ _ _ hi = absurd (grind only hi)
+name_scan-all-bytes-ok st (x ∷ xs) h i b hi =
+    go (name_step st x) refl (λ st' ht j c hj. name_scan-all-bytes-ok st' xs ht j c hj)
+  where
+    go : (r : Option ℕ) → name_step st x ≡ r
+        → ((st' : ℕ) → name_scan st' xs ≡ true → (j c : ℕ) → get_elem? xs j ≡ Some c → (c ≡ 47) ⊎ (seg_byte_ok c ≡ true))
+        → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+    go None hr _ = absurd (grind only (hr, h))
+    go (Some st') hr ih =
+        go_idx i hi
+      where
+        go_idx : (k : ℕ) → get_elem? (x ∷ xs) k ≡ Some b → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+        go_idx zero hk =
+            let eq : x ≡ b = grind only hk in
+            subst (λ c. (c ≡ 47) ⊎ (seg_byte_ok c ≡ true)) eq (name_step-byte-ok st x st' hr)
+        go_idx (suc j) hk =
+            let htail : name_scan st' xs ≡ true = grind only (hr, h) in
+            ih st' htail j b hk
+
+pub valid_name-all-bytes-ok :
+    (s : List ℕ)
+    → valid_name s ≡ true
+    → (i b : ℕ) → get_elem? s i ≡ Some b → (b ≡ 47) ⊎ (seg_byte_ok b ≡ true)
+valid_name-all-bytes-ok s h = name_scan-all-bytes-ok 0 s (grind only h)
+
+-- ----------------------------------------------------------------------------
+-- 3. Equivalence between the 4-state DFA (`valid_name_bytes`) and the
+--    structural split-on-slash specification (`all_valid_segments ∘ split_slash`)
+-- ----------------------------------------------------------------------------
+
+-- Maps a current segment accumulator `cur` to its DFA state (or `None` if a byte was invalid).
+abbrev seg_step : ℕ → ℕ → Option ℕ
+seg_step st b =
+    cond (seg_byte_ok b)
+        (cond (eqb b 46)
+            (cond (eqb st 0) (Some 1)
+                (cond (eqb st 1) (Some 2) (Some 3)))
+            (Some 3))
+        None
+
+abbrev seg_scan : ℕ → List ℕ → Option ℕ
+seg_scan st [] = Some st
+seg_scan st (b ∷ rest) =
+    elim (seg_step st b) [
+        | None ↦ None
+        | Some st' ↦ seg_scan st' rest
+    ]
+
+seg_scan-snoc : (st : ℕ) (xs : List ℕ) (b : ℕ) →
+    seg_scan st (xs ++ [ b ]) ≡
+    elim (seg_scan st xs) [
+        | None ↦ None
+        | Some st' ↦ seg_step st' b
+    ]
+seg_scan-snoc st [] b =
+    go (seg_step st b) refl
+  where
+    go : (r : Option ℕ) → seg_step st b ≡ r
+        → seg_scan st [ b ] ≡ seg_step st b
+    go None hr = rw hr refl
+    go (Some st') hr = rw hr refl
+seg_scan-snoc st (x ∷ xs) b = go (seg_step st x) refl (λ st'. seg_scan-snoc st' xs b)
+  where
+    go : (r : Option ℕ) → seg_step st x ≡ r
+        → ((st' : ℕ) → seg_scan st' (xs ++ [ b ]) ≡ elim (seg_scan st' xs) [ | None ↦ None | Some st'' ↦ seg_step st'' b ])
+        → seg_scan st ((x ∷ xs) ++ [ b ]) ≡ elim (seg_scan st (x ∷ xs)) [ | None ↦ None | Some st'' ↦ seg_step st'' b ]
+    go None hr _ = grind only hr
+    go (Some st') hr ih = grind only (hr, ih st')
+
+name_step-slash : (st : ℕ) → name_step st 47 ≡ cond (eqb st 3) (Some 0) None
+name_step-slash st = grind
+
+name_step-non-slash : (st b : ℕ) → b ≢ 47 → name_step st b ≡ seg_step st b
+name_step-non-slash st b ne = grind only ne
+
+seg_scan-is-some-all-ok : (st : ℕ) (xs : List ℕ) (st' : ℕ) →
+    seg_scan st xs ≡ Some st' → all_seg_bytes xs ≡ true
+seg_scan-is-some-all-ok _ [] _ _ = refl
+seg_scan-is-some-all-ok st (x ∷ xs) st' h =
+    go (seg_step st x) refl (λ st1 hh. seg_scan-is-some-all-ok st1 xs st' hh)
+  where
+    go : (r : Option ℕ) → seg_step st x ≡ r
+        → ((st1 : ℕ) → seg_scan st1 xs ≡ Some st' → all_seg_bytes xs ≡ true)
+        → all_seg_bytes (x ∷ xs) ≡ true
+    go None hr _ = absurd (grind only (hr, h))
+    go (Some st1) hr ih =
+        let hx : seg_byte_ok x ≡ true = grind only hr in
+        let hxs : all_seg_bytes xs ≡ true = ih st1 (grind only (hr, h)) in
+        grind only (hx, hxs)
+
+seg_scan-none-not-all-ok : (st : ℕ) (xs : List ℕ) →
+    seg_scan st xs ≡ None → all_seg_bytes xs ≡ false
+seg_scan-none-not-all-ok _ [] h = absurd (grind only h)
+seg_scan-none-not-all-ok st (x ∷ xs) h =
+    go (seg_step st x) refl (λ st1 hh. seg_scan-none-not-all-ok st1 xs hh)
+  where
+    go : (r : Option ℕ) → seg_step st x ≡ r
+        → ((st1 : ℕ) → seg_scan st1 xs ≡ None → all_seg_bytes xs ≡ false)
+        → all_seg_bytes (x ∷ xs) ≡ false
+    go None hr _ =
+        let hx : seg_byte_ok x ≡ false = grind only hr in
+        grind only hx
+    go (Some st1) hr ih =
+        let hxs : all_seg_bytes xs ≡ false = ih st1 (grind only (hr, h)) in
+        grind only hxs
+
+scan-stay-3 : (zs : List ℕ) → all_seg_bytes zs ≡ true → seg_scan 3 zs ≡ Some 3
+scan-stay-3 [] _ = refl
+scan-stay-3 (z ∷ zs) hz =
+    let hzb : seg_byte_ok z ≡ true = grind only hz in
+    let hzs : all_seg_bytes zs ≡ true = grind only hz in
+    let step3 : seg_step 3 z ≡ Some 3 = grind only hzb in
+    rw step3 (scan-stay-3 zs hzs)
+
+seg_scan-none-of-not-all : (st : ℕ) (zs : List ℕ) → all_seg_bytes zs ≡ false → seg_scan st zs ≡ None
+seg_scan-none-of-not-all _ [] hf = absurd (grind only hf)
+seg_scan-none-of-not-all st (z ∷ zs) hf =
+    elim (seg_step st z) as (λ r. seg_step st z ≡ r → seg_scan st (z ∷ zs) ≡ None) [
+        | None ↦ λ hr. grind only hr
+        | Some st' ↦ λ hr.
+            let hzb : seg_byte_ok z ≡ true = grind only hr in
+            let hzs : all_seg_bytes zs ≡ false = grind only (hf, hzb) in
+            grind only (hr, seg_scan-none-of-not-all st' zs hzs)
+    ] refl
+
+-- Helper: `seg_scan 0 cur` agrees with `valid_segment cur`.
+valid_segment-eq-scan :
+    (cur : List ℕ) →
+    valid_segment cur ≡ elim (seg_scan 0 cur) [ | Some st ↦ eqb st 3 | None ↦ false ]
+valid_segment-eq-scan cur = go (all_seg_bytes cur) refl
+  where
+    go : (ok : Bool) → all_seg_bytes cur ≡ ok → valid_segment cur ≡ elim (seg_scan 0 cur) [ | Some st ↦ eqb st 3 | None ↦ false ]
+    go false hf =
+        -- When `all_seg_bytes cur = false`, `valid_segment cur = false` and `seg_scan 0 cur = None`.
+        let hnone : seg_scan 0 cur ≡ None = seg_scan-none-of-not-all 0 cur hf in
+        rw hnone (grind only hf)
+    go true ht = go_len cur ht
+      where
+        go_len : (xs : List ℕ) → all_seg_bytes xs ≡ true
+            → valid_segment xs ≡ elim (seg_scan 0 xs) [ | Some st ↦ eqb st 3 | None ↦ false ]
+        go_len [] _ = refl
+        go_len (x ∷ xs) hok =
+            let hx : seg_byte_ok x ≡ true = grind only hok in
+            let hxs : all_seg_bytes xs ≡ true = grind only hok in
+            go_x (eqb x 46) refl hx hxs
+          where
+            go_x : (dx : Bool) → eqb x 46 ≡ dx → seg_byte_ok x ≡ true → all_seg_bytes xs ≡ true
+                → valid_segment (x ∷ xs) ≡ elim (seg_scan 0 (x ∷ xs)) [ | Some st ↦ eqb st 3 | None ↦ false ]
+            go_x false hdx hx' hxs' =
+                let step3 : seg_step 0 x ≡ Some 3 = grind only (hdx, hx') in
+                let sc3 : seg_scan 3 xs ≡ Some 3 = scan-stay-3 xs hxs' in
+                let hnd : is_dot_or_dotdot (x ∷ xs) ≡ false = grind only hdx in
+                rw step3 (rw sc3 (grind only (hdx, hxs', hx', hnd)))
+            go_x true hdx hx' hxs' =
+                let ex : x ≡ 46 = grind only hdx in
+                let step1 : seg_step 0 x ≡ Some 1 = grind only (hdx, hx') in
+                rw step1 (go_tail xs hxs' ex)
+              where
+                go_tail : (ys : List ℕ) → all_seg_bytes ys ≡ true → x ≡ 46
+                    → valid_segment (x ∷ ys) ≡ elim (seg_scan 1 ys) [ | Some st ↦ eqb st 3 | None ↦ false ]
+                go_tail [] _ ex' = rw ex' refl
+                go_tail (y ∷ ys) hy ex' =
+                    let hyb : seg_byte_ok y ≡ true = grind only hy in
+                    let hys : all_seg_bytes ys ≡ true = grind only hy in
+                    go_y (eqb y 46) refl hyb hys ex'
+                  where
+                    go_y : (dy : Bool) → eqb y 46 ≡ dy → seg_byte_ok y ≡ true → all_seg_bytes ys ≡ true → x ≡ 46
+                        → valid_segment (x ∷ y ∷ ys) ≡ elim (seg_scan 1 (y ∷ ys)) [ | Some st ↦ eqb st 3 | None ↦ false ]
+                    go_y false hdy hyb' hys' _ =
+                        let st3 : seg_step 1 y ≡ Some 3 = grind only (hdy, hyb') in
+                        let sc3 : seg_scan 3 ys ≡ Some 3 = scan-stay-3 ys hys' in
+                        rw st3 (rw sc3 (grind only (hdy, hys', hyb', hx')))
+                    go_y true hdy hyb' hys' ex'' =
+                        let ey : y ≡ 46 = grind only hdy in
+                        let st2 : seg_step 1 y ≡ Some 2 = grind only (hdy, hyb') in
+                        rw st2 (go_z ys hys' ex'' ey)
+                      where
+                        go_z : (zs : List ℕ) → all_seg_bytes zs ≡ true → x ≡ 46 → y ≡ 46
+                            → valid_segment (x ∷ y ∷ zs) ≡ elim (seg_scan 2 zs) [ | Some st ↦ eqb st 3 | None ↦ false ]
+                        go_z [] _ ex3 ey3 = rw ex3 (rw ey3 refl)
+                        go_z (z ∷ zs) hz ex3 ey3 =
+                            let hzb : seg_byte_ok z ≡ true = grind only hz in
+                            let hzs : all_seg_bytes zs ≡ true = grind only hz in
+                            let st3 : seg_step 2 z ≡ Some 3 = grind only hzb in
+                            let sc3 : seg_scan 3 zs ≡ Some 3 = scan-stay-3 zs hzs in
+                            rw st3 (rw sc3 (rw ex3 (rw ey3 (grind only (hzb, hzs)))))
+
+split_slash_acc-none :
+    (cur s : List ℕ) → seg_scan 0 cur ≡ None → all_valid_segments (split_slash_acc cur s) ≡ false
+split_slash_acc-none cur [] hn =
+    let hv : valid_segment cur ≡ false = valid_segment-eq-scan cur ∙ rw hn refl in
+    grind only hv
+split_slash_acc-none cur (b ∷ rest) hn =
+    go (eqb b 47) refl (λ hn'. split_slash_acc-none (cur ++ [ b ]) rest hn')
+  where
+    go : (is_sl : Bool) → eqb b 47 ≡ is_sl
+        → (seg_scan 0 (cur ++ [ b ]) ≡ None → all_valid_segments (split_slash_acc (cur ++ [ b ]) rest) ≡ false)
+        → all_valid_segments (split_slash_acc cur (b ∷ rest)) ≡ false
+    go true hs _ =
+        let hv : valid_segment cur ≡ false = valid_segment-eq-scan cur ∙ rw hn refl in
+        grind only (hs, hv)
+    go false hs ih =
+        let hn' : seg_scan 0 (cur ++ [ b ]) ≡ None =
+            seg_scan-snoc 0 cur b ∙ rw hn refl in
+        grind only (hs, ih hn')
+
+name_scan-eq-split_slash :
+    (cur s : List ℕ) (st : ℕ)
+    → seg_scan 0 cur ≡ Some st
+    → name_scan st s ≡ all_valid_segments (split_slash_acc cur s)
+name_scan-eq-split_slash cur [] st hcur =
+    let hv : valid_segment cur ≡ eqb st 3 = valid_segment-eq-scan cur ∙ rw hcur refl in
+    grind only hv
+name_scan-eq-split_slash cur (b ∷ rest) st hcur =
+    go (eqb b 47) refl
+       (name_scan-eq-split_slash [] rest 0 refl)
+       (λ st' h'. name_scan-eq-split_slash (cur ++ [ b ]) rest st' h')
+  where
+    go : (is_sl : Bool) → eqb b 47 ≡ is_sl
+        → (name_scan 0 rest ≡ all_valid_segments (split_slash_acc [] rest))
+        → ((st' : ℕ) → seg_scan 0 (cur ++ [ b ]) ≡ Some st' → name_scan st' rest ≡ all_valid_segments (split_slash_acc (cur ++ [ b ]) rest))
+        → name_scan st (b ∷ rest) ≡ all_valid_segments (split_slash_acc cur (b ∷ rest))
+    go true hs ih_empty _ =
+        let eb : b ≡ 47 = grind only hs in
+        let hv : valid_segment cur ≡ eqb st 3 = valid_segment-eq-scan cur ∙ rw hcur refl in
+        let hstep : name_step st b ≡ cond (eqb st 3) (Some 0) None = rw eb (name_step-slash st) in
+        go3 (eqb st 3) refl hstep hv hs ih_empty
+      where
+        go3 : (is3 : Bool) → eqb st 3 ≡ is3 → name_step st b ≡ cond (eqb st 3) (Some 0) None
+            → valid_segment cur ≡ eqb st 3 → eqb b 47 ≡ true
+            → (name_scan 0 rest ≡ all_valid_segments (split_slash_acc [] rest))
+            → name_scan st (b ∷ rest) ≡ all_valid_segments (split_slash_acc cur (b ∷ rest))
+        go3 true h3 hstep' hv' hs' ih_e =
+            grind only (h3, hstep', hv', hs', ih_e)
+        go3 false h3 hstep' hv' hs' _ =
+            grind only (h3, hstep', hv', hs')
+    go false hs _ ih_ext =
+        let neb : b ≢ 47 = grind only hs in
+        let hstep : name_step st b ≡ seg_step st b = name_step-non-slash st b neb in
+        let hsnoc : seg_scan 0 (cur ++ [ b ]) ≡ seg_step st b =
+            seg_scan-snoc 0 cur b ∙ rw hcur refl in
+        go_next (seg_step st b) refl hstep hsnoc hs ih_ext
+      where
+        go_next : (r : Option ℕ) → seg_step st b ≡ r → name_step st b ≡ seg_step st b
+            → seg_scan 0 (cur ++ [ b ]) ≡ seg_step st b → eqb b 47 ≡ false
+            → ((st' : ℕ) → seg_scan 0 (cur ++ [ b ]) ≡ Some st' → name_scan st' rest ≡ all_valid_segments (split_slash_acc (cur ++ [ b ]) rest))
+            → name_scan st (b ∷ rest) ≡ all_valid_segments (split_slash_acc cur (b ∷ rest))
+        go_next None hr hstep' hsnoc' hs' _ =
+            let hnone : seg_scan 0 (cur ++ [ b ]) ≡ None = hsnoc' ∙ hr in
+            let hrhs = split_slash_acc-none (cur ++ [ b ]) rest hnone in
+            grind only (hr, hstep', hs', hrhs)
+        go_next (Some st') hr hstep' hsnoc' hs' ih_e =
+            let hcur' : seg_scan 0 (cur ++ [ b ]) ≡ Some st' = hsnoc' ∙ hr in
+            let ih = ih_e st' hcur' in
+            grind only (hr, hstep', hs', ih)
+
+pub valid_name_bytes-eq-structural :
+    (s : List ℕ) → valid_name_bytes s ≡ all_valid_segments (split_slash s)
+valid_name_bytes-eq-structural s = name_scan-eq-split_slash [] s 0 refl
+
+pub valid_name-eq-structural :
+    (s : List ℕ) → valid_name s ≡ valid_name_structural s
+valid_name-eq-structural s = grind only (valid_name_bytes-eq-structural s)
+
+-- ----------------------------------------------------------------------------
+-- 4. All 6 required XLSX entry names from `xlsx/src/write.rt` are accepted
+-- ----------------------------------------------------------------------------
+
+-- "[Content_Types].xml"
+pub xlsx-name-content-types :
+    valid_name [ 91, 67, 111, 110, 116, 101, 110, 116, 95, 84, 121, 112, 101, 115, 93, 46, 120, 109, 108 ] ≡ true
+xlsx-name-content-types = refl
+
+-- "_rels/.rels"
+pub xlsx-name-root-rels :
+    valid_name [ 95, 114, 101, 108, 115, 47, 46, 114, 101, 108, 115 ] ≡ true
+xlsx-name-root-rels = refl
+
+-- "xl/workbook.xml"
+pub xlsx-name-workbook :
+    valid_name [ 120, 108, 47, 119, 111, 114, 107, 98, 111, 111, 107, 46, 120, 109, 108 ] ≡ true
+xlsx-name-workbook = refl
+
+-- "xl/_rels/workbook.xml.rels"
+pub xlsx-name-workbook-rels :
+    valid_name [ 120, 108, 47, 95, 114, 101, 108, 115, 47, 119, 111, 114, 107, 98, 111, 111, 107, 46, 120, 109, 108, 46, 114, 101, 108, 115 ] ≡ true
+xlsx-name-workbook-rels = refl
+
+-- "xl/styles.xml"
+pub xlsx-name-styles :
+    valid_name [ 120, 108, 47, 115, 116, 121, 108, 101, 115, 46, 120, 109, 108 ] ≡ true
+xlsx-name-styles = refl
+
+-- "xl/worksheets/sheet1.xml"
+pub xlsx-name-sheet1 :
+    valid_name [ 120, 108, 47, 119, 111, 114, 107, 115, 104, 101, 101, 116, 115, 47, 115, 104, 101, 101, 116, 49, 46, 120, 109, 108 ] ≡ true
+xlsx-name-sheet1 = refl
+
+pub valid_name-xlsx-set :
+    (valid_name [ 91, 67, 111, 110, 116, 101, 110, 116, 95, 84, 121, 112, 101, 115, 93, 46, 120, 109, 108 ] ≡ true)
+    × (valid_name [ 95, 114, 101, 108, 115, 47, 46, 114, 101, 108, 115 ] ≡ true)
+    × (valid_name [ 120, 108, 47, 119, 111, 114, 107, 98, 111, 111, 107, 46, 120, 109, 108 ] ≡ true)
+    × (valid_name [ 120, 108, 47, 95, 114, 101, 108, 115, 47, 119, 111, 114, 107, 98, 111, 111, 107, 46, 120, 109, 108, 46, 114, 101, 108, 115 ] ≡ true)
+    × (valid_name [ 120, 108, 47, 115, 116, 121, 108, 101, 115, 46, 120, 109, 108 ] ≡ true)
+    × (valid_name [ 120, 108, 47, 119, 111, 114, 107, 115, 104, 101, 101, 116, 115, 47, 115, 104, 101, 101, 116, 49, 46, 120, 109, 108 ] ≡ true)
+valid_name-xlsx-set =
+    (xlsx-name-content-types,
+     xlsx-name-root-rels,
+     xlsx-name-workbook,
+     xlsx-name-workbook-rels,
+     xlsx-name-styles,
+     xlsx-name-sheet1)

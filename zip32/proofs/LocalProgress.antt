@@ -1,0 +1,369 @@
+-- Task 78: reader-only local progression.
+-- A successful parse walks contiguous local records. These lemmas use the
+-- reader step and bounded span arithmetic. They do not call `archive-roundtrip`.
+-- The writer identification at the end calls the snoc recovery in `SnocFrame`.
+-- That recovery extends a checked prefix parse by one entry. It is separate
+-- from the reader walk and does not call `archive-roundtrip`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod LocalProgress ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use has_some
+from Rattle.shed_zip32.crate.proofs.CodecLemmas use eocd-roundtrip
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use
+    get_elem?-map-some, layout_fold_from_zero-prefix-inv
+from Rattle.shed_zip32.crate.proofs.RoundTripLemmas use
+    between_bytes-len, parse_entries_step-unpack, unpack_parse_archive_ok
+from Rattle.shed_zip32.crate.proofs.SnocFrame use encoded-parse-recovers-snoc
+from Rattle.shed_zip32.specs use
+    EocdSpec, LayoutState, ParsedEntrySpec, PlacedSpec, all_u8_entries, all_valid_names,
+    between_bytes, encode_archive_spec, encode_centrals, encode_eocd, encode_locals,
+    entries_valid_and_fit, expected_parsed_entries, expected_parsed_entries_from,
+    has_dups_spec, layout_fold, layout_fold_from_zero, layout_fold_succeeds_pairs,
+    local_record_len, pair_dims, pair_names, parse_archive_spec, parse_entries_from,
+    parse_eocd_spec, parsed_spec_of, parsed_specs_of, payload_span_end, prefix_local_offset
+from Rattle.shed_zip32.types use reader-ParsedEntry
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, length, ltb, not, refl,
+    take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, length-map, lengths
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- Finished parse: no entries remain, and the local cursor sits on the directory.
+pub parse_entries_from-done :
+    (buf : List ℕ) (cd_pos local_pos cd_offset eocd_pos : ℕ) (seen : List (List ℕ))
+    (rest : List ParsedEntrySpec)
+    → parse_entries_from buf zero cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (rest ≡ []) × (local_pos ≡ cd_offset) × (cd_pos ≡ eocd_pos)
+unfolding parse_entries_from
+parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok =
+    go1 (eqb cd_pos eocd_pos) refl
+  where
+    go1 : (b1 : Bool) → eqb cd_pos eocd_pos ≡ b1
+        → (rest ≡ []) × (local_pos ≡ cd_offset) × (cd_pos ≡ eocd_pos)
+    go1 false hb1 = absurd (grind only (hb1, h_ok))
+    go1 true hb1 = go2 (eqb local_pos cd_offset) refl hb1
+      where
+        go2 : (b2 : Bool) → eqb local_pos cd_offset ≡ b2 → eqb cd_pos eocd_pos ≡ true
+            → (rest ≡ []) × (local_pos ≡ cd_offset) × (cd_pos ≡ eocd_pos)
+        go2 false hb2 hb1' = absurd (grind only (hb1', hb2, h_ok))
+        go2 true hb2 hb1' =
+            (grind only (hb1', hb2, h_ok), grind only hb2, grind only hb1')
+
+-- One successful step names the recovered lengths and the payload end.
+pub parse_entries_step-span :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (head_e : ParsedEntrySpec) × (tail : List ParsedEntrySpec) × (cd_pos' local_pos' : ℕ)
+      × (rest ≡ head_e ∷ tail)
+      × (head_e.local_offset ≡ local_pos)
+      × (local_pos' ≡ head_e.local_offset + 30 + length head_e.name + length head_e.«data»)
+      × (local_pos' ≤ cd_offset)
+      × (parse_entries_from buf rem cd_pos' local_pos' cd_offset eocd_pos (seen ++ [ head_e.name ]) ≡ Ok tail)
+parse_entries_step-span buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let h_name_end : cd_pos + 46 + u.8.0 ≤ length buf = omega only (u.12, h_eocd) in
+    let h_name_le : cd_pos + 46 ≤ cd_pos + 46 + u.8.0 = omega in
+    let h_nlen : length u.0.name ≡ u.8.0 =
+        ap length u.13
+        ∙ between_bytes-len buf (cd_pos + 46) (cd_pos + 46 + u.8.0) h_name_le h_name_end
+        ∙ omega in
+    let h_data_end : u.3 ≤ length buf = omega only (u.11, h_cdo) in
+    let h_data_le : local_pos + 30 + u.8.0 ≤ u.3 = omega only u.10 in
+    let h_dlen : length u.0.«data» ≡ u.8.1 =
+        ap length u.14
+        ∙ between_bytes-len buf (local_pos + 30 + u.8.0) u.3 h_data_le h_data_end
+        ∙ omega only u.10 in
+    let h_end : u.3 ≡ u.0.local_offset + 30 + length u.0.name + length u.0.«data» =
+        u.10
+        ∙ ap (λ n. local_pos + 30 + n + u.8.1) (sym h_nlen)
+        ∙ ap (λ n. local_pos + 30 + length u.0.name + n) (sym h_dlen)
+        ∙ ap (λ o. o + 30 + length u.0.name + length u.0.«data») (sym u.9) in
+    (u.0, u.1, u.2, u.3, u.4, u.9, h_end, u.11, u.7)
+
+pub parse_entries_from-first-offset :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec) (e : ParsedEntrySpec)
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → get_elem? rest 0 ≡ Some e
+    → e.local_offset ≡ local_pos
+parse_entries_from-first-offset buf zero cd_pos local_pos cd_offset eocd_pos seen rest e h_ok hk =
+    let done = parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    absurd (grind only (done.0, hk))
+parse_entries_from-first-offset buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest e h_ok hk =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let h0 : get_elem? (u.0 ∷ u.1) 0 ≡ Some e = ap (λ r. get_elem? r 0) (sym u.4) ∙ hk in
+    let ee : u.0 ≡ e = grind only h0 in
+    ap (λ x. x.local_offset) (sym ee) ∙ u.9
+
+pub parse_entries_from-adjacent :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    (k : ℕ) (e e2 : ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → get_elem? rest k ≡ Some e
+    → get_elem? rest (suc k) ≡ Some e2
+    → e2.local_offset ≡ e.local_offset + 30 + length e.name + length e.«data»
+parse_entries_from-adjacent buf zero cd_pos local_pos cd_offset eocd_pos seen rest k e e2 _ _ h_ok hk _ =
+    let done = parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    absurd (grind only (done.0, hk))
+parse_entries_from-adjacent buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest zero e e2
+    h_cdo h_eocd h_ok hk hk2 =
+    let sp = parse_entries_step-span buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let h0 : get_elem? (sp.0 ∷ sp.1) 0 ≡ Some e = ap (λ r. get_elem? r 0) (sym sp.4) ∙ hk in
+    let h1 : get_elem? (sp.0 ∷ sp.1) (suc zero) ≡ Some e2 = ap (λ r. get_elem? r (suc zero)) (sym sp.4) ∙ hk2 in
+    let ee : sp.0 ≡ e = grind only h0 in
+    let htail : get_elem? sp.1 zero ≡ Some e2 = grind only h1 in
+    let hoff2 : e2.local_offset ≡ sp.3 =
+        parse_entries_from-first-offset buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) sp.1 e2 sp.8 htail in
+    hoff2 ∙ sp.6 ∙ ap (λ x. x.local_offset + 30 + length x.name + length x.«data») ee
+parse_entries_from-adjacent buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest (suc k) e e2
+    h_cdo h_eocd h_ok hk hk2 =
+    let sp = parse_entries_step-span buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let ht : get_elem? sp.1 k ≡ Some e = ap (λ r. get_elem? r (suc k)) (sym sp.4) ∙ hk in
+    let ht2 : get_elem? sp.1 (suc k) ≡ Some e2 = ap (λ r. get_elem? r (suc (suc k))) (sym sp.4) ∙ hk2 in
+    parse_entries_from-adjacent buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) sp.1 k e e2
+        h_cdo h_eocd sp.8 ht ht2
+
+cursor_done :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ) (seen : List (List ℕ))
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok []
+    → local_pos ≡ cd_offset
+cursor_done buf zero cd_pos local_pos cd_offset eocd_pos seen h =
+    (parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen [] h).1
+cursor_done buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen h =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen [] h in
+    absurd (grind only u.4)
+
+pub parse_entries_from-last-end :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    (k : ℕ) (e : ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → eocd_pos ≤ length buf
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → get_elem? rest k ≡ Some e
+    → suc k ≡ length rest
+    → e.local_offset + 30 + length e.name + length e.«data» ≡ cd_offset
+parse_entries_from-last-end buf zero cd_pos local_pos cd_offset eocd_pos seen rest k e _ _ h_ok hk _ =
+    let done = parse_entries_from-done buf cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    absurd (grind only (done.0, hk))
+parse_entries_from-last-end buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest zero e
+    h_cdo h_eocd h_ok hk hlast =
+    let sp = parse_entries_step-span buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let h0 : get_elem? (sp.0 ∷ sp.1) 0 ≡ Some e = ap (λ r. get_elem? r 0) (sym sp.4) ∙ hk in
+    let ee : sp.0 ≡ e = grind only h0 in
+    let hlen : length sp.1 ≡ 0 =
+        let hl : length (sp.0 ∷ sp.1) ≡ suc (length sp.1) = refl in
+        grind only (hl, ap length (sym sp.4), hlast) in
+    let htail : sp.1 ≡ [] = grind only hlen in
+    let hrec : parse_entries_from buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) ≡ Ok [] =
+        sp.8 ∙ ap Ok htail in
+    sym (ap (λ x. x.local_offset + 30 + length x.name + length x.«data») ee)
+    ∙ sym sp.6
+    ∙ cursor_done buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) hrec
+parse_entries_from-last-end buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest (suc k) e
+    h_cdo h_eocd h_ok hk hlast =
+    let sp = parse_entries_step-span buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_cdo h_eocd h_ok in
+    let ht : get_elem? sp.1 k ≡ Some e = ap (λ r. get_elem? r (suc k)) (sym sp.4) ∙ hk in
+    let hlen : suc k ≡ length sp.1 = grind only (hlast, ap length (sym sp.4)) in
+    parse_entries_from-last-end buf rem sp.2 sp.3 cd_offset eocd_pos (seen ++ [ sp.0.name ]) sp.1 k e
+        h_cdo h_eocd sp.8 ht hlen
+
+-- Archive success exposes the EOCD and the entry walk. No writer hypothesis.
+pub parse_archive_spec-walk :
+    (buf : List ℕ) (out : List ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → (eocd : EocdSpec)
+      × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+      × (eocd.cd_offset ≤ length buf)
+      × (length buf - 22 ≤ length buf)
+      × (parse_entries_from buf eocd.entry_count eocd.cd_offset 0 eocd.cd_offset (length buf - 22) [] ≡ Ok out)
+unfolding parse_archive_spec
+parse_archive_spec-walk buf out h_ok =
+    g_lt (ltb (length buf) 22) refl
+  where
+    W : Type 0
+    W = (eocd : EocdSpec)
+        × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+        × (eocd.cd_offset ≤ length buf)
+        × (length buf - 22 ≤ length buf)
+        × (parse_entries_from buf eocd.entry_count eocd.cd_offset 0 eocd.cd_offset (length buf - 22) [] ≡ Ok out)
+    g_lt : (b : Bool) → ltb (length buf) 22 ≡ b → W
+    g_lt true hb = absurd (grind only (hb, h_ok))
+    g_lt false hlt = g_big (ltb 4294967295 (length buf)) refl hlt
+      where
+        g_big : (bb : Bool) → ltb 4294967295 (length buf) ≡ bb → ltb (length buf) 22 ≡ false → W
+        g_big true hbb hlt0 = absurd (grind only (hlt0, hbb, h_ok))
+        g_big false hbb hlt0 = g_eocd (parse_eocd_spec buf (length buf - 22)) refl hlt0 hbb
+          where
+            g_eocd : (re : Result EocdSpec _) → parse_eocd_spec buf (length buf - 22) ≡ re
+                → ltb (length buf) 22 ≡ false → ltb 4294967295 (length buf) ≡ false → W
+            g_eocd (Err _) hre hlt' hbb' = absurd (grind only (hlt', hbb', hre, h_ok))
+            g_eocd (Ok eocd) hre hlt' hbb' = g_off (eqb (eocd.cd_offset + eocd.cd_size) (length buf - 22)) refl hlt' hbb' hre
+              where
+                g_off : (bo : Bool) → eqb (eocd.cd_offset + eocd.cd_size) (length buf - 22) ≡ bo
+                    → ltb (length buf) 22 ≡ false → ltb 4294967295 (length buf) ≡ false
+                    → parse_eocd_spec buf (length buf - 22) ≡ Ok eocd → W
+                g_off false hbo hlt'' hbb'' hre' = absurd (grind only (hlt'', hbb'', hre', hbo, h_ok))
+                g_off true hbo hlt'' hbb'' hre' =
+                    let h_sum : eocd.cd_offset + eocd.cd_size ≡ length buf - 22 = grind only hbo in
+                    (eocd, hre', omega only h_sum, omega only hlt'',
+                     grind only (hlt'', hbb'', hre', hbo, h_ok))
+
+pub parse_archive_spec-first-offset :
+    (buf : List ℕ) (out : List ParsedEntrySpec) (e : ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? out 0 ≡ Some e
+    → e.local_offset ≡ 0
+parse_archive_spec-first-offset buf out e h_ok hk =
+    let w = parse_archive_spec-walk buf out h_ok in
+    parse_entries_from-first-offset buf w.0.entry_count w.0.cd_offset 0 w.0.cd_offset (length buf - 22) [] out e w.4 hk
+
+pub parse_archive_spec-adjacent :
+    (buf : List ℕ) (out : List ParsedEntrySpec) (k : ℕ) (e e2 : ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? out k ≡ Some e
+    → get_elem? out (suc k) ≡ Some e2
+    → e2.local_offset ≡ e.local_offset + 30 + length e.name + length e.«data»
+parse_archive_spec-adjacent buf out k e e2 h_ok hk hk2 =
+    let w = parse_archive_spec-walk buf out h_ok in
+    parse_entries_from-adjacent buf w.0.entry_count w.0.cd_offset 0 w.0.cd_offset (length buf - 22) [] out k e e2
+        w.2 w.3 w.4 hk hk2
+
+pub parse_archive_spec-last-end :
+    (buf : List ℕ) (out : List ParsedEntrySpec) (k : ℕ) (e : ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? out k ≡ Some e
+    → suc k ≡ length out
+    → (eocd : EocdSpec)
+      × (parse_eocd_spec buf (length buf - 22) ≡ Ok eocd)
+      × (e.local_offset + 30 + length e.name + length e.«data» ≡ eocd.cd_offset)
+parse_archive_spec-last-end buf out k e h_ok hk hlast =
+    let w = parse_archive_spec-walk buf out h_ok in
+    let hend = parse_entries_from-last-end buf w.0.entry_count w.0.cd_offset 0 w.0.cd_offset (length buf - 22) [] out k e
+        w.2 w.3 w.4 hk hlast in
+    (w.0, w.1, hend)
+
+pub index-of-some : {A : Type 0} → (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ Some x
+    → i < length xs
+index-of-some [] _ _ h = absurd (grind only h)
+index-of-some (_ ∷ _) zero _ _ = omega
+index-of-some (_ ∷ xs) (suc i) x h = omega only (index-of-some xs i x h)
+
+pub parsed_specs-first :
+    (out : List reader-ParsedEntry) (e : reader-ParsedEntry)
+    → get_elem? out 0 ≡ Some e
+    → get_elem? (parsed_specs_of out) 0 ≡ Some (parsed_spec_of e)
+parsed_specs-first out e hk = get_elem?-map-some parsed_spec_of out 0 e hk
+
+pub parsed_specs-at :
+    (out : List reader-ParsedEntry) (i : ℕ) (e : reader-ParsedEntry)
+    → get_elem? out i ≡ Some e
+    → get_elem? (parsed_specs_of out) i ≡ Some (parsed_spec_of e)
+parsed_specs-at out i e hk = get_elem?-map-some parsed_spec_of out i e hk
+
+pub parsed_specs-len :
+    (out : List reader-ParsedEntry) → length (parsed_specs_of out) ≡ length out
+parsed_specs-len out = length-map out parsed_spec_of
+
+pub parsed_spec-offset :
+    (e : reader-ParsedEntry) → (parsed_spec_of e).local_offset ≡ e.local_offset
+unfolding parsed_spec_of
+parsed_spec-offset _ = refl
+
+pub parsed_spec-name-len :
+    (e : reader-ParsedEntry) → length (parsed_spec_of e).name ≡ length e.name
+unfolding parsed_spec_of
+parsed_spec-name-len _ = refl
+
+pub parsed_spec-data-len :
+    (e : reader-ParsedEntry) → length (parsed_spec_of e).«data» ≡ length e.«data»
+unfolding parsed_spec_of
+parsed_spec-data-len _ = refl
+
+-- Writer-origin identification. The empty archive is the EOCD framing.
+-- Each later entry extends a checked prefix parse. This does not re-walk the
+-- whole encoded entry list, and it does not call `archive-roundtrip`.
+pub encoded-parse-recovers :
+    (es : List (List ℕ × List ℕ))
+    → all_u8_entries es ≡ true
+    → entries_valid_and_fit es ≡ true
+    → parse_archive_spec (encode_archive_spec es) ≡ Ok (expected_parsed_entries es)
+encoded-parse-recovers es h_u8 h_ev =
+    encoded-parse-recovers-snoc es h_u8 h_ev
+
+pub expected-entry-fields :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ) (e : ParsedEntrySpec)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (expected_parsed_entries_from off es) i ≡ Some e
+    → (e.name ≡ nm) × (e.«data» ≡ dt)
+      × (e.local_offset ≡ off + prefix_local_offset es i)
+unfolding expected_parsed_entries_from prefix_local_offset
+expected-entry-fields _ [] _ _ _ _ h _ = absurd (grind only h)
+expected-entry-fields off ((n, d) ∷ rest) zero nm dt e h he =
+    let hp : ◌≡◌ {A = List ℕ × List ℕ} (n, d) (nm, dt) = grind only h in
+    let hn : n ≡ nm = grind only hp in
+    let hd : d ≡ dt = grind only hp in
+    let hname : e.name ≡ n = grind only he in
+    let hdata : e.«data» ≡ d = grind only he in
+    let hoff : e.local_offset ≡ off = grind only he in
+    (hname ∙ hn, hdata ∙ hd, hoff ∙ omega)
+expected-entry-fields off ((n, d) ∷ rest) (suc i) nm dt e h he =
+    let ih = expected-entry-fields (off + local_record_len (length n) (length d)) rest i nm dt e h he in
+    let htake : take (suc i) ((n, d) ∷ rest) ≡ (n, d) ∷ take i rest = refl in
+    let hlen : length (encode_locals (take (suc i) ((n, d) ∷ rest)))
+          ≡ local_record_len (length n) (length d) + length (encode_locals (take i rest)) =
+        ap (λ xs. length (encode_locals xs)) htake
+        ∙ grind only lengths in
+    (ih.0, ih.1, ih.2 ∙ omega only hlen)
+
+pub written-recovered-fields :
+    (es : List (List ℕ × List ℕ)) (buf : List ℕ) (out : List ParsedEntrySpec)
+    (i : ℕ) (nm dt : List ℕ) (e : ParsedEntrySpec)
+    → buf ≡ encode_archive_spec es
+    → all_u8_entries es ≡ true
+    → entries_valid_and_fit es ≡ true
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? out i ≡ Some e
+    → (e.local_offset ≡ prefix_local_offset es i)
+      × (e.name ≡ nm)
+      × (e.«data» ≡ dt)
+written-recovered-fields es buf out i nm dt e hbuf h_u8 h_ev hparse hget he =
+    let hrt = encoded-parse-recovers es h_u8 h_ev in
+    let hout : out ≡ expected_parsed_entries es =
+        grind only (hparse, ap parse_archive_spec hbuf, hrt) in
+    let he' : get_elem? (expected_parsed_entries es) i ≡ Some e =
+        ap (λ xs. get_elem? xs i) (sym hout) ∙ he in
+    let fields = expected-entry-fields 0 es i nm dt e hget he' in
+    (fields.2 ∙ omega, fields.0, fields.1)
+
+pub recovered-next-is-span-end :
+    (es : List (List ℕ × List ℕ)) (buf : List ℕ) (out : List ParsedEntrySpec)
+    (i : ℕ) (nm dt : List ℕ) (e e2 : ParsedEntrySpec)
+    → buf ≡ encode_archive_spec es
+    → all_u8_entries es ≡ true
+    → entries_valid_and_fit es ≡ true
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? out i ≡ Some e
+    → get_elem? out (suc i) ≡ Some e2
+    → e2.local_offset ≡ payload_span_end es i nm dt
+unfolding payload_span_end
+recovered-next-is-span-end es buf out i nm dt e e2 hbuf h_u8 h_ev hparse hget he he2 =
+    let hadj = parse_archive_spec-adjacent buf out i e e2 hparse he he2 in
+    let fields = written-recovered-fields es buf out i nm dt e hbuf h_u8 h_ev hparse hget he in
+    hadj
+    ∙ ap (λ o. o + 30 + length e.name + length e.«data») fields.0
+    ∙ ap (λ n. prefix_local_offset es i + 30 + n + length e.«data») (ap length fields.1)
+    ∙ ap (λ n. prefix_local_offset es i + 30 + length nm + n) (ap length fields.2)
+    ∙ omega

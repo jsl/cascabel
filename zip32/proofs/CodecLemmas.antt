@@ -1,0 +1,368 @@
+-- Slice 3B checked parsing-inverse and truncation theorems for `shed_zip32`:
+--   1. `le16-len`, `le32-len`
+--   2. `le16-roundtrip`, `le32-roundtrip`
+--   3. `read_le16-truncated`, `read_le32-truncated`
+--   4. `encode_local_header-len`, `encode_central_header-len`, `encode_eocd-len`
+--   5. `local_header-roundtrip`, `central_header-roundtrip`, `eocd-roundtrip`
+--   6. `parse_local_header-truncated`, `parse_central_header-truncated`, `parse_eocd-truncated`
+
+from RattleGenerated.Prelude use ThisTarget
+mod CodecLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_front
+from Rattle.shed_zip32.specs use
+    encode_central_header, encode_eocd, encode_local_header, le16, le32,
+    parse_central_header_spec, parse_eocd_spec, parse_local_header_spec,
+    read_le16_opt, read_le32_opt
+from Rattle.shed_zip32.types use error-Error
+from RattleGenerated.Prelude use
+    Err, List, None, Ok, Option, Some, [], length, refl, ℕ, ◌%◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_elem?-eq-none, lengths
+from std.List use append_assoc
+from std.Path use ap, sym, ◌∙◌
+
+-- ----------------------------------------------------------------------------
+-- 1. Little-endian lengths and truncation
+-- ----------------------------------------------------------------------------
+
+pub le16-len : (n : ℕ) → length (le16 n) ≡ 2
+le16-len _ = refl
+
+pub le32-len : (n : ℕ) → length (le32 n) ≡ 4
+le32-len _ = refl
+
+pub read_le16-truncated : (buf : List ℕ) (pos : ℕ) → length buf < pos + 2 → read_le16_opt buf pos ≡ None
+read_le16-truncated buf pos h =
+    go0 (get_elem? buf pos) refl
+  where
+    go0 : (r0 : _) → get_elem? buf pos ≡ r0 → read_le16_opt buf pos ≡ None
+    go0 None hr0 = rw hr0 refl
+    go0 (Some b0) hr0 =
+        let hnone1 : get_elem? buf (pos + 1) ≡ None =
+            get_elem?-eq-none buf (omega only h) in
+        rw hr0 (rw hnone1 refl)
+
+pub read_le32-truncated : (buf : List ℕ) (pos : ℕ) → length buf < pos + 4 → read_le32_opt buf pos ≡ None
+read_le32-truncated buf pos h =
+    go0 (get_elem? buf pos) refl
+  where
+    go0 : (r0 : Option ℕ) → get_elem? buf pos ≡ r0 → read_le32_opt buf pos ≡ None
+    go0 None hr0 = rw hr0 refl
+    go0 (Some b0) hr0 =
+        go1 (get_elem? buf (pos + 1)) refl hr0
+      where
+        go1 : (r1 : Option ℕ) → get_elem? buf (pos + 1) ≡ r1 → get_elem? buf pos ≡ Some b0 → read_le32_opt buf pos ≡ None
+        go1 None hr1 hr0' = rw hr0' (rw hr1 refl)
+        go1 (Some b1) hr1 hr0' =
+            go2 (get_elem? buf (pos + 2)) refl hr0' hr1
+          where
+            go2 : (r2 : Option ℕ) → get_elem? buf (pos + 2) ≡ r2 → get_elem? buf pos ≡ Some b0 → get_elem? buf (pos + 1) ≡ Some b1 → read_le32_opt buf pos ≡ None
+            go2 None hr2 hr0'' hr1' = rw hr0'' (rw hr1' (rw hr2 refl))
+            go2 (Some _) hr2 hr0'' hr1' =
+                let hnone3 : get_elem? buf (pos + 3) ≡ None =
+                    get_elem?-eq-none buf (omega only h) in
+                rw hr0'' (rw hr1' (rw hr2 (rw hnone3 refl)))
+
+-- ----------------------------------------------------------------------------
+-- 2. Little-endian round-trip inverses
+-- ----------------------------------------------------------------------------
+
+get_elem?-mid :
+    {A : Type 0} (pre mid suf : List A) (j : ℕ)
+    → j < length mid
+    → get_elem? (pre ++ mid ++ suf) (length pre + j) ≡ get_elem? mid j
+get_elem?-mid pre mid suf j hj =
+    ap (λ t. get_elem? t (length pre + j)) (append_assoc pre mid suf)
+    ∙ at_back pre (mid ++ suf) (length pre + j) j refl
+    ∙ at_front mid suf j hj
+
+pub le16-roundtrip :
+    (n : ℕ) → n < 65536 → (pre suf : List ℕ)
+    → read_le16_opt (pre ++ le16 n ++ suf) (length pre) ≡ Some n
+le16-roundtrip n hn pre suf =
+    let h0 : get_elem? (pre ++ le16 n ++ suf) (length pre) ≡ Some (n % 256) =
+        ap (get_elem? (pre ++ le16 n ++ suf)) (omega) ∙ get_elem?-mid pre (le16 n) suf 0 omega in
+    let h1 : get_elem? (pre ++ le16 n ++ suf) (length pre + 1) ≡ Some ((n / 256) % 256) =
+        get_elem?-mid pre (le16 n) suf 1 omega in
+    let arith : n % 256 + ((n / 256) % 256) * 256 ≡ n = grind only hn in
+    grind only (h0, h1, arith)
+
+pub le32-roundtrip :
+    (n : ℕ) → n < 4294967296 → (pre suf : List ℕ)
+    → read_le32_opt (pre ++ le32 n ++ suf) (length pre) ≡ Some n
+le32-roundtrip n hn pre suf =
+    let h0 : get_elem? (pre ++ le32 n ++ suf) (length pre) ≡ Some (n % 256) =
+        ap (get_elem? (pre ++ le32 n ++ suf)) (omega) ∙ get_elem?-mid pre (le32 n) suf 0 omega in
+    let h1 : get_elem? (pre ++ le32 n ++ suf) (length pre + 1) ≡ Some ((n / 256) % 256) =
+        get_elem?-mid pre (le32 n) suf 1 omega in
+    let h2 : get_elem? (pre ++ le32 n ++ suf) (length pre + 2) ≡ Some ((n / 65536) % 256) =
+        get_elem?-mid pre (le32 n) suf 2 omega in
+    let h3 : get_elem? (pre ++ le32 n ++ suf) (length pre + 3) ≡ Some ((n / 16777216) % 256) =
+        get_elem?-mid pre (le32 n) suf 3 omega in
+    let arith : n % 256 + ((n / 256) % 256) * 256 + ((n / 65536) % 256) * 65536 + ((n / 16777216) % 256) * 16777216 ≡ n =
+        grind only hn in
+    grind only (h0, h1, h2, h3, arith)
+
+-- Helper: read a `le16` or `le32` field located `off` bytes after `pre ++ mid`.
+read_le16_after :
+    (pre mid : List ℕ) (n : ℕ) (suf : List ℕ) (off : ℕ)
+    → n < 65536
+    → off ≡ length mid
+    → read_le16_opt ((pre ++ mid) ++ le16 n ++ suf) (length pre + off) ≡ Some n
+read_le16_after pre mid n suf off hn hoff =
+    let idx : length pre + off ≡ length (pre ++ mid) = grind only (lengths, hoff) in
+    ap (read_le16_opt ((pre ++ mid) ++ le16 n ++ suf)) idx
+    ∙ le16-roundtrip n hn (pre ++ mid) suf
+
+read_le32_after :
+    (pre mid : List ℕ) (n : ℕ) (suf : List ℕ) (off : ℕ)
+    → n < 4294967296
+    → off ≡ length mid
+    → read_le32_opt ((pre ++ mid) ++ le32 n ++ suf) (length pre + off) ≡ Some n
+read_le32_after pre mid n suf off hn hoff =
+    let idx : length pre + off ≡ length (pre ++ mid) = grind only (lengths, hoff) in
+    ap (read_le32_opt ((pre ++ mid) ++ le32 n ++ suf)) idx
+    ∙ le32-roundtrip n hn (pre ++ mid) suf
+
+-- ----------------------------------------------------------------------------
+-- 3. Fixed header lengths and truncation theorems
+-- ----------------------------------------------------------------------------
+
+pub encode_local_header-len :
+    (ver time date crc size name_len : ℕ)
+    → length (encode_local_header ver time date crc size name_len) ≡ 30
+encode_local_header-len _ _ _ _ _ _ = grind only lengths
+
+pub encode_central_header-len :
+    (ver time date crc size name_len local_offset : ℕ)
+    → length (encode_central_header ver time date crc size name_len local_offset) ≡ 46
+encode_central_header-len _ _ _ _ _ _ _ = grind only lengths
+
+pub encode_eocd-len :
+    (entry_count cd_size cd_offset : ℕ)
+    → length (encode_eocd entry_count cd_size cd_offset) ≡ 22
+encode_eocd-len _ _ _ = grind only lengths
+
+pub parse_local_header-truncated :
+    (buf : List ℕ) (pos : ℕ)
+    → length buf < pos + 30
+    → parse_local_header_spec buf pos ≡ Err error-Error.Truncated
+parse_local_header-truncated buf pos h = grind only h
+
+pub parse_central_header-truncated :
+    (buf : List ℕ) (pos : ℕ)
+    → length buf < pos + 46
+    → parse_central_header_spec buf pos ≡ Err error-Error.Truncated
+parse_central_header-truncated buf pos h = grind only h
+
+pub parse_eocd-truncated :
+    (buf : List ℕ) (pos : ℕ)
+    → length buf < pos + 22
+    → parse_eocd_spec buf pos ≡ Err error-Error.Truncated
+parse_eocd-truncated buf pos h = grind only h
+
+-- ----------------------------------------------------------------------------
+-- 4. Header round-trip inverse theorems (at arbitrary `(pre, suf)`)
+-- ----------------------------------------------------------------------------
+
+-- Local helper: read `le16` / `le32` at an arbitrary `off` inside `pre ++ block ++ suf`
+-- by presenting `block` as `head ++ field ++ tail`.
+read_le16_sub :
+    (buf pre head tail suf : List ℕ) (n off : ℕ)
+    → buf ≡ (pre ++ head) ++ le16 n ++ (tail ++ suf)
+    → n < 65536
+    → off ≡ length head
+    → read_le16_opt buf (length pre + off) ≡ Some n
+read_le16_sub buf pre head tail suf n off heq hn hoff =
+    rw heq (read_le16_after pre head n (tail ++ suf) off hn hoff)
+
+read_le32_sub :
+    (buf pre head tail suf : List ℕ) (n off : ℕ)
+    → buf ≡ (pre ++ head) ++ le32 n ++ (tail ++ suf)
+    → n < 4294967296
+    → off ≡ length head
+    → read_le32_opt buf (length pre + off) ≡ Some n
+read_le32_sub buf pre head tail suf n off heq hn hoff =
+    rw heq (read_le32_after pre head n (tail ++ suf) off hn hoff)
+
+pub local_header-roundtrip :
+    (ver time date crc size name_len : ℕ) (pre suf : List ℕ)
+    → ver ≤ 20
+    → time < 65536
+    → date < 65536
+    → crc < 4294967296
+    → size < 4294967295
+    → 1 ≤ name_len
+    → name_len ≤ 65535
+    → parse_local_header_spec
+        (pre ++ encode_local_header ver time date crc size name_len ++ suf)
+        (length pre)
+      ≡ Ok (record {
+            version_needed = ver;
+            dos_time = time;
+            dos_date = date;
+            crc32 = crc;
+            size = size;
+            name_len = name_len;
+        })
+local_header-roundtrip ver time date crc size name_len pre suf hver htime hdate hcrc hsize hnl1 hnl2 =
+    let enc = encode_local_header ver time date crc size name_len in
+    let buf = pre ++ enc ++ suf in
+    let hlen : length pre + 30 ≤ length buf =
+        omega only (lengths, encode_local_header-len ver time date crc size name_len) in
+    let f0 = le32 67324752 in
+    let f1 = le16 ver in
+    let f2 = le16 0 in
+    let f3 = le16 0 in
+    let f4 = le16 time in
+    let f5 = le16 date in
+    let f6 = le32 crc in
+    let f7 = le32 size in
+    let f8 = le32 size in
+    let f9 = le16 name_len in
+    let f10 = le16 0 in
+    let r_sig : read_le32_opt buf (length pre) ≡ Some 67324752 =
+        ap (read_le32_opt buf) omega
+        ∙ read_le32_sub buf pre [] (f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) suf 67324752 0 (simp append_assoc refl) omega refl in
+    let r_ver : read_le16_opt buf (length pre + 4) ≡ Some ver =
+        read_le16_sub buf pre f0 (f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) suf ver 4 (simp append_assoc refl) (omega only hver) refl in
+    let r_flags : read_le16_opt buf (length pre + 6) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1) (f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) suf 0 6 (simp append_assoc refl) omega (grind only lengths) in
+    let r_method : read_le16_opt buf (length pre + 8) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2) (f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) suf 0 8 (simp append_assoc refl) omega (grind only lengths) in
+    let r_time : read_le16_opt buf (length pre + 10) ≡ Some time =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3) (f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) suf time 10 (simp append_assoc refl) htime (grind only lengths) in
+    let r_date : read_le16_opt buf (length pre + 12) ≡ Some date =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4) (f6 ++ f7 ++ f8 ++ f9 ++ f10) suf date 12 (simp append_assoc refl) hdate (grind only lengths) in
+    let r_crc : read_le32_opt buf (length pre + 14) ≡ Some crc =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5) (f7 ++ f8 ++ f9 ++ f10) suf crc 14 (simp append_assoc refl) hcrc (grind only lengths) in
+    let r_comp : read_le32_opt buf (length pre + 18) ≡ Some size =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6) (f8 ++ f9 ++ f10) suf size 18 (simp append_assoc refl) (omega only hsize) (grind only lengths) in
+    let r_uncomp : read_le32_opt buf (length pre + 22) ≡ Some size =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7) (f9 ++ f10) suf size 22 (simp append_assoc refl) (omega only hsize) (grind only lengths) in
+    let r_nlen : read_le16_opt buf (length pre + 26) ≡ Some name_len =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8) f10 suf name_len 26 (simp append_assoc refl) (omega only hnl2) (grind only lengths) in
+    let r_extra : read_le16_opt buf (length pre + 28) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9) [] suf 0 28 (simp append_assoc refl) omega (grind only lengths) in
+    grind only (hlen, r_sig, r_ver, r_flags, r_method, r_time, r_date, r_crc, r_comp, r_uncomp, r_nlen, r_extra, hver, hsize, hnl1)
+
+pub central_header-roundtrip :
+    (ver time date crc size name_len local_offset : ℕ) (pre suf : List ℕ)
+    → ver ≤ 20
+    → time < 65536
+    → date < 65536
+    → crc < 4294967296
+    → size < 4294967295
+    → 1 ≤ name_len
+    → name_len ≤ 65535
+    → local_offset < 4294967295
+    → parse_central_header_spec
+        (pre ++ encode_central_header ver time date crc size name_len local_offset ++ suf)
+        (length pre)
+      ≡ Ok (record {
+            version_needed = ver;
+            dos_time = time;
+            dos_date = date;
+            crc32 = crc;
+            size = size;
+            name_len = name_len;
+            local_offset = local_offset;
+        })
+central_header-roundtrip ver time date crc size name_len local_offset pre suf hver htime hdate hcrc hsize hnl1 hnl2 hlo =
+    let enc = encode_central_header ver time date crc size name_len local_offset in
+    let buf = pre ++ enc ++ suf in
+    let hlen : length pre + 46 ≤ length buf =
+        omega only (lengths, encode_central_header-len ver time date crc size name_len local_offset) in
+    let f0 = le32 33639248 in
+    let f1 = le16 20 in
+    let f2 = le16 ver in
+    let f3 = le16 0 in
+    let f4 = le16 0 in
+    let f5 = le16 time in
+    let f6 = le16 date in
+    let f7 = le32 crc in
+    let f8 = le32 size in
+    let f9 = le32 size in
+    let f10 = le16 name_len in
+    let f11 = le16 0 in
+    let f12 = le16 0 in
+    let f13 = le16 0 in
+    let f14 = le16 0 in
+    let f15 = le32 0 in
+    let f16 = le32 local_offset in
+    let r_sig : read_le32_opt buf (length pre) ≡ Some 33639248 =
+        ap (read_le32_opt buf) omega
+        ∙ read_le32_sub buf pre [] (f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf 33639248 0 (simp append_assoc refl) omega refl in
+    let r_ver : read_le16_opt buf (length pre + 6) ≡ Some ver =
+        read_le16_sub buf pre (f0 ++ f1) (f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf ver 6 (simp append_assoc refl) (omega only hver) (grind only lengths) in
+    let r_flags : read_le16_opt buf (length pre + 8) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2) (f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf 0 8 (simp append_assoc refl) omega (grind only lengths) in
+    let r_method : read_le16_opt buf (length pre + 10) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3) (f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf 0 10 (simp append_assoc refl) omega (grind only lengths) in
+    let r_time : read_le16_opt buf (length pre + 12) ≡ Some time =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4) (f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf time 12 (simp append_assoc refl) htime (grind only lengths) in
+    let r_date : read_le16_opt buf (length pre + 14) ≡ Some date =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5) (f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf date 14 (simp append_assoc refl) hdate (grind only lengths) in
+    let r_crc : read_le32_opt buf (length pre + 16) ≡ Some crc =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6) (f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf crc 16 (simp append_assoc refl) hcrc (grind only lengths) in
+    let r_comp : read_le32_opt buf (length pre + 20) ≡ Some size =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7) (f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf size 20 (simp append_assoc refl) (omega only hsize) (grind only lengths) in
+    let r_uncomp : read_le32_opt buf (length pre + 24) ≡ Some size =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8) (f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf size 24 (simp append_assoc refl) (omega only hsize) (grind only lengths) in
+    let r_nlen : read_le16_opt buf (length pre + 28) ≡ Some name_len =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9) (f11 ++ f12 ++ f13 ++ f14 ++ f15 ++ f16) suf name_len 28 (simp append_assoc refl) (omega only hnl2) (grind only lengths) in
+    let r_extra : read_le16_opt buf (length pre + 30) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10) (f12 ++ f13 ++ f14 ++ f15 ++ f16) suf 0 30 (simp append_assoc refl) omega (grind only lengths) in
+    let r_comment : read_le16_opt buf (length pre + 32) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11) (f13 ++ f14 ++ f15 ++ f16) suf 0 32 (simp append_assoc refl) omega (grind only lengths) in
+    let r_disk : read_le16_opt buf (length pre + 34) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12) (f14 ++ f15 ++ f16) suf 0 34 (simp append_assoc refl) omega (grind only lengths) in
+    let r_loff : read_le32_opt buf (length pre + 42) ≡ Some local_offset =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7 ++ f8 ++ f9 ++ f10 ++ f11 ++ f12 ++ f13 ++ f14 ++ f15) [] suf local_offset 42 (simp append_assoc refl) (omega only hlo) (grind only lengths) in
+    grind only (hlen, r_sig, r_ver, r_flags, r_method, r_time, r_date, r_crc, r_comp, r_uncomp, r_nlen, r_extra, r_comment, r_disk, r_loff, hver, hsize, hnl1, hlo)
+
+pub eocd-roundtrip :
+    (entry_count cd_size cd_offset : ℕ) (pre suf : List ℕ)
+    → entry_count ≤ 65534
+    → cd_size < 4294967295
+    → cd_offset < 4294967295
+    → parse_eocd_spec
+        (pre ++ encode_eocd entry_count cd_size cd_offset ++ suf)
+        (length pre)
+      ≡ Ok (record {
+            entry_count = entry_count;
+            cd_size = cd_size;
+            cd_offset = cd_offset;
+        })
+eocd-roundtrip entry_count cd_size cd_offset pre suf hcnt hcs hco =
+    let enc = encode_eocd entry_count cd_size cd_offset in
+    let buf = pre ++ enc ++ suf in
+    let hlen : length pre + 22 ≤ length buf =
+        omega only (lengths, encode_eocd-len entry_count cd_size cd_offset) in
+    let f0 = le32 101010256 in
+    let f1 = le16 0 in
+    let f2 = le16 0 in
+    let f3 = le16 entry_count in
+    let f4 = le16 entry_count in
+    let f5 = le32 cd_size in
+    let f6 = le32 cd_offset in
+    let f7 = le16 0 in
+    let r_sig : read_le32_opt buf (length pre) ≡ Some 101010256 =
+        ap (read_le32_opt buf) omega
+        ∙ read_le32_sub buf pre [] (f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7) suf 101010256 0 (simp append_assoc refl) omega refl in
+    let r_disk : read_le16_opt buf (length pre + 4) ≡ Some 0 =
+        read_le16_sub buf pre f0 (f2 ++ f3 ++ f4 ++ f5 ++ f6 ++ f7) suf 0 4 (simp append_assoc refl) omega refl in
+    let r_cddisk : read_le16_opt buf (length pre + 6) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1) (f3 ++ f4 ++ f5 ++ f6 ++ f7) suf 0 6 (simp append_assoc refl) omega (grind only lengths) in
+    let r_de : read_le16_opt buf (length pre + 8) ≡ Some entry_count =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2) (f4 ++ f5 ++ f6 ++ f7) suf entry_count 8 (simp append_assoc refl) (omega only hcnt) (grind only lengths) in
+    let r_te : read_le16_opt buf (length pre + 10) ≡ Some entry_count =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3) (f5 ++ f6 ++ f7) suf entry_count 10 (simp append_assoc refl) (omega only hcnt) (grind only lengths) in
+    let r_cs : read_le32_opt buf (length pre + 12) ≡ Some cd_size =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4) (f6 ++ f7) suf cd_size 12 (simp append_assoc refl) (omega only hcs) (grind only lengths) in
+    let r_co : read_le32_opt buf (length pre + 16) ≡ Some cd_offset =
+        read_le32_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5) f7 suf cd_offset 16 (simp append_assoc refl) (omega only hco) (grind only lengths) in
+    let r_cm : read_le16_opt buf (length pre + 20) ≡ Some 0 =
+        read_le16_sub buf pre (f0 ++ f1 ++ f2 ++ f3 ++ f4 ++ f5 ++ f6) [] suf 0 20 (simp append_assoc refl) omega (grind only lengths) in
+    grind only (hlen, r_sig, r_disk, r_cddisk, r_de, r_te, r_cs, r_co, r_cm, hcnt, hcs, hco)

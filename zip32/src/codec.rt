@@ -1,0 +1,883 @@
+// Little-endian primitives, checked header types, encoders, and strict ZIP32 STORE decoders.
+//
+// Interoperability note:
+// - The deterministic constructors (`LocalHeader::deterministic`, `CentralHeader::deterministic`)
+//   and encoders always emit `version_made_by = 20`, `version_needed = 20`, `flags = 0`,
+//   `method = 0`, `dos_time = 0`, `dos_date = 33` (1980-01-01), `extra_len = 0`,
+//   `comment_len = 0`, `disk = 0`, `int_attr = 0`, and `ext_attr = 0`.
+// - The strict decoders accept `version_needed <= 20` and preserve `(version_needed, dos_time,
+//   dos_date)` so both deterministic archives and POSIX/DOS STORE archives (e.g. Python `zipfile`)
+//   round-trip cleanly while rejecting ZIP64 (`version_needed > 20` or `0xFFFFFFFF` sentinels),
+//   compression (`method != 0`), flags (`flags != 0`), extra fields, comments, multi-disk
+//   archives, `comp_size != uncomp_size`, and empty entry names.
+
+use crate::error::Error;
+use crate::limits::{
+    CENTRAL_HEADER_FIXED, DOS_DATE_1980, DOS_TIME_ZERO, EOCD_FIXED, MAX_ENTRIES, MAX_U32,
+    SIG_CENTRAL, SIG_EOCD, SIG_LOCAL, VERSION_MADE_BY, VERSION_NEEDED,
+};
+
+/// Appends a 16-bit unsigned integer in little-endian byte order.
+#[total]
+pub fn push_u16(out: &mut Vec<u8>, n: u16)
+    ensures { out.new ≡ out.old ++ specs.le16 n }
+{
+    out.push((n & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+}
+
+/// Appends a 32-bit unsigned integer in little-endian byte order.
+#[total]
+pub fn push_u32(out: &mut Vec<u8>, n: u32)
+    ensures { out.new ≡ out.old ++ specs.le32 n }
+{
+    out.push((n & 0xff) as u8);
+    out.push(((n >> 8) & 0xff) as u8);
+    out.push(((n >> 16) & 0xff) as u8);
+    out.push(((n >> 24) & 0xff) as u8);
+}
+
+/// Reads a little-endian `u16` at byte offset `pos` without overflowing `pos + 2`.
+#[total]
+pub fn read_u16_at(buf: &[u8], pos: usize) -> Result<u16, Error>
+    ensures ok_iff {
+        (v : ℕ) → result ≡ Ok v ↔ specs.read_le16_opt buf.now pos ≡ Some v
+    }
+    ensures err_truncated {
+        result ≡ Err types.error-Error.Truncated ↔ length buf.now < pos + 2
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ (err ≡ types.error-Error.Truncated) × (length buf.now < pos + 2)
+    }
+{
+    if pos > buf.len() || buf.len() - pos < 2 {
+        return Err(Error::Truncated);
+    }
+    let b0 = buf[pos] as u16;
+    let b1 = buf[pos + 1] as u16;
+    Ok(b0 + b1 * 256)
+}
+
+/// Reads a little-endian `u32` at byte offset `pos` without overflowing `pos + 4`.
+#[total]
+pub fn read_u32_at(buf: &[u8], pos: usize) -> Result<u32, Error>
+    ensures ok_iff {
+        (v : ℕ) → result ≡ Ok v ↔ specs.read_le32_opt buf.now pos ≡ Some v
+    }
+    ensures err_truncated {
+        result ≡ Err types.error-Error.Truncated ↔ length buf.now < pos + 4
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ (err ≡ types.error-Error.Truncated) × (length buf.now < pos + 4)
+    }
+{
+    if pos > buf.len() || buf.len() - pos < 4 {
+        return Err(Error::Truncated);
+    }
+    let b0 = buf[pos] as u32;
+    let b1 = buf[pos + 1] as u32;
+    let b2 = buf[pos + 2] as u32;
+    let b3 = buf[pos + 3] as u32;
+    Ok(b0 + b1 * 256 + b2 * 65536 + b3 * 16777216)
+}
+
+/// Validated ZIP32 STORE local file header fields (30 fixed bytes).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct LocalHeader {
+    version_needed: u16,
+    dos_time: u16,
+    dos_date: u16,
+    crc32: u32,
+    size: u32,
+    name_len: u16,
+    ghost ok: {
+        (version_needed ≤ 20)
+        × (1 ≤ name_len)
+        × (name_len ≤ 65535)
+        × (size < 4294967295)
+    },
+}
+
+impl LocalHeader {
+    /// Constructs a validated `LocalHeader`.
+    #[total]
+    pub fn new(
+        version_needed: u16,
+        dos_time: u16,
+        dos_date: u16,
+        crc32: u32,
+        size: u32,
+        name_len: u16,
+    ) -> Result<LocalHeader, Error>
+        ensures ok_fields {
+            (h : types.codec-LocalHeader) →
+                result ≡ Ok h →
+                    (h.version_needed ≡ version_needed)
+                    × (h.dos_time ≡ dos_time)
+                    × (h.dos_date ≡ dos_date)
+                    × (h.crc32 ≡ crc32)
+                    × (h.size ≡ size)
+                    × (h.name_len ≡ name_len)
+        }
+        ensures ok_complete {
+            (version_needed ≤ 20) × (1 ≤ name_len) × (size < 4294967295) →
+                (h : types.codec-LocalHeader) × (result ≡ Ok h)
+        }
+        ensures err_bad_name {
+            result ≡ Err types.error-Error.BadEntryName ↔
+                (version_needed ≤ 20) × (size < 4294967295) × (name_len ≡ 0)
+        }
+        ensures err_unsupported {
+            result ≡ Err types.error-Error.UnsupportedProfile ↔
+                (20 < version_needed) ⊎ (4294967295 ≤ size)
+        }
+    {
+        if version_needed > VERSION_NEEDED || size == MAX_U32 as u32 {
+            return Err(Error::UnsupportedProfile);
+        }
+        if name_len == 0 {
+            return Err(Error::BadEntryName);
+        }
+        Ok(LocalHeader {
+            version_needed,
+            dos_time,
+            dos_date,
+            crc32,
+            size,
+            name_len,
+        })
+    }
+
+    /// Constructs a deterministic `LocalHeader` with `version_needed = 20`, `dos_time = 0`,
+    /// and `dos_date = 33` (1980-01-01).
+    #[total]
+    pub fn deterministic(crc32: u32, size: u32, name_len: u16) -> Result<LocalHeader, Error>
+        ensures ok_fields {
+            (h : types.codec-LocalHeader) →
+                result ≡ Ok h →
+                    (h.version_needed ≡ 20)
+                    × (h.dos_time ≡ 0)
+                    × (h.dos_date ≡ 33)
+                    × (h.crc32 ≡ crc32)
+                    × (h.size ≡ size)
+                    × (h.name_len ≡ name_len)
+        }
+        ensures ok_complete {
+            (1 ≤ name_len) × (size < 4294967295) →
+                (h : types.codec-LocalHeader) × (result ≡ Ok h)
+        }
+        ensures err_bad_name {
+            result ≡ Err types.error-Error.BadEntryName ↔
+                (size < 4294967295) × (name_len ≡ 0)
+        }
+        ensures err_unsupported {
+            result ≡ Err types.error-Error.UnsupportedProfile ↔ 4294967295 ≤ size
+        }
+    {
+        LocalHeader::new(VERSION_NEEDED, DOS_TIME_ZERO, DOS_DATE_1980, crc32, size, name_len)
+    }
+
+    #[total]
+    pub fn version_needed(&self) -> u16
+        ensures { result ≡ self.now.version_needed }
+    {
+        self.version_needed
+    }
+
+    #[total]
+    pub fn dos_time(&self) -> u16
+        ensures { result ≡ self.now.dos_time }
+    {
+        self.dos_time
+    }
+
+    #[total]
+    pub fn dos_date(&self) -> u16
+        ensures { result ≡ self.now.dos_date }
+    {
+        self.dos_date
+    }
+
+    #[total]
+    pub fn crc32(&self) -> u32
+        ensures { result ≡ self.now.crc32 }
+    {
+        self.crc32
+    }
+
+    #[total]
+    pub fn size(&self) -> u32
+        ensures { result ≡ self.now.size }
+    {
+        self.size
+    }
+
+    #[total]
+    pub fn name_len(&self) -> u16
+        ensures { result ≡ self.now.name_len }
+    {
+        self.name_len
+    }
+}
+
+/// Validated ZIP32 STORE central directory file header fields (46 fixed bytes).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct CentralHeader {
+    version_needed: u16,
+    dos_time: u16,
+    dos_date: u16,
+    crc32: u32,
+    size: u32,
+    name_len: u16,
+    local_offset: u32,
+    ghost ok: {
+        (version_needed ≤ 20)
+        × (1 ≤ name_len)
+        × (name_len ≤ 65535)
+        × (size < 4294967295)
+        × (local_offset < 4294967295)
+    },
+}
+
+impl CentralHeader {
+    /// Constructs a validated `CentralHeader`.
+    #[total]
+    pub fn new(
+        version_needed: u16,
+        dos_time: u16,
+        dos_date: u16,
+        crc32: u32,
+        size: u32,
+        name_len: u16,
+        local_offset: u32,
+    ) -> Result<CentralHeader, Error>
+        ensures ok_fields {
+            (h : types.codec-CentralHeader) →
+                result ≡ Ok h →
+                    (h.version_needed ≡ version_needed)
+                    × (h.dos_time ≡ dos_time)
+                    × (h.dos_date ≡ dos_date)
+                    × (h.crc32 ≡ crc32)
+                    × (h.size ≡ size)
+                    × (h.name_len ≡ name_len)
+                    × (h.local_offset ≡ local_offset)
+        }
+        ensures ok_complete {
+            (version_needed ≤ 20) × (1 ≤ name_len) × (size < 4294967295) × (local_offset < 4294967295) →
+                (h : types.codec-CentralHeader) × (result ≡ Ok h)
+        }
+        ensures err_bad_name {
+            result ≡ Err types.error-Error.BadEntryName ↔
+                (version_needed ≤ 20) × (size < 4294967295) × (local_offset < 4294967295) × (name_len ≡ 0)
+        }
+        ensures err_unsupported {
+            result ≡ Err types.error-Error.UnsupportedProfile ↔
+                (20 < version_needed) ⊎ (4294967295 ≤ size) ⊎ (4294967295 ≤ local_offset)
+        }
+    {
+        if version_needed > VERSION_NEEDED
+            || size == MAX_U32 as u32
+            || local_offset == MAX_U32 as u32
+        {
+            return Err(Error::UnsupportedProfile);
+        }
+        if name_len == 0 {
+            return Err(Error::BadEntryName);
+        }
+        Ok(CentralHeader {
+            version_needed,
+            dos_time,
+            dos_date,
+            crc32,
+            size,
+            name_len,
+            local_offset,
+        })
+    }
+
+    /// Constructs a deterministic `CentralHeader` with `version_needed = 20`, `dos_time = 0`,
+    /// and `dos_date = 33` (1980-01-01).
+    #[total]
+    pub fn deterministic(
+        crc32: u32,
+        size: u32,
+        name_len: u16,
+        local_offset: u32,
+    ) -> Result<CentralHeader, Error>
+        ensures ok_fields {
+            (h : types.codec-CentralHeader) →
+                result ≡ Ok h →
+                    (h.version_needed ≡ 20)
+                    × (h.dos_time ≡ 0)
+                    × (h.dos_date ≡ 33)
+                    × (h.crc32 ≡ crc32)
+                    × (h.size ≡ size)
+                    × (h.name_len ≡ name_len)
+                    × (h.local_offset ≡ local_offset)
+        }
+        ensures ok_complete {
+            (1 ≤ name_len) × (size < 4294967295) × (local_offset < 4294967295) →
+                (h : types.codec-CentralHeader) × (result ≡ Ok h)
+        }
+        ensures err_bad_name {
+            result ≡ Err types.error-Error.BadEntryName ↔
+                (size < 4294967295) × (local_offset < 4294967295) × (name_len ≡ 0)
+        }
+        ensures err_unsupported {
+            result ≡ Err types.error-Error.UnsupportedProfile ↔
+                (4294967295 ≤ size) ⊎ (4294967295 ≤ local_offset)
+        }
+    {
+        CentralHeader::new(
+            VERSION_NEEDED,
+            DOS_TIME_ZERO,
+            DOS_DATE_1980,
+            crc32,
+            size,
+            name_len,
+            local_offset,
+        )
+    }
+
+    #[total]
+    pub fn version_needed(&self) -> u16
+        ensures { result ≡ self.now.version_needed }
+    {
+        self.version_needed
+    }
+
+    #[total]
+    pub fn dos_time(&self) -> u16
+        ensures { result ≡ self.now.dos_time }
+    {
+        self.dos_time
+    }
+
+    #[total]
+    pub fn dos_date(&self) -> u16
+        ensures { result ≡ self.now.dos_date }
+    {
+        self.dos_date
+    }
+
+    #[total]
+    pub fn crc32(&self) -> u32
+        ensures { result ≡ self.now.crc32 }
+    {
+        self.crc32
+    }
+
+    #[total]
+    pub fn size(&self) -> u32
+        ensures { result ≡ self.now.size }
+    {
+        self.size
+    }
+
+    #[total]
+    pub fn name_len(&self) -> u16
+        ensures { result ≡ self.now.name_len }
+    {
+        self.name_len
+    }
+
+    #[total]
+    pub fn local_offset(&self) -> u32
+        ensures { result ≡ self.now.local_offset }
+    {
+        self.local_offset
+    }
+}
+
+/// Validated ZIP32 end-of-central-directory (EOCD) record fields (22 fixed bytes).
+#[derive(Drop, Clone, Copy, PartialEq, Eq)]
+pub struct EocdRecord {
+    entry_count: u16,
+    cd_size: u32,
+    cd_offset: u32,
+    ghost ok: {
+        (entry_count ≤ 65534)
+        × (cd_size < 4294967295)
+        × (cd_offset < 4294967295)
+    },
+}
+
+impl EocdRecord {
+    /// Constructs a validated `EocdRecord`.
+    #[total]
+    pub fn new(entry_count: u16, cd_size: u32, cd_offset: u32) -> Result<EocdRecord, Error>
+        ensures ok_fields {
+            (e : types.codec-EocdRecord) →
+                result ≡ Ok e →
+                    (e.entry_count ≡ entry_count)
+                    × (e.cd_size ≡ cd_size)
+                    × (e.cd_offset ≡ cd_offset)
+        }
+        ensures ok_complete {
+            (entry_count ≤ 65534) × (cd_size < 4294967295) × (cd_offset < 4294967295) →
+                (e : types.codec-EocdRecord) × (result ≡ Ok e)
+        }
+        ensures err_unsupported {
+            result ≡ Err types.error-Error.UnsupportedProfile ↔
+                (65534 < entry_count) ⊎ (4294967295 ≤ cd_size) ⊎ (4294967295 ≤ cd_offset)
+        }
+    {
+        if entry_count > MAX_ENTRIES as u16
+            || cd_size == MAX_U32 as u32
+            || cd_offset == MAX_U32 as u32
+        {
+            return Err(Error::UnsupportedProfile);
+        }
+        Ok(EocdRecord {
+            entry_count,
+            cd_size,
+            cd_offset,
+        })
+    }
+
+    #[total]
+    pub fn entry_count(&self) -> u16
+        ensures { result ≡ self.now.entry_count }
+    {
+        self.entry_count
+    }
+
+    #[total]
+    pub fn cd_size(&self) -> u32
+        ensures { result ≡ self.now.cd_size }
+    {
+        self.cd_size
+    }
+
+    #[total]
+    pub fn cd_offset(&self) -> u32
+        ensures { result ≡ self.now.cd_offset }
+    {
+        self.cd_offset
+    }
+}
+
+/// Encodes a 30-byte ZIP32 STORE local file header.
+#[total]
+pub fn push_local_header(out: &mut Vec<u8>, hdr: LocalHeader)
+    ensures {
+        out.new ≡ out.old ++ specs.encode_local_header hdr.version_needed hdr.dos_time hdr.dos_date hdr.crc32 hdr.size hdr.name_len
+    }
+{
+    push_u32(out, SIG_LOCAL);
+    push_u16(out, hdr.version_needed());
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u16(out, hdr.dos_time());
+    push_u16(out, hdr.dos_date());
+    push_u32(out, hdr.crc32());
+    push_u32(out, hdr.size());
+    push_u32(out, hdr.size());
+    push_u16(out, hdr.name_len());
+    push_u16(out, 0);
+}
+
+/// Encodes a 46-byte ZIP32 STORE central directory file header.
+#[total]
+pub fn push_central_header(out: &mut Vec<u8>, hdr: CentralHeader)
+    ensures {
+        out.new ≡ out.old ++ specs.encode_central_header hdr.version_needed hdr.dos_time hdr.dos_date hdr.crc32 hdr.size hdr.name_len hdr.local_offset
+    }
+{
+    push_u32(out, SIG_CENTRAL);
+    push_u16(out, VERSION_MADE_BY);
+    push_u16(out, hdr.version_needed());
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u16(out, hdr.dos_time());
+    push_u16(out, hdr.dos_date());
+    push_u32(out, hdr.crc32());
+    push_u32(out, hdr.size());
+    push_u32(out, hdr.size());
+    push_u16(out, hdr.name_len());
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u32(out, 0);
+    push_u32(out, hdr.local_offset());
+}
+
+/// Encodes a 22-byte ZIP32 EOCD record.
+#[total]
+pub fn push_eocd(out: &mut Vec<u8>, eocd: EocdRecord)
+    ensures {
+        out.new ≡ out.old ++ specs.encode_eocd eocd.entry_count eocd.cd_size eocd.cd_offset
+    }
+{
+    push_u32(out, SIG_EOCD);
+    push_u16(out, 0);
+    push_u16(out, 0);
+    push_u16(out, eocd.entry_count());
+    push_u16(out, eocd.entry_count());
+    push_u32(out, eocd.cd_size());
+    push_u32(out, eocd.cd_offset());
+    push_u16(out, 0);
+}
+
+/// Private total helper for decoding a `u16` after the caller proved `pos + 2 <= buf.len()`.
+#[total]
+fn read_u16_in(buf: &[u8], pos: usize) -> u16
+    requires { pos + 2 ≤ length buf.now }
+    ensures { specs.read_le16_opt buf.now pos ≡ Some result }
+{
+    let b0 = buf[pos] as u16;
+    let b1 = buf[pos + 1] as u16;
+    b0 + b1 * 256
+}
+
+/// Private total helper for decoding a `u32` after the caller proved `pos + 4 <= buf.len()`.
+#[total]
+fn read_u32_in(buf: &[u8], pos: usize) -> u32
+    requires { pos + 4 ≤ length buf.now }
+    ensures { specs.read_le32_opt buf.now pos ≡ Some result }
+{
+    let b0 = buf[pos] as u32;
+    let b1 = buf[pos + 1] as u32;
+    let b2 = buf[pos + 2] as u32;
+    let b3 = buf[pos + 3] as u32;
+    b0 + b1 * 256 + b2 * 65536 + b3 * 16777216
+}
+
+/// Strictly decodes a 30-byte ZIP32 STORE local file header at `pos`.
+#[total]
+pub fn parse_local_header_at(buf: &[u8], pos: usize) -> Result<LocalHeader, Error>
+    ensures ok_sound {
+        (h : types.codec-LocalHeader) →
+            result ≡ Ok h →
+                specs.parse_local_header_spec buf.now pos ≡ Ok (specs.local_header_spec_of h)
+    }
+    ensures ok_complete {
+        (hs : specs.LocalHeaderSpec) →
+            specs.parse_local_header_spec buf.now pos ≡ Ok hs →
+                (h : types.codec-LocalHeader)
+                × (result ≡ Ok h)
+                × (specs.local_header_spec_of h ≡ hs)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ specs.parse_local_header_spec buf.now pos ≡ Err err
+    }
+    ensures err_truncated {
+        result ≡ Err types.error-Error.Truncated ↔ length buf.now < pos + 30
+    }
+{
+    if pos > buf.len() || buf.len() - pos < 30 {
+        return Err(Error::Truncated);
+    }
+    let sig = read_u32_in(buf, pos);
+    let ver = read_u16_in(buf, pos + 4);
+    let flags = read_u16_in(buf, pos + 6);
+    let method = read_u16_in(buf, pos + 8);
+    let time = read_u16_in(buf, pos + 10);
+    let date = read_u16_in(buf, pos + 12);
+    let crc = read_u32_in(buf, pos + 14);
+    let comp = read_u32_in(buf, pos + 18);
+    let uncomp = read_u32_in(buf, pos + 22);
+    let name_len = read_u16_in(buf, pos + 26);
+    let extra_len = read_u16_in(buf, pos + 28);
+    if sig != SIG_LOCAL {
+        return Err(Error::BadSignature);
+    }
+    if ver > VERSION_NEEDED || flags != 0 || method != 0 || extra_len != 0 {
+        return Err(Error::UnsupportedProfile);
+    }
+    if comp != uncomp {
+        return Err(Error::SizeMismatch);
+    }
+    if comp == MAX_U32 as u32 {
+        return Err(Error::UnsupportedProfile);
+    }
+    if name_len == 0 {
+        return Err(Error::BadEntryName);
+    }
+    LocalHeader::new(ver, time, date, crc, comp, name_len)
+}
+
+/// Strictly decodes a 46-byte ZIP32 STORE central directory file header at `pos`.
+#[total]
+pub fn parse_central_header_at(buf: &[u8], pos: usize) -> Result<CentralHeader, Error>
+    ensures ok_sound {
+        (h : types.codec-CentralHeader) →
+            result ≡ Ok h →
+                specs.parse_central_header_spec buf.now pos ≡ Ok (specs.central_header_spec_of h)
+    }
+    ensures ok_complete {
+        (hs : specs.CentralHeaderSpec) →
+            specs.parse_central_header_spec buf.now pos ≡ Ok hs →
+                (h : types.codec-CentralHeader)
+                × (result ≡ Ok h)
+                × (specs.central_header_spec_of h ≡ hs)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ specs.parse_central_header_spec buf.now pos ≡ Err err
+    }
+    ensures err_truncated {
+        result ≡ Err types.error-Error.Truncated ↔ length buf.now < pos + 46
+    }
+{
+    if pos > buf.len() || buf.len() - pos < 46 {
+        return Err(Error::Truncated);
+    }
+    let sig = read_u32_in(buf, pos);
+    let ver = read_u16_in(buf, pos + 6);
+    let flags = read_u16_in(buf, pos + 8);
+    let method = read_u16_in(buf, pos + 10);
+    let time = read_u16_in(buf, pos + 12);
+    let date = read_u16_in(buf, pos + 14);
+    let crc = read_u32_in(buf, pos + 16);
+    let comp = read_u32_in(buf, pos + 20);
+    let uncomp = read_u32_in(buf, pos + 24);
+    let name_len = read_u16_in(buf, pos + 28);
+    let extra_len = read_u16_in(buf, pos + 30);
+    let comment_len = read_u16_in(buf, pos + 32);
+    let disk = read_u16_in(buf, pos + 34);
+    let local_offset = read_u32_in(buf, pos + 42);
+    if sig != SIG_CENTRAL {
+        return Err(Error::BadSignature);
+    }
+    if ver > VERSION_NEEDED
+        || flags != 0
+        || method != 0
+        || extra_len != 0
+        || comment_len != 0
+        || disk != 0
+    {
+        return Err(Error::UnsupportedProfile);
+    }
+    if comp != uncomp {
+        return Err(Error::SizeMismatch);
+    }
+    if comp == MAX_U32 as u32 || local_offset == MAX_U32 as u32 {
+        return Err(Error::UnsupportedProfile);
+    }
+    if name_len == 0 {
+        return Err(Error::BadEntryName);
+    }
+    CentralHeader::new(ver, time, date, crc, comp, name_len, local_offset)
+}
+
+/// Strictly decodes a 22-byte ZIP32 EOCD record at `pos`.
+#[total]
+pub fn parse_eocd_at(buf: &[u8], pos: usize) -> Result<EocdRecord, Error>
+    ensures ok_sound {
+        (e : types.codec-EocdRecord) →
+            result ≡ Ok e →
+                specs.parse_eocd_spec buf.now pos ≡ Ok (specs.eocd_spec_of e)
+    }
+    ensures ok_complete {
+        (es : specs.EocdSpec) →
+            specs.parse_eocd_spec buf.now pos ≡ Ok es →
+                (e : types.codec-EocdRecord)
+                × (result ≡ Ok e)
+                × (specs.eocd_spec_of e ≡ es)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ specs.parse_eocd_spec buf.now pos ≡ Err err
+    }
+    ensures err_truncated {
+        result ≡ Err types.error-Error.Truncated ↔ length buf.now < pos + 22
+    }
+{
+    if pos > buf.len() || buf.len() - pos < 22 {
+        return Err(Error::Truncated);
+    }
+    let sig = read_u32_in(buf, pos);
+    let disk = read_u16_in(buf, pos + 4);
+    let cd_disk = read_u16_in(buf, pos + 6);
+    let disk_entries = read_u16_in(buf, pos + 8);
+    let total_entries = read_u16_in(buf, pos + 10);
+    let cd_size = read_u32_in(buf, pos + 12);
+    let cd_offset = read_u32_in(buf, pos + 16);
+    let comment_len = read_u16_in(buf, pos + 20);
+    if sig != SIG_EOCD {
+        return Err(Error::BadSignature);
+    }
+    if disk != 0
+        || cd_disk != 0
+        || disk_entries != total_entries
+        || total_entries > MAX_ENTRIES as u16
+        || cd_size == MAX_U32 as u32
+        || cd_offset == MAX_U32 as u32
+        || comment_len != 0
+    {
+        return Err(Error::UnsupportedProfile);
+    }
+    EocdRecord::new(total_entries, cd_size, cd_offset)
+}
+
+/// Copies every byte of `src` into a fresh buffer.
+#[total]
+fn copy_prefix(src: &[u8]) -> Vec<u8>
+    ensures { result ≡ src.now }
+{
+    let mut out = Vec::new();
+    let mut i: usize = 0;
+    while i < src.len() {
+        out.push(src[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Copies `prefix`, pushes one central header and then one EOCD, and parses both
+/// records back at the named offsets `prefix.len()` and `prefix.len() + 46`.
+///
+/// Supported layouts keep `prefix.len() + 68 <= 4294967295`. A longer prefix is
+/// refused with `TooLarge` before any record is pushed.
+#[total]
+pub fn parse_pushed_central_then_eocd(
+    prefix: &[u8],
+    hdr: CentralHeader,
+    eocd: EocdRecord,
+) -> Result<(CentralHeader, EocdRecord, usize, usize, usize), Error>
+    ensures ok_fields {
+        (h : types.codec-CentralHeader) (e : types.codec-EocdRecord)
+        (central_at : ℕ) (eocd_at : ℕ) (encoded_len : ℕ) →
+            result ≡ Ok (h, e, central_at, eocd_at, encoded_len) →
+                (h.version_needed ≡ hdr.version_needed)
+                × (h.dos_time ≡ hdr.dos_time)
+                × (h.dos_date ≡ hdr.dos_date)
+                × (h.crc32 ≡ hdr.crc32)
+                × (h.size ≡ hdr.size)
+                × (h.name_len ≡ hdr.name_len)
+                × (h.local_offset ≡ hdr.local_offset)
+                × (e.entry_count ≡ eocd.entry_count)
+                × (e.cd_size ≡ eocd.cd_size)
+                × (e.cd_offset ≡ eocd.cd_offset)
+    }
+    ensures ok_offsets {
+        (h : types.codec-CentralHeader) (e : types.codec-EocdRecord)
+        (central_at : ℕ) (eocd_at : ℕ) (encoded_len : ℕ) →
+            result ≡ Ok (h, e, central_at, eocd_at, encoded_len) →
+                (central_at ≡ length prefix.now)
+                × (eocd_at ≡ length prefix.now + 46)
+    }
+    ensures ok_lengths {
+        (h : types.codec-CentralHeader) (e : types.codec-EocdRecord)
+        (central_at : ℕ) (eocd_at : ℕ) (encoded_len : ℕ) →
+            result ≡ Ok (h, e, central_at, eocd_at, encoded_len) →
+                (encoded_len ≡ length prefix.now + 68)
+                × (eocd_at - central_at ≡ 46)
+                × (encoded_len - eocd_at ≡ 22)
+    }
+    ensures ok_parse {
+        (h : types.codec-CentralHeader) (e : types.codec-EocdRecord)
+        (central_at : ℕ) (eocd_at : ℕ) (encoded_len : ℕ) →
+            result ≡ Ok (h, e, central_at, eocd_at, encoded_len) →
+                (specs.parse_central_header_spec
+                    (prefix.now
+                        ++ specs.encode_central_header
+                            hdr.version_needed
+                            hdr.dos_time
+                            hdr.dos_date
+                            hdr.crc32
+                            hdr.size
+                            hdr.name_len
+                            hdr.local_offset
+                        ++ specs.encode_eocd eocd.entry_count eocd.cd_size eocd.cd_offset)
+                    central_at
+                    ≡ Ok (specs.central_header_spec_of h))
+                × (specs.parse_eocd_spec
+                    (prefix.now
+                        ++ specs.encode_central_header
+                            hdr.version_needed
+                            hdr.dos_time
+                            hdr.dos_date
+                            hdr.crc32
+                            hdr.size
+                            hdr.name_len
+                            hdr.local_offset
+                        ++ specs.encode_eocd eocd.entry_count eocd.cd_size eocd.cd_offset)
+                    eocd_at
+                    ≡ Ok (specs.eocd_spec_of e))
+    }
+    ensures ok_complete {
+        length prefix.now + 68 ≤ 4294967295 →
+            (h : types.codec-CentralHeader)
+            × (e : types.codec-EocdRecord)
+            × (central_at : ℕ)
+            × (eocd_at : ℕ)
+            × (encoded_len : ℕ)
+            × (result ≡ Ok (h, e, central_at, eocd_at, encoded_len))
+    }
+    ensures err_too_large {
+        result ≡ Err types.error-Error.TooLarge ↔ 4294967295 < length prefix.now + 68
+    }
+{
+    let prefix_len = prefix.len() as u64;
+    let fixed = CENTRAL_HEADER_FIXED + EOCD_FIXED;
+    if prefix_len > MAX_U32 || MAX_U32 - prefix_len < fixed {
+        return Err(Error::TooLarge);
+    }
+    let mut buf = copy_prefix(prefix);
+    let central_at = buf.len();
+    push_central_header(&mut buf, hdr);
+    let eocd_at = buf.len();
+    push_eocd(&mut buf, eocd);
+    let encoded_len = buf.len();
+    let parsed_hdr = match parse_central_header_at(buf.as_slice(), central_at) {
+        Ok(h) => h,
+        Err(err) => return Err(err),
+    };
+    let parsed_eocd = match parse_eocd_at(buf.as_slice(), eocd_at) {
+        Ok(e) => e,
+        Err(err) => return Err(err),
+    };
+    Ok((parsed_hdr, parsed_eocd, central_at, eocd_at, encoded_len))
+}
+
+/// Nonvacuous witness: a 3-byte prefix and nonzero central-header and EOCD fields.
+#[total]
+pub fn witness_parse_pushed_central_then_eocd(
+) -> Result<(CentralHeader, EocdRecord, usize, usize, usize), Error>
+    ensures ok_witness {
+        (h : types.codec-CentralHeader) (e : types.codec-EocdRecord)
+        (central_at : ℕ) (eocd_at : ℕ) (encoded_len : ℕ) →
+            result ≡ Ok (h, e, central_at, eocd_at, encoded_len) →
+                (central_at ≡ 3)
+                × (eocd_at ≡ 49)
+                × (encoded_len ≡ 71)
+                × (h.version_needed ≡ 20)
+                × (h.dos_time ≡ 1)
+                × (h.dos_date ≡ 33)
+                × (h.crc32 ≡ 99)
+                × (h.size ≡ 7)
+                × (h.name_len ≡ 4)
+                × (h.local_offset ≡ 11)
+                × (e.entry_count ≡ 2)
+                × (e.cd_size ≡ 50)
+                × (e.cd_offset ≡ 3)
+    }
+    ensures ok_complete {
+        (h : types.codec-CentralHeader)
+        × (e : types.codec-EocdRecord)
+        × (central_at : ℕ)
+        × (eocd_at : ℕ)
+        × (encoded_len : ℕ)
+        × (result ≡ Ok (h, e, central_at, eocd_at, encoded_len))
+    }
+{
+    let mut prefix: Vec<u8> = Vec::new();
+    prefix.push(1);
+    prefix.push(2);
+    prefix.push(3);
+    let hdr = match CentralHeader::new(20, 1, 33, 99, 7, 4, 11) {
+        Ok(h) => h,
+        Err(err) => return Err(err),
+    };
+    let eocd = match EocdRecord::new(2, 50, 3) {
+        Ok(e) => e,
+        Err(err) => return Err(err),
+    };
+    parse_pushed_central_then_eocd(prefix.as_slice(), hdr, eocd)
+}

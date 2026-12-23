@@ -1,0 +1,159 @@
+-- Round 3: layout facts of the bytes `encode_archive_spec` produces.
+-- These lemmas name the prefix, each local payload span, each central record,
+-- and the EOCD suffix. They do not add an axiom or exclude an input.
+
+from RattleGenerated.Prelude use ThisTarget
+mod WriterLayout ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_at
+from Rattle.shed_zip32.crate.proofs.CodecLemmas use
+    encode_eocd-len, encode_local_header-len
+from Rattle.shed_zip32.crate.proofs.RoundTripLemmas use
+    between_bytes-len, between_bytes-mid, drop-append-left, encode_archive_spec-len,
+    encode_central_entry-len, encode_centrals_from-append, encode_local_entry-len,
+    encode_locals-append, take-append-left
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use take-drop-id
+from Rattle.shed_zip32.specs use
+    between_bytes, central_record_len, central_record_pos, crc32_spec, encode_archive_spec,
+    encode_central_entry, encode_centrals, encode_centrals_from, encode_eocd, encode_local_entry,
+    encode_local_header, encode_locals, local_record_len, prefix_local_offset
+from RattleGenerated.Prelude use
+    List, Some, [], drop, length, take, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌∷◌
+from native.List use get_elem?, lengths
+from std.List use append_assoc
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub encode_archive-prefix :
+    (es : List (List ℕ × List ℕ))
+    → between_bytes (encode_archive_spec es) 0 (length (encode_locals es)) ≡ encode_locals es
+encode_archive-prefix es =
+    let rest = encode_centrals es ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es)) in
+    let h_assoc : encode_archive_spec es ≡ encode_locals es ++ rest =
+        append_assoc (encode_locals es) (encode_centrals es) (encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))) in
+    ap (λ b. between_bytes b 0 (length (encode_locals es))) h_assoc
+    ∙ ap (take (length (encode_locals es))) refl
+    ∙ take-append-left (encode_locals es) rest
+
+pub encode_archive-len-written :
+    (es : List (List ℕ × List ℕ))
+    → length (encode_archive_spec es)
+      ≡ length (encode_locals es) + length (encode_centrals es) + 22
+encode_archive-len-written = encode_archive_spec-len
+
+pub split-locals-at :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → encode_locals es
+      ≡ encode_locals (take i es) ++ encode_local_entry nm dt ++ encode_locals (drop (suc i) es)
+split-locals-at es i nm dt h =
+    let h_drop : drop i es ≡ (nm, dt) ∷ drop (suc i) es = drop_at es i h in
+    ap encode_locals (sym (take-drop-id es i))
+    ∙ encode_locals-append (take i es) (drop i es)
+    ∙ ap (λ t. encode_locals (take i es) ++ encode_locals t) h_drop
+    ∙ sym (append_assoc (encode_locals (take i es)) (encode_local_entry nm dt) (encode_locals (drop (suc i) es)))
+
+pub split-centrals-at :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → encode_centrals es
+      ≡ encode_centrals (take i es)
+        ++ encode_central_entry (prefix_local_offset es i) nm dt
+        ++ encode_centrals_from
+            (prefix_local_offset es i + local_record_len (length nm) (length dt))
+            (drop (suc i) es)
+unfolding encode_centrals
+split-centrals-at es i nm dt h =
+    let h_drop : drop i es ≡ (nm, dt) ∷ drop (suc i) es = drop_at es i h in
+    let off = prefix_local_offset es i in
+    let h_off : 0 + length (encode_locals (take i es)) ≡ off = omega in
+    ap encode_centrals (sym (take-drop-id es i))
+    ∙ encode_centrals_from-append 0 (take i es) (drop i es)
+    ∙ ap (λ o. encode_centrals (take i es) ++ encode_centrals_from o (drop i es)) h_off
+    ∙ ap (λ t. encode_centrals (take i es) ++ encode_centrals_from off t) h_drop
+    ∙ sym (append_assoc
+        (encode_centrals (take i es))
+        (encode_central_entry off nm dt)
+        (encode_centrals_from (off + local_record_len (length nm) (length dt)) (drop (suc i) es)))
+
+pub local-span-start :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → length (encode_locals (take i es) ++ encode_local_header 20 0 33 (crc32_spec dt) (length dt) (length nm) ++ nm)
+      ≡ prefix_local_offset es i + 30 + length nm
+local-span-start es i nm dt =
+    grind only (lengths, encode_local_header-len 20 0 33 (crc32_spec dt) (length dt) (length nm))
+
+pub encode_archive-local-span :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → between_bytes
+        (encode_archive_spec es)
+        (prefix_local_offset es i + 30 + length nm)
+        (prefix_local_offset es i + 30 + length nm + length dt)
+      ≡ dt
+encode_archive-local-span es i nm dt h =
+    let hdr = encode_local_header 20 0 33 (crc32_spec dt) (length dt) (length nm) in
+    let pre = encode_locals (take i es) ++ hdr ++ nm in
+    let suf =
+        encode_locals (drop (suc i) es)
+        ++ encode_centrals es
+        ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es)) in
+    let h_entry : encode_local_entry nm dt ≡ hdr ++ nm ++ dt = refl in
+    let h_locals = split-locals-at es i nm dt h in
+    let h_shape : encode_archive_spec es ≡ pre ++ dt ++ suf =
+        ap (λ locals. locals ++ encode_centrals es ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))) h_locals
+        ∙ ap (λ body. encode_locals (take i es) ++ body ++ encode_locals (drop (suc i) es) ++ encode_centrals es ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))) h_entry
+        ∙ grind only (append_assoc) in
+    let h_start = local-span-start es i nm dt in
+    ap (λ b. between_bytes b (prefix_local_offset es i + 30 + length nm) (prefix_local_offset es i + 30 + length nm + length dt)) h_shape
+    ∙ ap (λ s. between_bytes (pre ++ dt ++ suf) s (s + length dt)) (sym h_start)
+    ∙ between_bytes-mid pre dt suf
+
+pub encode_archive-central-record :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → between_bytes
+        (encode_archive_spec es)
+        (central_record_pos es i)
+        (central_record_pos es i + central_record_len (length nm))
+      ≡ encode_central_entry (prefix_local_offset es i) nm dt
+encode_archive-central-record es i nm dt h =
+    let pre = encode_locals es ++ encode_centrals (take i es) in
+    let mid = encode_central_entry (prefix_local_offset es i) nm dt in
+    let suf =
+        encode_centrals_from
+            (prefix_local_offset es i + local_record_len (length nm) (length dt))
+            (drop (suc i) es)
+        ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es)) in
+    let h_cent = split-centrals-at es i nm dt h in
+    let h_shape : encode_archive_spec es ≡ pre ++ mid ++ suf =
+        ap (λ centrals. encode_locals es ++ centrals ++ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))) h_cent
+        ∙ grind only (append_assoc) in
+    let h_pos : length pre ≡ central_record_pos es i = grind only lengths in
+    let h_mid : length mid ≡ central_record_len (length nm) =
+        encode_central_entry-len (prefix_local_offset es i) nm dt in
+    ap (λ b. between_bytes b (central_record_pos es i) (central_record_pos es i + central_record_len (length nm))) h_shape
+    ∙ ap (λ s. between_bytes (pre ++ mid ++ suf) s (s + central_record_len (length nm))) (sym h_pos)
+    ∙ ap (λ n. between_bytes (pre ++ mid ++ suf) (length pre) (length pre + n)) (sym h_mid)
+    ∙ between_bytes-mid pre mid suf
+
+pub encode_archive-eocd-suffix :
+    (es : List (List ℕ × List ℕ))
+    → drop (length (encode_archive_spec es) - 22) (encode_archive_spec es)
+      ≡ encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es))
+encode_archive-eocd-suffix es =
+    let pre = encode_locals es ++ encode_centrals es in
+    let eocd = encode_eocd (length es) (length (encode_centrals es)) (length (encode_locals es)) in
+    let h_len : length eocd ≡ 22 = encode_eocd-len (length es) (length (encode_centrals es)) (length (encode_locals es)) in
+    let h_shape : encode_archive_spec es ≡ pre ++ eocd = refl in
+    let h_pos : length (encode_archive_spec es) - 22 ≡ length pre =
+        omega only (lengths, h_len, ap length h_shape) in
+    ap (λ b. drop (length (encode_archive_spec es) - 22) b) h_shape
+    ∙ ap (λ n. drop n (pre ++ eocd)) h_pos
+    ∙ drop-append-left pre eocd
+
+pub prefix-slice-len :
+    (bytes : List ℕ) (n : ℕ)
+    → n ≤ length bytes
+    → length (between_bytes bytes 0 n) ≡ n
+prefix-slice-len bytes n hn = between_bytes-len bytes 0 n omega (omega only hn) ∙ omega

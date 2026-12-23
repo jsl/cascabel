@@ -1,0 +1,26 @@
+# Unproved test/bench/compare targets for zip32/ (see tools/agent/README.md).
+crate shed_zip32 zip32/src/lib.rt core std
+bin zip32_check zip32/tests/self_check.rs core std shed_zip32
+bin zip32_bench zip32/tests/bench.rs core std shed_zip32
+bin zip32_compare zip32/tests/compare_xlsx.rs core std cascabel_money cascabel_civil cascabel_xlsx shed_zip32
+bin zip32_demo zip32/examples/archive_demo.rs core std shed_zip32
+bin zip32_readback zip32/examples/night_readback.rs core std shed_zip32
+bin zip32_sheet zip32/examples/night_sheet.rs core std shed_zip32
+bin zip32_reserve zip32/examples/night_reserve.rs core std shed_zip32
+bin zip32_bind zip32/examples/stream_bind.rs core std shed_zip32
+bin zip32_t78 zip32/examples/t78_progress.rs core std shed_zip32
+bin zip32_t84 zip32/examples/t84_agreement.rs core std shed_zip32
+bin zip32_t90 zip32/examples/t90_review.rs core std shed_zip32
+bin zip32_t91 zip32/examples/t91_lookup.rs core std shed_zip32
+#! selfcheck zip32_bench skip
+#! selfcheck zip32_compare skip
+#! selfcheck zip32_demo --self-check
+#! expect zip32_demo zip32 demo:
+bin zip32_conformance zip32/tests/conformance.rs core std shed_zip32
+#! selfcheck zip32_conformance skip
+#! selfcheck zip32_readback fixtures-readback
+#! selfcheck zip32_sheet fixtures-sheet
+#! selfcheck zip32_bind fixtures-bind
+#! selfcheck zip32_t78 fixtures-t78
+#! selfcheck zip32_t84 fixtures-t84
+#! selfcheck zip32_reserve .

@@ -1,0 +1,724 @@
+-- Slice 2 checked theorems for `shed_zip32`:
+--   1. Linear layout fold composition (`layout_fold-append`, `-none`, `-inv`)
+--   2. Boolean equality soundness & exact equivalence (`layout_fold_matches_pairs-iff`)
+--   3. Prefix invariant construction & push preservation (`prefix_inv-empty`, `prefix_inv-push`)
+--   4. Structural theorems from `PrefixInv`:
+--        - exact local & central contiguity
+--        - strict local & central monotonicity
+--        - pairwise body disjointness (headers and bodies strictly non-overlapping)
+--        - central directory strictly after final body
+--        - unique local-offset resolution (injectivity)
+--   5. Fold preserves `PrefixInv` (`layout_fold-preserves-prefix-inv`)
+
+from RattleGenerated.Prelude use ThisTarget
+mod LayoutLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_end, at_front, drop_at, has_some, take_next
+from Rattle.shed_zip32.specs use
+    LayoutState, PlacedSpec, PlacedSpecOk, PrefixInv, advance_state, archive_size,
+    central_record_len, layout_fold, layout_fold_err, layout_fold_from_zero,
+    layout_fold_matches_pairs, layout_state_eq_bool, local_record_len, mk_placed,
+    placed_spec_eq_bool, placed_specs_eq_bool, step_error, step_fits
+from Rattle.shed_zip32.types use error-Error
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, refl, take, true,
+    ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌, ◌↔◌
+from native.List use elements, get_elem?, length-map, lengths
+from std.List use append-nil, append_assoc, map
+from std.Logic use inl, inr
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ----------------------------------------------------------------------------
+-- 1. Small list / option helpers
+-- ----------------------------------------------------------------------------
+
+pub map-append : {A B : Type 0} (f : A → B) (xs ys : List A) → map f (xs ++ ys) ≡ map f xs ++ map f ys
+map-append _ [] _ = refl
+map-append f (x ∷ xs) ys = ap (λ t. f x ∷ t) (map-append f xs ys)
+
+pub get_elem?-map-some : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (x : A)
+    → get_elem? xs i ≡ Some x
+    → get_elem? (map f xs) i ≡ Some (f x)
+get_elem?-map-some _ [] _ _ h = absurd (grind only h)
+get_elem?-map-some f (y ∷ _) zero x h =
+    let eq : y ≡ x = grind only h in ap (λ t. Some (f t)) eq
+get_elem?-map-some f (_ ∷ xs) (suc i) x h = get_elem?-map-some f xs i x h
+
+pub get_elem?-map-rev : {A B : Type 0} (f : A → B) (xs : List A) (i : ℕ) (y : B)
+    → get_elem? (map f xs) i ≡ Some y
+    → (x : A) × (get_elem? xs i ≡ Some x) × (f x ≡ y)
+get_elem?-map-rev _ [] _ _ h = absurd (grind only h)
+get_elem?-map-rev f (x ∷ _) zero y h =
+    let eq : f x ≡ y = grind only h in (x, refl, eq)
+get_elem?-map-rev f (_ ∷ xs) (suc i) y h = get_elem?-map-rev f xs i y h
+
+pub take-drop-id : {A : Type 0} (xs : List A) (n : ℕ) → take n xs ++ drop n xs ≡ xs
+take-drop-id [] zero = refl
+take-drop-id [] (suc _) = refl
+take-drop-id (_ ∷ _) zero = refl
+take-drop-id (x ∷ xs) (suc n) = ap (λ t. x ∷ t) (take-drop-id xs n)
+
+pub take-all : {A : Type 0} (xs : List A) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+take-all [] zero _ = refl
+take-all [] (suc _) _ = refl
+take-all (_ ∷ _) zero h = absurd (omega only h)
+take-all (x ∷ xs) (suc n) h = ap (λ t. x ∷ t) (take-all xs n (omega only h))
+
+pub get_elem?-append-cases : {A : Type 0} (xs ys : List A) (i : ℕ) (v : A)
+    → get_elem? (xs ++ ys) i ≡ Some v
+    → ((i < length xs) × (get_elem? xs i ≡ Some v))
+      ⊎ ((length xs ≤ i) × (get_elem? ys (i - length xs) ≡ Some v))
+get_elem?-append-cases xs ys i v h =
+    let cases : (i < length xs) ⊎ (length xs ≤ i) = omega in
+    elim cases [
+        | inl lt ↦ inl (lt, sym (at_front xs ys i lt) ∙ h)
+        | inr ge ↦ inr (ge, sym (at_back xs ys i (i - length xs) (omega only ge)) ∙ h)
+    ]
+
+-- ----------------------------------------------------------------------------
+-- 2. Boolean equality soundness & completeness for layout fold matching
+-- ----------------------------------------------------------------------------
+
+pub eqb-refl-nat : (n : ℕ) → eqb n n ≡ true
+eqb-refl-nat n = grind
+
+pub bool-and-true : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+bool-and-true true true _ = (refl, refl)
+bool-and-true true false h = absurd (grind only h)
+bool-and-true false _ h = absurd (grind only h)
+
+pub placed_spec-ext : (a b : PlacedSpec)
+    → a.index ≡ b.index
+    → a.local_offset ≡ b.local_offset
+    → a.name_len ≡ b.name_len
+    → a.data_len ≡ b.data_len
+    → a.payload_start ≡ b.payload_start
+    → a.payload_end ≡ b.payload_end
+    → a.local_end ≡ b.local_end
+    → a.central_offset ≡ b.central_offset
+    → a.central_end ≡ b.central_end
+    → a ≡ b
+placed_spec-ext a b h0 h1 h2 h3 h4 h5 h6 h7 h8 = grind only (h0, h1, h2, h3, h4, h5, h6, h7, h8)
+
+pub placed_spec_eq_bool-refl : (a : PlacedSpec) → placed_spec_eq_bool a a ≡ true
+placed_spec_eq_bool-refl a = grind
+
+pub placed_spec_eq_bool-sound : (a b : PlacedSpec) → placed_spec_eq_bool a b ≡ true → a ≡ b
+placed_spec_eq_bool-sound a b h = grind only h
+
+pub placed_specs_eq_bool-refl : (xs : List PlacedSpec) → placed_specs_eq_bool xs xs ≡ true
+placed_specs_eq_bool-refl [] = refl
+placed_specs_eq_bool-refl (x ∷ xs) = grind only (placed_spec_eq_bool-refl x, placed_specs_eq_bool-refl xs)
+
+pub placed_specs_eq_bool-sound : (xs ys : List PlacedSpec) → placed_specs_eq_bool xs ys ≡ true → xs ≡ ys
+placed_specs_eq_bool-sound [] [] _ = refl
+placed_specs_eq_bool-sound [] (_ ∷ _) h = absurd (grind only h)
+placed_specs_eq_bool-sound (_ ∷ _) [] h = absurd (grind only h)
+placed_specs_eq_bool-sound (x ∷ xs) (y ∷ ys) h =
+    let parts = bool-and-true (placed_spec_eq_bool x y) (placed_specs_eq_bool xs ys) h in
+    grind only (placed_spec_eq_bool-sound x y parts.0, placed_specs_eq_bool-sound xs ys parts.1)
+
+pub layout_state_eq_bool-refl : (s : LayoutState) → layout_state_eq_bool s s ≡ true
+layout_state_eq_bool-refl (c, l, d) = grind
+
+pub layout_state_eq_bool-sound : (s1 s2 : LayoutState) → layout_state_eq_bool s1 s2 ≡ true → s1 ≡ s2
+layout_state_eq_bool-sound (c1, l1, d1) (c2, l2, d2) h = grind only h
+
+pub layout_fold_matches_pairs-iff :
+    (ds : List (ℕ × ℕ)) (st : LayoutState) (ps : List PlacedSpec)
+    → (layout_fold_matches_pairs ds st ps ≡ true) ↔ (layout_fold_from_zero ds ≡ Some (st, ps))
+layout_fold_matches_pairs-iff ds st ps = (fwd, bwd)
+  where
+    fwd : layout_fold_matches_pairs ds st ps ≡ true → layout_fold_from_zero ds ≡ Some (st, ps)
+    fwd h = go (layout_fold_from_zero ds) refl h
+      where
+        go : (res : Option (LayoutState × List PlacedSpec))
+            → layout_fold_from_zero ds ≡ res
+            → elim res [ | None ↦ false | Some (st', ps') ↦ layout_state_eq_bool st st' && placed_specs_eq_bool ps ps' ] ≡ true
+            → layout_fold_from_zero ds ≡ Some (st, ps)
+        go None _ hf = absurd (grind only hf)
+        go (Some (st', ps')) eq ht =
+            let parts = bool-and-true (layout_state_eq_bool st st') (placed_specs_eq_bool ps ps') ht in
+            let s_eq = layout_state_eq_bool-sound st st' parts.0 in
+            let p_eq = placed_specs_eq_bool-sound ps ps' parts.1 in
+            grind only (eq, s_eq, p_eq)
+
+    bwd : layout_fold_from_zero ds ≡ Some (st, ps) → layout_fold_matches_pairs ds st ps ≡ true
+    bwd eq =
+        rw eq (grind only (layout_state_eq_bool-refl st, placed_specs_eq_bool-refl ps))
+
+-- ----------------------------------------------------------------------------
+-- 3. Checked Layout Composition Theorems
+-- ----------------------------------------------------------------------------
+
+-- Forward composition: composing two succeeding folds produces the appended placement list.
+pub layout_fold-append :
+    (s0 s1 s2 : LayoutState) (xs ys : List (ℕ × ℕ)) (ps1 ps2 : List PlacedSpec)
+    → layout_fold s0 xs ≡ Some (s1, ps1)
+    → layout_fold s1 ys ≡ Some (s2, ps2)
+    → layout_fold s0 (xs ++ ys) ≡ Some (s2, ps1 ++ ps2)
+layout_fold-append s0 s1 s2 [] ys ps1 ps2 h1 h2 =
+    let eq_s : s0 ≡ s1 = grind only h1 in
+    let eq_p : ps1 ≡ [] = grind only h1 in
+    grind only (eq_s, eq_p, h2)
+layout_fold-append (c, l, d) s1 s2 ((n, m) ∷ rest) ys ps1 ps2 h1 h2 =
+    step (step_fits c l d n m) refl h1
+         (λ ps_rest hr. layout_fold-append (advance_state (c, l, d) n m) s1 s2 rest ys ps_rest ps2 hr h2)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1)
+        → ((ps_rest : List PlacedSpec) → layout_fold (advance_state (c, l, d) n m) rest ≡ Some (s1, ps_rest) → layout_fold (advance_state (c, l, d) n m) (rest ++ ys) ≡ Some (s2, ps_rest ++ ps2))
+        → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some (s2, ps1 ++ ps2)
+    step false hf h1f _ = absurd (grind only (hf, h1f))
+    step true ht h1t ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) rest) refl ht h1t
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1)
+            → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some (s2, ps1 ++ ps2)
+        inner None hr ht' h1' = absurd (grind only (hr, ht', h1'))
+        inner (Some (s_mid, ps_rest)) hr ht' h1' =
+            let eq_s : s_mid ≡ s1 = grind only (hr, ht', h1') in
+            let eq_p : ps1 ≡ mk_placed (c, l, d) n m ∷ ps_rest = grind only (hr, ht', h1') in
+            let ih = ih_fn ps_rest (grind only (hr, eq_s)) in
+            grind only (ht', ih, eq_p)
+
+-- Failure absorption: if the prefix fails, appending any suffix still fails.
+pub layout_fold-append-none :
+    (s0 : LayoutState) (xs ys : List (ℕ × ℕ))
+    → layout_fold s0 xs ≡ None
+    → layout_fold s0 (xs ++ ys) ≡ None
+layout_fold-append-none _ [] _ h = absurd (grind only h)
+layout_fold-append-none (c, l, d) ((n, m) ∷ rest) ys h =
+    step (step_fits c l d n m) refl h
+         (λ hr. layout_fold-append-none (advance_state (c, l, d) n m) rest ys hr)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ None
+        → (layout_fold (advance_state (c, l, d) n m) rest ≡ None → layout_fold (advance_state (c, l, d) n m) (rest ++ ys) ≡ None)
+        → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ None
+    step false hf _ _ = grind only hf
+    step true ht h' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) rest) refl ht h'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ None
+            → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ None
+        inner None hr ht' _ =
+            let ih = ih_fn hr in
+            grind only (ht', ih)
+        inner (Some _) hr ht' hf = absurd (grind only (hr, ht', hf))
+
+-- Converse decomposition: a succeeding fold over `xs ++ ys` splits at an intermediate state.
+-- Uniqueness of that split follows immediately from determinism of `layout_fold`
+-- (see `layout_fold-append-inv-unique` below).
+pub layout_fold-append-inv :
+    (s0 s2 : LayoutState) (xs ys : List (ℕ × ℕ)) (ps : List PlacedSpec)
+    → layout_fold s0 (xs ++ ys) ≡ Some (s2, ps)
+    → (s1 : LayoutState) × (ps1 : List PlacedSpec) × (ps2 : List PlacedSpec)
+      × (layout_fold s0 xs ≡ Some (s1, ps1))
+      × (layout_fold s1 ys ≡ Some (s2, ps2))
+      × (ps ≡ ps1 ++ ps2)
+layout_fold-append-inv s0 s2 [] ys ps h = (s0, [], ps, refl, h, refl)
+layout_fold-append-inv (c, l, d) s2 ((n, m) ∷ rest) ys ps h =
+    step (step_fits c l d n m) refl h
+         (λ ps_tail hr. layout_fold-append-inv (advance_state (c, l, d) n m) s2 rest ys ps_tail hr)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some (s2, ps)
+        → ((ps_tail : List PlacedSpec)
+            → layout_fold (advance_state (c, l, d) n m) (rest ++ ys) ≡ Some (s2, ps_tail)
+            → (s1 : LayoutState) × (ps1 : List PlacedSpec) × (ps2 : List PlacedSpec)
+              × (layout_fold (advance_state (c, l, d) n m) rest ≡ Some (s1, ps1))
+              × (layout_fold s1 ys ≡ Some (s2, ps2))
+              × (ps_tail ≡ ps1 ++ ps2))
+        → (s1 : LayoutState) × (ps1 : List PlacedSpec) × (ps2 : List PlacedSpec)
+          × (layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1))
+          × (layout_fold s1 ys ≡ Some (s2, ps2))
+          × (ps ≡ ps1 ++ ps2)
+    step false hf h' _ = absurd (grind only (hf, h'))
+    step true ht h' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) (rest ++ ys)) refl ht h'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) (rest ++ ys) ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some (s2, ps)
+            → (s1 : LayoutState) × (ps1 : List PlacedSpec) × (ps2 : List PlacedSpec)
+              × (layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1))
+              × (layout_fold s1 ys ≡ Some (s2, ps2))
+              × (ps ≡ ps1 ++ ps2)
+        inner None hr ht' h'' = absurd (grind only (hr, ht', h''))
+        inner (Some (s_end, ps_tail)) hr ht' h'' =
+            let eq_s : s_end ≡ s2 = grind only (hr, ht', h'') in
+            let eq_p : ps ≡ mk_placed (c, l, d) n m ∷ ps_tail = grind only (hr, ht', h'') in
+            let dec = ih_fn ps_tail (grind only (hr, eq_s)) in
+            (dec.0, mk_placed (c, l, d) n m ∷ dec.1, dec.2,
+             grind only (ht', dec.3),
+             dec.4,
+             grind only (eq_p, dec.5))
+
+-- Uniqueness corollary for `layout_fold-append-inv`: because `layout_fold` is a pure function,
+-- any two decompositions of `xs ++ ys` from `s0` agree on `(s1, ps1, ps2)`.
+pub layout_fold-append-inv-unique :
+    (s0 s1 s1' s2 : LayoutState) (xs ys : List (ℕ × ℕ)) (ps ps1 ps1' ps2 ps2' : List PlacedSpec)
+    → layout_fold s0 xs ≡ Some (s1, ps1)
+    → layout_fold s1 ys ≡ Some (s2, ps2)
+    → ps ≡ ps1 ++ ps2
+    → layout_fold s0 xs ≡ Some (s1', ps1')
+    → layout_fold s1' ys ≡ Some (s2, ps2')
+    → ps ≡ ps1' ++ ps2'
+    → (s1 ≡ s1') × (ps1 ≡ ps1') × (ps2 ≡ ps2')
+layout_fold-append-inv-unique _ _ _ _ _ _ _ _ _ _ _ hx1 hy1 _ hx2 hy2 _ =
+    let hs : _ = grind only (hx1, hx2) in
+    let hp1 : _ = grind only (hx1, hx2) in
+    let hp2 : _ = grind only (hs, hy1, hy2) in
+    (hs, hp1, hp2)
+
+-- ----------------------------------------------------------------------------
+-- 4. Prefix invariant construction & push preservation
+-- ----------------------------------------------------------------------------
+
+pub prefix_inv-empty : PrefixInv [] 0 0 0
+prefix_inv-empty = record {
+    len_eq = refl;
+    count_le = omega;
+    size_le = omega;
+    empty_zero = λ _. (refl, refl);
+    first_zero = λ _ h. absurd (grind only h);
+    contig = λ _ _ _ h _. absurd (grind only h);
+    last_end = λ _ h _. absurd (omega only h);
+    idx_eq = λ _ _ h. absurd (grind only h);
+    entry_ok = λ _ _ h. absurd (grind only h);
+}
+
+pub mk_placed-ok :
+    (count local_end central_len name_len data_len : ℕ)
+    → step_fits count local_end central_len name_len data_len ≡ true
+    → PlacedSpecOk (mk_placed (count, local_end, central_len) name_len data_len)
+mk_placed-ok count local_end central_len name_len data_len h =
+    (grind only h, grind only h, grind only h,
+     omega, omega, omega, omega,
+     grind only h, omega, omega, grind only h)
+
+pub prefix_inv-push :
+    (entries : List PlacedSpec)
+    (count local_end central_len name_len data_len : ℕ)
+    → PrefixInv entries count local_end central_len
+    → step_fits count local_end central_len name_len data_len ≡ true
+    → PrefixInv
+        (entries ++ [ mk_placed (count, local_end, central_len) name_len data_len ])
+        (count + 1)
+        (local_end + local_record_len name_len data_len)
+        (central_len + central_record_len name_len)
+prefix_inv-push entries count local_end central_len name_len data_len inv fits =
+    let new_e = mk_placed (count, local_end, central_len) name_len data_len in
+    let new_entries = entries ++ [ new_e ] in
+    record {
+        len_eq = grind only (lengths, inv.len_eq);
+        count_le = grind only fits;
+        size_le = grind only fits;
+        empty_zero = λ h. absurd (omega only h);
+        first_zero = first_zero_pf;
+        contig = contig_pf;
+        last_end = last_end_pf;
+        idx_eq = idx_eq_pf;
+        entry_ok = entry_ok_pf;
+    }
+  where
+    new_e : PlacedSpec
+    new_e = mk_placed (count, local_end, central_len) name_len data_len
+
+    first_zero_pf : (e : PlacedSpec)
+        → get_elem? (entries ++ [ new_e ]) 0 ≡ Some e
+        → (e.local_offset ≡ 0) × (e.central_offset ≡ 0)
+    first_zero_pf e h =
+        elim (get_elem?-append-cases entries [ new_e ] 0 e h) [
+            | inl p ↦ inv.first_zero e p.1
+            | inr p ↦
+                let c0 : count ≡ 0 = omega only (inv.len_eq, p.0) in
+                let ez = inv.empty_zero c0 in
+                let ee : e ≡ new_e = grind only (p.1, inv.len_eq, c0) in
+                grind only (ee, ez)
+        ]
+
+    contig_pf : (i : ℕ) (e1 e2 : PlacedSpec)
+        → get_elem? (entries ++ [ new_e ]) i ≡ Some e1
+        → get_elem? (entries ++ [ new_e ]) (suc i) ≡ Some e2
+        → (e2.local_offset ≡ e1.local_end) × (e2.central_offset ≡ e1.central_end)
+    contig_pf i e1 e2 h1 h2 =
+        let b2 : suc i < length (entries ++ [ new_e ]) = at_bound (entries ++ [ new_e ]) (suc i) h2 in
+        let i_lt : i < count = grind only (b2, lengths, inv.len_eq) in
+        let h1_old : get_elem? entries i ≡ Some e1 =
+            sym (at_front entries [ new_e ] i (omega only (i_lt, inv.len_eq))) ∙ h1 in
+        let cases : (suc i < count) ⊎ (suc i ≡ count) = omega only i_lt in
+        elim cases [
+            | inl lt ↦
+                let h2_old : get_elem? entries (suc i) ≡ Some e2 =
+                    sym (at_front entries [ new_e ] (suc i) (omega only (lt, inv.len_eq))) ∙ h2 in
+                inv.contig i e1 e2 h1_old h2_old
+            | inr eq ↦
+                let h1_last : get_elem? entries (count - 1) ≡ Some e1 =
+                    ap (λ k. get_elem? entries k) (omega only eq) ∙ h1_old in
+                let le = inv.last_end e1 (omega only i_lt) h1_last in
+                let h2_new : get_elem? (entries ++ [ new_e ]) (length entries) ≡ Some e2 =
+                    ap (λ k. get_elem? (entries ++ [ new_e ]) k) (omega only (eq, inv.len_eq)) ∙ h2 in
+                let e2_eq : e2 ≡ new_e = grind only (at_end entries new_e, h2_new) in
+                (grind only (e2_eq, le.0), grind only (e2_eq, le.1))
+        ]
+
+    last_end_pf : (e : PlacedSpec)
+        → 0 < count + 1
+        → get_elem? (entries ++ [ new_e ]) ((count + 1) - 1) ≡ Some e
+        → (e.local_end ≡ local_end + local_record_len name_len data_len)
+          × (e.central_end ≡ central_len + central_record_len name_len)
+    last_end_pf e _ h =
+        let h_end : get_elem? (entries ++ [ new_e ]) (length entries) ≡ Some e =
+            ap (λ k. get_elem? (entries ++ [ new_e ]) k) (omega only inv.len_eq) ∙ h in
+        let ee : e ≡ new_e = grind only (at_end entries new_e, h_end) in
+        (grind only ee, grind only ee)
+
+    idx_eq_pf : (i : ℕ) (e : PlacedSpec)
+        → get_elem? (entries ++ [ new_e ]) i ≡ Some e
+        → e.index ≡ i
+    idx_eq_pf i e h =
+        elim (get_elem?-append-cases entries [ new_e ] i e h) [
+            | inl p ↦ inv.idx_eq i e p.1
+            | inr p ↦
+                let b : i < length (entries ++ [ new_e ]) = at_bound (entries ++ [ new_e ]) i h in
+                let i_eq : i ≡ count = grind only (b, p.0, lengths, inv.len_eq) in
+                let h_end : get_elem? (entries ++ [ new_e ]) (length entries) ≡ Some e =
+                    ap (λ k. get_elem? (entries ++ [ new_e ]) k) (omega only (i_eq, inv.len_eq)) ∙ h in
+                let ee : e ≡ new_e = grind only (at_end entries new_e, h_end) in
+                grind only (ee, i_eq)
+        ]
+
+    entry_ok_pf : (i : ℕ) (e : PlacedSpec)
+        → get_elem? (entries ++ [ new_e ]) i ≡ Some e
+        → PlacedSpecOk e
+    entry_ok_pf i e h =
+        elim (get_elem?-append-cases entries [ new_e ] i e h) [
+            | inl p ↦ inv.entry_ok i e p.1
+            | inr p ↦
+                let b : i < length (entries ++ [ new_e ]) = at_bound (entries ++ [ new_e ]) i h in
+                let i_eq : i ≡ count = grind only (b, p.0, lengths, inv.len_eq) in
+                let h_end : get_elem? (entries ++ [ new_e ]) (length entries) ≡ Some e =
+                    ap (λ k. get_elem? (entries ++ [ new_e ]) k) (omega only (i_eq, inv.len_eq)) ∙ h in
+                let ee : e ≡ new_e = grind only (at_end entries new_e, h_end) in
+                subst PlacedSpecOk (sym ee) (mk_placed-ok count local_end central_len name_len data_len fits)
+        ]
+
+-- ----------------------------------------------------------------------------
+-- 5. Structural Theorems derived from `PrefixInv`
+-- ----------------------------------------------------------------------------
+
+-- Exact local contiguity: entry 0 starts at 0, and every subsequent local record starts at prev.local_end.
+pub prefix_inv-local-contiguity :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → ((e0 : PlacedSpec) → get_elem? entries 0 ≡ Some e0 → e0.local_offset ≡ 0)
+      × ((i : ℕ) (e1 e2 : PlacedSpec)
+          → get_elem? entries i ≡ Some e1
+          → get_elem? entries (suc i) ≡ Some e2
+          → e2.local_offset ≡ e1.local_end)
+prefix_inv-local-contiguity inv =
+    (λ e0 h. (inv.first_zero e0 h).0,
+     λ i e1 e2 h1 h2. (inv.contig i e1 e2 h1 h2).0)
+
+-- Exact central contiguity: entry 0 starts at 0, and every subsequent central record starts at prev.central_end.
+pub prefix_inv-central-contiguity :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → ((e0 : PlacedSpec) → get_elem? entries 0 ≡ Some e0 → e0.central_offset ≡ 0)
+      × ((i : ℕ) (e1 e2 : PlacedSpec)
+          → get_elem? entries i ≡ Some e1
+          → get_elem? entries (suc i) ≡ Some e2
+          → e2.central_offset ≡ e1.central_end)
+prefix_inv-central-contiguity inv =
+    (λ e0 h. (inv.first_zero e0 h).1,
+     λ i e1 e2 h1 h2. (inv.contig i e1 e2 h1 h2).1)
+
+-- Monotonicity by induction on the upper index `j`.
+pub prefix_inv-order-ends :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → (i j : ℕ) (e1 e2 : PlacedSpec)
+    → i < j
+    → get_elem? entries i ≡ Some e1
+    → get_elem? entries j ≡ Some e2
+    → (e1.local_end ≤ e2.local_offset) × (e1.central_end ≤ e2.central_offset)
+prefix_inv-order-ends _ _ zero _ _ lt _ _ = absurd (omega only lt)
+prefix_inv-order-ends {entries} inv i (suc k) e1 e2 lt h1 h2 =
+    let cases : (i ≡ k) ⊎ (i < k) = omega only lt in
+    elim cases [
+        | inl eq ↦
+            let h1k : get_elem? entries k ≡ Some e1 =
+                ap (λ n. get_elem? entries n) (sym eq) ∙ h1 in
+            let cg = inv.contig k e1 e2 h1k h2 in
+            (omega only cg.0, omega only cg.1)
+        | inr ik ↦
+            let bk : suc k < length entries = at_bound entries (suc k) h2 in
+            let ex = has_some entries k (omega only bk) in
+            let ih = prefix_inv-order-ends inv i k e1 ex.0 ik h1 ex.1 in
+            let okk = inv.entry_ok k ex.0 ex.1 in
+            let cg = inv.contig k ex.0 e2 ex.1 h2 in
+            (omega only (ih.0, okk.6, cg.0),
+             omega only (ih.1, okk.9, cg.1))
+    ]
+
+-- Pairwise body disjointness + strict local/central offset monotonicity.
+pub prefix_inv-body-disjoint :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → (i j : ℕ) (e1 e2 : PlacedSpec)
+    → i < j
+    → get_elem? entries i ≡ Some e1
+    → get_elem? entries j ≡ Some e2
+    → (e1.local_offset < e1.payload_start)
+      × (e1.payload_end ≤ e1.local_end)
+      × (e1.local_end ≤ e2.local_offset)
+      × (e2.local_offset < e2.payload_start)
+      × (e1.payload_end < e2.payload_start)
+      × (e1.local_offset < e2.local_offset)
+      × (e1.central_end ≤ e2.central_offset)
+      × (e1.central_offset < e2.central_offset)
+prefix_inv-body-disjoint inv i j e1 e2 lt h1 h2 =
+    let ord = prefix_inv-order-ends inv i j e1 e2 lt h1 h2 in
+    let ok1 = inv.entry_ok i e1 h1 in
+    let ok2 = inv.entry_ok j e2 h2 in
+    (omega only ok1.3,
+     omega only ok1.5,
+     ord.0,
+     omega only ok2.3,
+     omega only (ok1.5, ord.0, ok2.3),
+     omega only (ok1.6, ord.0),
+     ord.1,
+     omega only (ok1.9, ord.1))
+
+-- Central directory starts at `cd_offset = local_end`, strictly after every header and body.
+pub prefix_inv-cd-after-bodies :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → (i : ℕ) (e : PlacedSpec)
+    → get_elem? entries i ≡ Some e
+    → (e.payload_end ≤ e.local_end)
+      × (e.local_end ≤ local_end)
+      × (e.central_end ≤ central_len)
+prefix_inv-cd-after-bodies {entries} {count} inv i e h =
+    let bi : i < length entries = at_bound entries i h in
+    let i_lt : i < count = omega only (bi, inv.len_eq) in
+    let oki = inv.entry_ok i e h in
+    let last_idx = count - 1 in
+    let ex_last = has_some entries last_idx (omega only (i_lt, inv.len_eq)) in
+    let le = inv.last_end ex_last.0 (omega only i_lt) ex_last.1 in
+    let cases : (i ≡ last_idx) ⊎ (i < last_idx) = omega only i_lt in
+    elim cases [
+        | inl eq ↦
+            let hl : get_elem? entries last_idx ≡ Some e =
+                ap (λ n. get_elem? entries n) (sym eq) ∙ h in
+            let ee : e ≡ ex_last.0 = grind only (hl, ex_last.1) in
+            (omega only oki.5,
+             grind only (ee, le.0),
+             grind only (ee, le.1))
+        | inr lt ↦
+            let ord = prefix_inv-order-ends inv i last_idx e ex_last.0 lt h ex_last.1 in
+            let okl = inv.entry_ok last_idx ex_last.0 ex_last.1 in
+            (omega only oki.5,
+             omega only (ord.0, okl.6, le.0),
+             omega only (ord.1, okl.9, le.1))
+    ]
+
+-- Every central record's `local_offset` resolves uniquely to its exact local entry index.
+pub prefix_inv-local_offset-unique :
+    {entries : List PlacedSpec} {count local_end central_len : ℕ}
+    → PrefixInv entries count local_end central_len
+    → (i j : ℕ) (e1 e2 : PlacedSpec)
+    → get_elem? entries i ≡ Some e1
+    → get_elem? entries j ≡ Some e2
+    → e1.local_offset ≡ e2.local_offset
+    → i ≡ j
+prefix_inv-local_offset-unique inv i j e1 e2 h1 h2 eq =
+    let cases : (i < j) ⊎ ((i ≡ j) ⊎ (j < i)) = omega in
+    elim cases [
+        | inl lt ↦
+            let d = prefix_inv-body-disjoint inv i j e1 e2 lt h1 h2 in
+            absurd (omega only (d.5, eq))
+        | inr rest ↦
+            elim rest [
+                | inl same ↦ same
+                | inr gt ↦
+                    let d = prefix_inv-body-disjoint inv j i e2 e1 gt h2 h1 in
+                    absurd (omega only (d.5, eq))
+            ]
+    ]
+
+-- ----------------------------------------------------------------------------
+-- 6. Layout fold preserves `PrefixInv`
+-- ----------------------------------------------------------------------------
+
+pub layout_fold-preserves-prefix-inv :
+    (acc ps : List PlacedSpec) (s0 s1 : LayoutState) (ds : List (ℕ × ℕ))
+    → PrefixInv acc s0.0 s0.1 s0.2
+    → layout_fold s0 ds ≡ Some (s1, ps)
+    → PrefixInv (acc ++ ps) s1.0 s1.1 s1.2
+layout_fold-preserves-prefix-inv acc ps s0 s1 [] inv h =
+    let eq_s : s0 ≡ s1 = grind only h in
+    let eq_p : ps ≡ [] = grind only h in
+    grind only (inv, eq_s, eq_p, append-nil acc)
+layout_fold-preserves-prefix-inv acc ps (c, l, d) s1 ((n, m) ∷ rest) inv h =
+    step (step_fits c l d n m) refl h
+         (λ ps_rest inv_next hr.
+             layout_fold-preserves-prefix-inv
+                 (acc ++ [ mk_placed (c, l, d) n m ]) ps_rest (advance_state (c, l, d) n m) s1 rest
+                 inv_next hr)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps)
+        → ((ps_rest : List PlacedSpec)
+            → PrefixInv (acc ++ [ mk_placed (c, l, d) n m ]) (c + 1) (l + local_record_len n m) (d + central_record_len n)
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ Some (s1, ps_rest)
+            → PrefixInv ((acc ++ [ mk_placed (c, l, d) n m ]) ++ ps_rest) s1.0 s1.1 s1.2)
+        → PrefixInv (acc ++ ps) s1.0 s1.1 s1.2
+    step false hf h' _ = absurd (grind only (hf, h'))
+    step true ht h' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) rest) refl ht h'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps)
+            → PrefixInv (acc ++ ps) s1.0 s1.1 s1.2
+        inner None hr ht' h'' = absurd (grind only (hr, ht', h''))
+        inner (Some (s_end, ps_rest)) hr ht' h'' =
+            let eq_s : s_end ≡ s1 = grind only (hr, ht', h'') in
+            let eq_p : ps ≡ mk_placed (c, l, d) n m ∷ ps_rest = grind only (hr, ht', h'') in
+            let placed = mk_placed (c, l, d) n m in
+            let inv_next = prefix_inv-push acc c l d n m inv ht' in
+            let ih = ih_fn ps_rest inv_next (grind only (hr, eq_s)) in
+            let assoc : (acc ++ [ placed ]) ++ ps_rest ≡ acc ++ (placed ∷ ps_rest) =
+                append_assoc acc [ placed ] ps_rest in
+            let eq_list : (acc ++ [ placed ]) ++ ps_rest ≡ acc ++ ps =
+                assoc ∙ ap (λ t. acc ++ t) (sym eq_p) in
+            subst (λ l. PrefixInv l s1.0 s1.1 s1.2) eq_list ih
+
+pub layout_fold_from_zero-prefix-inv :
+    (ds : List (ℕ × ℕ)) (s : LayoutState) (ps : List PlacedSpec)
+    → layout_fold_from_zero ds ≡ Some (s, ps)
+    → PrefixInv ps s.0 s.1 s.2
+layout_fold_from_zero-prefix-inv ds s ps h =
+    layout_fold-preserves-prefix-inv [] ps (0, 0, 0) s ds prefix_inv-empty h
+
+-- If the prefix succeeds at `s1` and the suffix fails from `s1`, the combined fold fails.
+-- Direct corollary of `layout_fold-append-inv`.
+pub layout_fold-append-snd-none :
+    (s0 s1 : LayoutState) (xs ys : List (ℕ × ℕ)) (ps1 : List PlacedSpec)
+    → layout_fold s0 xs ≡ Some (s1, ps1)
+    → layout_fold s1 ys ≡ None
+    → layout_fold s0 (xs ++ ys) ≡ None
+layout_fold-append-snd-none s0 s1 xs ys ps1 h1 h2 =
+    go (layout_fold s0 (xs ++ ys)) refl
+  where
+    go : (r : Option (LayoutState × List PlacedSpec))
+        → layout_fold s0 (xs ++ ys) ≡ r
+        → layout_fold s0 (xs ++ ys) ≡ None
+    go None hr = hr
+    go (Some (s2, ps)) hr =
+        let dec = layout_fold-append-inv s0 s2 xs ys ps hr in
+        absurd (grind only (h1, dec.3, dec.4, h2))
+
+-- ----------------------------------------------------------------------------
+-- 7. Exact error-variant specification lemmas (`step_error`, `layout_fold_err`)
+-- ----------------------------------------------------------------------------
+
+pub step_error-none-of-fits :
+    (c l d n m : ℕ)
+    → step_fits c l d n m ≡ true
+    → step_error c l d n m ≡ None
+step_error-none-of-fits c l d n m hf = grind only hf
+
+pub layout_fold_err-none-of-fold-some :
+    (s0 s1 : LayoutState) (ds : List (ℕ × ℕ)) (ps : List PlacedSpec)
+    → layout_fold s0 ds ≡ Some (s1, ps)
+    → layout_fold_err s0 ds ≡ None
+layout_fold_err-none-of-fold-some _ _ [] _ _ = refl
+layout_fold_err-none-of-fold-some (c, l, d) s1 ((n, m) ∷ rest) ps h =
+    step (step_fits c l d n m) refl h
+         (λ ps_rest hr. layout_fold_err-none-of-fold-some (advance_state (c, l, d) n m) s1 rest ps_rest hr)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps)
+        → ((ps_rest : List PlacedSpec) → layout_fold (advance_state (c, l, d) n m) rest ≡ Some (s1, ps_rest) → layout_fold_err (advance_state (c, l, d) n m) rest ≡ None)
+        → layout_fold_err (c, l, d) ((n, m) ∷ rest) ≡ None
+    step false hf h' _ = absurd (grind only (hf, h'))
+    step true ht h' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) rest) refl ht h'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps)
+            → layout_fold_err (c, l, d) ((n, m) ∷ rest) ≡ None
+        inner None hr ht' h'' = absurd (grind only (hr, ht', h''))
+        inner (Some (s_end, ps_rest)) hr ht' h'' =
+            let eq_s : s_end ≡ s1 = grind only (hr, ht', h'') in
+            let he : step_error c l d n m ≡ None = step_error-none-of-fits c l d n m ht' in
+            let ih = ih_fn ps_rest (grind only (hr, eq_s)) in
+            grind only (he, ih)
+
+pub layout_fold_err-append-some :
+    (s0 s1 : LayoutState) (xs ys : List (ℕ × ℕ)) (ps1 : List PlacedSpec) (err : error-Error)
+    → layout_fold s0 xs ≡ Some (s1, ps1)
+    → layout_fold_err s1 ys ≡ Some err
+    → layout_fold_err s0 (xs ++ ys) ≡ Some err
+layout_fold_err-append-some s0 s1 [] ys _ _ hx hy =
+    let eq_s : s0 ≡ s1 = grind only hx in
+    grind only (eq_s, hy)
+layout_fold_err-append-some (c, l, d) s1 ((n, m) ∷ rest) ys ps1 err hx hy =
+    step (step_fits c l d n m) refl hx
+         (λ ps_rest hr. layout_fold_err-append-some (advance_state (c, l, d) n m) s1 rest ys ps_rest err hr hy)
+  where
+    step : (fits : Bool)
+        → step_fits c l d n m ≡ fits
+        → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1)
+        → ((ps_rest : List PlacedSpec) → layout_fold (advance_state (c, l, d) n m) rest ≡ Some (s1, ps_rest) → layout_fold_err (advance_state (c, l, d) n m) (rest ++ ys) ≡ Some err)
+        → layout_fold_err (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some err
+    step false hf hx' _ = absurd (grind only (hf, hx'))
+    step true ht hx' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) n m) rest) refl ht hx'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) n m) rest ≡ r
+            → step_fits c l d n m ≡ true
+            → layout_fold (c, l, d) ((n, m) ∷ rest) ≡ Some (s1, ps1)
+            → layout_fold_err (c, l, d) (((n, m) ∷ rest) ++ ys) ≡ Some err
+        inner None hr ht' hx'' = absurd (grind only (hr, ht', hx''))
+        inner (Some (s_mid, ps_rest)) hr ht' hx'' =
+            let eq_s : s_mid ≡ s1 = grind only (hr, ht', hx'') in
+            let he : step_error c l d n m ≡ None = step_error-none-of-fits c l d n m ht' in
+            let ih = ih_fn ps_rest (grind only (hr, eq_s)) in
+            grind only (he, ih)
+
+pub layout_fold_err-some-implies-fold-none :
+    (s0 : LayoutState) (ds : List (ℕ × ℕ)) (err : error-Error)
+    → layout_fold_err s0 ds ≡ Some err
+    → layout_fold s0 ds ≡ None
+layout_fold_err-some-implies-fold-none s0 ds err he =
+    go (layout_fold s0 ds) refl
+  where
+    go : (r : Option (LayoutState × List PlacedSpec))
+        → layout_fold s0 ds ≡ r
+        → layout_fold s0 ds ≡ None
+    go None hr = hr
+    go (Some (s1, ps)) hr =
+        absurd (grind only (he, layout_fold_err-none-of-fold-some s0 s1 ds ps hr))

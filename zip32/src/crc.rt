@@ -1,0 +1,125 @@
+// IEEE 802.3 / ISO 3309 reflected CRC-32 (polynomial 0xEDB88320, init/final XOR 0xFFFFFFFF).
+
+/// Reflected IEEE 802.3 / ISO 3309 CRC-32 polynomial (`0xEDB88320`).
+pub const CRC32_POLY: u32 = 0xEDB88320;
+/// Initial and final XOR mask (`0xFFFFFFFF`).
+pub const CRC32_INIT: u32 = 0xFFFFFFFF;
+
+/// Performs one reflected CRC-32 bit step.
+#[total]
+fn crc32_step_bit(c: u32) -> u32
+    ensures { result ≡ specs.crc32_bit_step c }
+{
+    if (c & 1) == 1 {
+        (c >> 1) ^ CRC32_POLY
+    } else {
+        c >> 1
+    }
+}
+
+/// Performs one CRC-32 byte step (8 reflected bit steps after XORing `b`).
+#[total]
+fn crc32_step_byte(c: u32, b: u8) -> u32
+    ensures { result ≡ specs.crc32_byte_step c b }
+{
+    let c0 = c ^ (b as u32);
+    let c1 = crc32_step_bit(c0);
+    let c2 = crc32_step_bit(c1);
+    let c3 = crc32_step_bit(c2);
+    let c4 = crc32_step_bit(c3);
+    let c5 = crc32_step_bit(c4);
+    let c6 = crc32_step_bit(c5);
+    let c7 = crc32_step_bit(c6);
+    crc32_step_bit(c7)
+}
+
+/// Updates an existing IEEE 802.3 CRC-32 value with `bytes`.
+#[total]
+pub fn crc32_update(crc: u32, bytes: &[u8]) -> u32
+    ensures spec { result ≡ specs.crc32_update_spec crc bytes.now }
+    ensures empty { bytes.now ≡ [] → result ≡ crc }
+{
+    let mut reg = crc ^ CRC32_INIT;
+    let mut i: usize = 0;
+    while i < bytes.len() {
+        reg = crc32_step_byte(reg, bytes[i]);
+        i += 1;
+    }
+    reg ^ CRC32_INIT
+}
+
+/// Computes the IEEE 802.3 CRC-32 checksum of `bytes`.
+#[total]
+pub fn crc32(bytes: &[u8]) -> u32
+    ensures spec { result ≡ specs.crc32_spec bytes.now }
+    ensures empty { bytes.now ≡ [] → result ≡ 0 }
+{
+    crc32_update(0, bytes)
+}
+
+/// CRC-32 of `left` followed by `right`. Equals updating the CRC of `left` with `right`.
+#[total]
+pub fn crc32_concat(left: &[u8], right: &[u8]) -> u32
+    ensures full { result ≡ specs.crc32_spec (left.now ++ right.now) }
+    ensures split { result ≡ specs.crc32_update_spec (specs.crc32_spec left.now) right.now }
+{
+    crc32_update(crc32(left), right)
+}
+
+/// CRC-32 of `left` followed by `right`, computed through `Crc32Hasher`.
+#[total]
+pub fn crc32_hasher_split(left: &[u8], right: &[u8]) -> u32
+    ensures full { result ≡ specs.crc32_spec (left.now ++ right.now) }
+{
+    let mut hasher = Crc32Hasher::new();
+    hasher.update(left);
+    hasher.update(right);
+    hasher.finish()
+}
+
+/// Streaming IEEE 802.3 CRC-32 hasher.
+#[derive(Drop, Clone, Copy)]
+pub struct Crc32Hasher {
+    value: u32,
+}
+
+impl Crc32Hasher {
+    /// Creates a new hasher initialized to the empty CRC-32 value (`0`).
+    #[total]
+    pub fn new() -> Crc32Hasher
+        ensures { result.value ≡ 0 }
+        ensures fed { result.value ≡ specs.crc32_spec [] }
+    {
+        Crc32Hasher { value: 0 }
+    }
+
+    /// Feeds `bytes` into the running CRC-32 state.
+    ///
+    /// If the running value is the CRC of some prior bytes, the new value is
+    /// the CRC of those bytes followed by `bytes`.
+    #[total]
+    pub fn update(&mut self, bytes: &[u8])
+        ensures { self.new.value ≡ specs.crc32_update_spec self.old.value bytes.now }
+        ensures fed {
+            (prior : List ℕ) →
+                specs.all_u8 prior ≡ true →
+                    self.old.value ≡ specs.crc32_spec prior →
+                        self.new.value ≡ specs.crc32_spec (prior ++ bytes.now)
+        }
+    {
+        self.value = crc32_update(self.value, bytes);
+    }
+
+    /// Returns the finalized CRC-32 checksum.
+    #[total]
+    pub fn finish(&self) -> u32
+        ensures { result ≡ self.now.value }
+        ensures fed {
+            (bytes : List ℕ) →
+                self.now.value ≡ specs.crc32_spec bytes →
+                    result ≡ specs.crc32_spec bytes
+        }
+    {
+        self.value
+    }
+}

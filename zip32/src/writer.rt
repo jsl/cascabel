@@ -1,0 +1,346 @@
+// Deterministic ZIP32 STORE archive writer with exact byte-level specifications.
+
+use crate::codec::{
+    push_central_header, push_eocd, push_local_header, CentralHeader, EocdRecord, LocalHeader,
+};
+use crate::crc::crc32;
+use crate::error::Error;
+use crate::layout::LayoutPlan;
+use crate::limits::ArchiveGeometry;
+use crate::name::validate_new_entry_name;
+
+ghost { from native.List use get_elem? };
+
+/// Input entry `(name, data)` for `write_archive`.
+#[derive(Drop, Clone)]
+pub struct ArchiveEntry {
+    name: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl ArchiveEntry {
+    /// Creates an archive entry from owned `name` and `data` byte vectors.
+    #[total]
+    pub fn new(name: Vec<u8>, data: Vec<u8>) -> ArchiveEntry
+        ensures { (result.name ≡ name) × (result.«data» ≡ «data») }
+    {
+        ArchiveEntry { name, data }
+    }
+
+    /// Entry name bytes.
+    #[total]
+    pub fn name(&self) -> &[u8]
+        ensures { result.now ≡ self.now.name }
+    {
+        self.name.as_slice()
+    }
+
+    /// Entry payload bytes.
+    #[total]
+    pub fn data(&self) -> &[u8]
+        ensures { result.now ≡ self.now.«data» }
+    {
+        self.data.as_slice()
+    }
+}
+
+/// Appends every byte from `src` to `out`, simultaneously establishing `specs.all_u8 src.now`.
+#[total]
+fn push_slice(out: &mut Vec<u8>, src: &[u8])
+    ensures {
+        (out.new ≡ out.old ++ src.now)
+        × (specs.all_u8 src.now ≡ true)
+    }
+{
+    let mut i: usize = 0;
+    while i < src.len() {
+        out.push(src[i]);
+        i += 1;
+    }
+}
+
+/// Copies a byte slice into a fresh `Vec<u8>`, establishing `specs.all_u8 src.now`.
+#[total]
+fn copy_slice(src: &[u8]) -> Vec<u8>
+    ensures {
+        (result ≡ src.now)
+        × (specs.all_u8 src.now ≡ true)
+    }
+{
+    let mut out = Vec::new();
+    push_slice(&mut out, src);
+    out
+}
+
+/// Deterministic streaming ZIP32 STORE archive writer.
+#[derive(Drop)]
+pub struct ZipWriter {
+    plan: LayoutPlan,
+    names: Vec<Vec<u8>>,
+    local_buf: Vec<u8>,
+    central_buf: Vec<u8>,
+    ghost ok: {
+        (es : List (List ℕ × List ℕ))
+        × (specs.all_u8_entries es ≡ true)
+        × (names ≡ specs.pair_names es)
+        × (local_buf ≡ specs.encode_locals es)
+        × (central_buf ≡ specs.encode_centrals es)
+        × (specs.entries_valid_and_fit es ≡ true)
+        × (specs.layout_fold_matches_pairs
+            (specs.pair_dims es)
+            (specs.state_of plan.cursor)
+            (specs.placed_specs_of plan.entries)
+           ≡ true)
+    },
+}
+
+impl ZipWriter {
+    /// Creates an empty deterministic ZIP32 STORE writer.
+    #[total]
+    pub fn new() -> ZipWriter
+        ensures {
+            (result.plan.cursor.count ≡ 0)
+            × (result.plan.cursor.local_end ≡ 0)
+            × (result.plan.cursor.central_len ≡ 0)
+            × (result.names ≡ [])
+            × (result.local_buf ≡ [])
+            × (result.central_buf ≡ [])
+        }
+    {
+        ZipWriter {
+            plan: LayoutPlan::new(),
+            names: Vec::new(),
+            local_buf: Vec::new(),
+            central_buf: Vec::new(),
+        }
+    }
+
+    /// Number of entries written so far.
+    #[total]
+    pub fn count(&self) -> usize
+        ensures { result ≡ self.now.plan.cursor.count }
+    {
+        self.plan.len()
+    }
+
+    /// Current validated archive geometry.
+    #[total]
+    pub fn geometry(&self) -> ArchiveGeometry
+        ensures {
+            (result.entry_count ≡ self.now.plan.cursor.count)
+            × (result.cd_offset ≡ self.now.plan.cursor.local_end)
+            × (result.cd_size ≡ self.now.plan.cursor.central_len)
+            × (result.eocd_offset ≡ self.now.plan.cursor.local_end + self.now.plan.cursor.central_len)
+            × (result.total_size ≡ self.now.plan.cursor.local_end + self.now.plan.cursor.central_len + 22)
+            × (result.total_size ≤ 4294967295)
+        }
+    {
+        self.plan.geometry()
+    }
+
+    /// Validates and appends one entry `(name, data)` to the archive.
+    ///
+    /// On error, no field or buffer is modified.
+    #[total]
+    pub fn add(&mut self, name: &[u8], data: &[u8]) -> Result<(), Error>
+        ensures ok_append {
+            result ≡ Ok tt →
+                (specs.valid_name name.now ≡ true)
+                × (specs.contains_bytes_spec self.old.names name.now ≡ false)
+                × (specs.all_u8 name.now ≡ true)
+                × (specs.all_u8 «data».now ≡ true)
+                × (specs.step_fits
+                    self.old.plan.cursor.count
+                    self.old.plan.cursor.local_end
+                    self.old.plan.cursor.central_len
+                    (length name.now)
+                    (length «data».now)
+                   ≡ true)
+                × (self.new.names ≡ self.old.names ++ [ name.now ])
+                × (self.new.local_buf ≡ self.old.local_buf ++ specs.encode_local_entry name.now «data».now)
+                × (self.new.central_buf
+                    ≡ self.old.central_buf
+                      ++ specs.encode_central_entry self.old.plan.cursor.local_end name.now «data».now)
+                × (self.new.plan.cursor.count ≡ self.old.plan.cursor.count + 1)
+                × (self.new.plan.cursor.local_end
+                    ≡ self.old.plan.cursor.local_end + specs.local_record_len (length name.now) (length «data».now))
+                × (self.new.plan.cursor.central_len
+                    ≡ self.old.plan.cursor.central_len + specs.central_record_len (length name.now))
+                × (specs.placed_specs_of self.new.plan.entries
+                    ≡ specs.placed_specs_of self.old.plan.entries
+                      ++ [ specs.mk_placed (specs.state_of self.old.plan.cursor) (length name.now) (length «data».now) ])
+        }
+        ensures ok_complete {
+            specs.write_step_error (specs.state_of self.old.plan.cursor) self.old.names name.now «data».now ≡ None →
+                result ≡ Ok tt
+        }
+        ensures err_unchanged {
+            (err : types.error-Error) → result ≡ Err err → self.new ≡ self.old
+        }
+        ensures err_spec {
+            (err : types.error-Error) →
+                result ≡ Err err ↔
+                    specs.write_step_error (specs.state_of self.old.plan.cursor) self.old.names name.now «data».now ≡ Some err
+        }
+    {
+        match validate_new_entry_name(self.names.as_slice(), name) {
+            Ok(()) => {}
+            Err(err) => return Err(err),
+        }
+        let placed = match self.plan.push(name.len() as u64, data.len() as u64) {
+            Ok(e) => e,
+            Err(err) => return Err(err),
+        };
+        let crc = crc32(data);
+        let size = data.len() as u32;
+        let name_len = name.len() as u16;
+        let local_offset = placed.local_offset() as u32;
+        let lh = match LocalHeader::deterministic(crc, size, name_len) {
+            Ok(h) => h,
+            Err(err) => return Err(err),
+        };
+        let ch = match CentralHeader::deterministic(crc, size, name_len, local_offset) {
+            Ok(h) => h,
+            Err(err) => return Err(err),
+        };
+        push_local_header(&mut self.local_buf, lh);
+        push_slice(&mut self.local_buf, name);
+        push_slice(&mut self.local_buf, data);
+        push_central_header(&mut self.central_buf, ch);
+        push_slice(&mut self.central_buf, name);
+        self.names.push(copy_slice(name));
+        Ok(())
+    }
+
+    /// Finalizes the archive by appending the central directory and EOCD record.
+    #[total]
+    pub fn finish(self) -> Vec<u8>
+        ensures bytes {
+            result ≡
+                self.local_buf
+                ++ self.central_buf
+                ++ specs.encode_eocd self.plan.cursor.count self.plan.cursor.central_len self.plan.cursor.local_end
+        }
+        ensures len {
+            (length result ≡ self.plan.cursor.local_end + self.plan.cursor.central_len + 22)
+            × (length result ≤ 4294967295)
+        }
+        ensures spec {
+            (es : List (List ℕ × List ℕ))
+            × (specs.all_u8_entries es ≡ true)
+            × (specs.entries_valid_and_fit es ≡ true)
+            × (result ≡ specs.encode_archive_spec es)
+        }
+        ensures ok_names {
+            (es : List (List ℕ × List ℕ))
+            × (specs.pair_names es ≡ self.names)
+            × (result ≡ specs.encode_archive_spec es)
+        }
+        ensures ok_offsets {
+            (es : List (List ℕ × List ℕ)) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+                specs.pair_names es ≡ self.names →
+                    self.local_buf ≡ specs.encode_locals es →
+                        self.central_buf ≡ specs.encode_centrals es →
+                            result ≡ specs.encode_archive_spec es →
+                                get_elem? es i ≡ Some (nm, dt) →
+                                    specs.between_bytes
+                                        result
+                                        (specs.central_record_pos es i)
+                                        (specs.central_record_pos es i + specs.central_record_len (length nm))
+                                    ≡ specs.encode_central_entry (specs.prefix_local_offset es i) nm dt
+        }
+    {
+        let geom = self.plan.geometry();
+        let mut out = self.local_buf;
+        let central = self.central_buf;
+        push_slice(&mut out, central.as_slice());
+        let eocd = match EocdRecord::new(
+            geom.entry_count() as u16,
+            geom.cd_size() as u32,
+            geom.cd_offset() as u32,
+        ) {
+            Ok(e) => e,
+            Err(_) => return out,
+        };
+        push_eocd(&mut out, eocd);
+        out
+    }
+}
+
+/// Encodes `entries` into a deterministic ZIP32 STORE archive.
+#[total]
+pub fn write_archive(entries: &[ArchiveEntry]) -> Result<Vec<u8>, Error>
+    ensures ok_bytes {
+        (bytes : List ℕ) →
+            result ≡ Ok bytes →
+                (specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true)
+                × (specs.all_u8_entries (specs.entry_pairs entries.now) ≡ true)
+                × (bytes ≡ specs.encode_archive_spec (specs.entry_pairs entries.now))
+    }
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            result ≡ Ok (specs.encode_archive_spec (specs.entry_pairs entries.now))
+    }
+    ensures err_spec {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+    ensures ok_fold {
+        (bytes : List ℕ) →
+            result ≡ Ok bytes →
+                (st : specs.LayoutState)
+                × (ps : List specs.PlacedSpec)
+                × (specs.layout_fold_from_zero (specs.pair_dims (specs.entry_pairs entries.now)) ≡ Some (st, ps))
+                × (st.0 ≡ length (specs.entry_pairs entries.now))
+                × (st.1 ≡ length (specs.encode_locals (specs.entry_pairs entries.now)))
+                × (st.2 ≡ length (specs.encode_centrals (specs.entry_pairs entries.now)))
+                × (specs.between_bytes bytes 0 st.1 ≡ specs.encode_locals (specs.entry_pairs entries.now))
+                × (length (specs.between_bytes bytes 0 st.1) ≡ st.1)
+    }
+    ensures ok_span {
+        (bytes : List ℕ) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok bytes →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    specs.between_bytes
+                        bytes
+                        (specs.prefix_local_offset (specs.entry_pairs entries.now) i + 30 + length nm)
+                        (specs.prefix_local_offset (specs.entry_pairs entries.now) i + 30 + length nm + length dt)
+                    ≡ dt
+    }
+    ensures ok_central {
+        (bytes : List ℕ) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok bytes →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    specs.between_bytes
+                        bytes
+                        (specs.central_record_pos (specs.entry_pairs entries.now) i)
+                        (specs.central_record_pos (specs.entry_pairs entries.now) i + specs.central_record_len (length nm))
+                    ≡ specs.encode_central_entry (specs.prefix_local_offset (specs.entry_pairs entries.now) i) nm dt
+    }
+    ensures ok_eocd {
+        (bytes : List ℕ) →
+            result ≡ Ok bytes →
+                (22 ≤ length bytes)
+                × (length bytes
+                    ≡ length (specs.encode_locals (specs.entry_pairs entries.now))
+                      + length (specs.encode_centrals (specs.entry_pairs entries.now))
+                      + 22)
+                × (drop (length bytes - 22) bytes
+                    ≡ specs.encode_eocd
+                        (length (specs.entry_pairs entries.now))
+                        (length (specs.encode_centrals (specs.entry_pairs entries.now)))
+                        (length (specs.encode_locals (specs.entry_pairs entries.now))))
+    }
+{
+    let mut writer = ZipWriter::new();
+    let mut i: usize = 0;
+    while i < entries.len() {
+        match writer.add(entries[i].name(), entries[i].data()) {
+            Ok(()) => {}
+            Err(err) => return Err(err),
+        }
+        i += 1;
+    }
+    Ok(writer.finish())
+}

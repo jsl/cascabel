@@ -1,0 +1,601 @@
+// Explicit ZIP32 STORE profile constants, arithmetic guards, and checked layout types.
+//
+// All layout arithmetic is widened to `u64` so boundary checks around 65534, 65535,
+// 4294967295, 4294967296, and subtraction underflow execute accurately without allocating
+// multi-gigabyte buffers.
+
+use crate::error::Error;
+
+/// Largest value representable in a 16-bit unsigned integer field.
+pub const MAX_U16: u64 = 65535;
+/// Maximum number of entries in this ZIP32 profile (strictly `< 0xFFFF`, avoiding the
+/// ZIP64 end-of-central-directory sentinel).
+pub const MAX_ENTRIES: u64 = 65534;
+/// Largest value representable in a 32-bit unsigned integer field.
+pub const MAX_U32: u64 = 4294967295;
+
+/// Fixed byte length of a local file header before the entry name.
+pub const LOCAL_HEADER_FIXED: u64 = 30;
+/// Fixed byte length of a central directory file header before the entry name.
+pub const CENTRAL_HEADER_FIXED: u64 = 46;
+/// Fixed byte length of the end-of-central-directory (EOCD) record.
+pub const EOCD_FIXED: u64 = 22;
+
+/// ZIP specification version needed to extract (2.0).
+pub const VERSION_NEEDED: u16 = 20;
+/// ZIP specification version made by (2.0).
+pub const VERSION_MADE_BY: u16 = 20;
+/// Fixed DOS modification time (00:00:00).
+pub const DOS_TIME_ZERO: u16 = 0;
+/// Fixed DOS modification date (1980-01-01).
+pub const DOS_DATE_1980: u16 = 33;
+
+/// Local file header signature (`PK\x03\x04`).
+pub const SIG_LOCAL: u32 = 0x04034b50;
+/// Central directory file header signature (`PK\x01\x02`).
+pub const SIG_CENTRAL: u32 = 0x02014b50;
+/// End-of-central-directory signature (`PK\x05\x06`).
+pub const SIG_EOCD: u32 = 0x06054b50;
+
+/// Checks whether `(name_len, data_len)` fits in ZIP32 local header limits without wrap.
+#[total]
+pub fn entry_dims_ok(name_len: u64, data_len: u64) -> bool
+    ensures { result ≡ specs.entry_dims_ok name_len data_len }
+{
+    if name_len > MAX_U16 {
+        return false;
+    }
+    if data_len > MAX_U32 {
+        return false;
+    }
+    LOCAL_HEADER_FIXED + name_len + data_len <= MAX_U32
+}
+
+/// Exact widened local record length (`30 + name_len + data_len`), or `None` when the
+/// entry dimensions exceed ZIP32 limits.
+#[total]
+pub fn local_record_len(name_len: u64, data_len: u64) -> Option<u64>
+    ensures { result ≡ specs.local_record_len_opt name_len data_len }
+{
+    if !entry_dims_ok(name_len, data_len) {
+        return None;
+    }
+    Some(LOCAL_HEADER_FIXED + name_len + data_len)
+}
+
+/// Exact widened central directory record length (`46 + name_len`), or `None` when
+/// `name_len > 65535`.
+#[total]
+pub fn central_record_len(name_len: u64) -> Option<u64>
+    ensures { result ≡ specs.central_record_len_opt name_len }
+{
+    if name_len > MAX_U16 {
+        return None;
+    }
+    Some(CENTRAL_HEADER_FIXED + name_len)
+}
+
+/// Explicit underflow-guarded subtraction: `Some(a - b)` iff `b <= a`, `None` iff `a < b`.
+#[total]
+pub fn checked_sub_u64(a: u64, b: u64) -> Option<u64>
+    ensures spec { result ≡ specs.checked_sub a b }
+    ensures some { (v : ℕ) → result ≡ Some v ↔ (b ≤ a) × (v ≡ a - b) }
+    ensures none { result ≡ None ↔ a < b }
+{
+    if a < b {
+        None
+    } else {
+        Some(a - b)
+    }
+}
+
+/// Remaining byte budget before reaching `MAX_U32`, or `None` if `local_bytes + central_bytes + 22 > MAX_U32`.
+#[total]
+pub fn checked_remaining_budget(local_bytes: u64, central_bytes: u64) -> Option<u64>
+    ensures { result ≡ specs.remaining_budget_opt local_bytes central_bytes }
+{
+    if local_bytes > MAX_U32 || central_bytes > MAX_U32 {
+        return None;
+    }
+    let used = local_bytes + central_bytes + EOCD_FIXED;
+    checked_sub_u64(MAX_U32, used)
+}
+
+/// Pure arithmetic layout step on arbitrary widened `u64` counters.
+///
+/// Refuses with:
+/// - `Err(Error::TooManyEntries)` when `count >= 65534`
+/// - `Err(Error::NameTooLong)` when `count < 65534 && name_len > 65535`
+/// - `Err(Error::TooLarge)` when dimensions or total archive size would exceed `4294967295`
+#[total]
+pub fn checked_layout_step(
+    count: u64,
+    local_bytes: u64,
+    central_bytes: u64,
+    name_len: u64,
+    data_len: u64,
+) -> Result<(u64, u64, u64), Error>
+    ensures ok_step {
+        (next_count : ℕ) (next_local : ℕ) (next_central : ℕ) →
+            result ≡ Ok (next_count, next_local, next_central) →
+                (specs.step_fits count local_bytes central_bytes name_len data_len ≡ true)
+                × (next_count ≡ count + 1)
+                × (next_local ≡ local_bytes + specs.local_record_len name_len data_len)
+                × (next_central ≡ central_bytes + specs.central_record_len name_len)
+                × (local_bytes < next_local)
+                × (central_bytes < next_central)
+                × (next_count ≤ 65534)
+                × (specs.archive_size next_local next_central ≤ 4294967295)
+                × (next_local < 4294967295)
+                × (next_central < 4294967295)
+    }
+    ensures ok_complete {
+        specs.step_fits count local_bytes central_bytes name_len data_len ≡ true →
+            result ≡ Ok (count + 1, local_bytes + specs.local_record_len name_len data_len, central_bytes + specs.central_record_len name_len)
+    }
+    ensures err_too_many {
+        result ≡ Err types.error-Error.TooManyEntries ↔ 65534 ≤ count
+    }
+    ensures err_name_too_long {
+        result ≡ Err types.error-Error.NameTooLong ↔ (count < 65534) × (65535 < name_len)
+    }
+    ensures err_too_large {
+        result ≡ Err types.error-Error.TooLarge ↔
+            (count < 65534)
+            × (name_len ≤ 65535)
+            × (specs.step_fits count local_bytes central_bytes name_len data_len ≡ false)
+    }
+{
+    if count >= MAX_ENTRIES {
+        return Err(Error::TooManyEntries);
+    }
+    if name_len > MAX_U16 {
+        return Err(Error::NameTooLong);
+    }
+    if data_len > MAX_U32 {
+        return Err(Error::TooLarge);
+    }
+    let remaining = match checked_remaining_budget(local_bytes, central_bytes) {
+        Some(r) => r,
+        None => return Err(Error::TooLarge),
+    };
+    let local_rec = LOCAL_HEADER_FIXED + name_len + data_len;
+    let central_rec = CENTRAL_HEADER_FIXED + name_len;
+    let delta = local_rec + central_rec;
+    if delta > remaining {
+        return Err(Error::TooLarge);
+    }
+    Ok((count + 1, local_bytes + local_rec, central_bytes + central_rec))
+}
+
+/// Validates individual entry metadata against the ZIP32 STORE profile.
+///
+/// Kept separate from layout arithmetic so per-entry profile checks and archive-wide
+/// byte-budget checks are independently specified and proved.
+///
+/// A size of `4294967295` is the ZIP64 sentinel and is refused as `UnsupportedProfile`,
+/// as both header parsers do. No archive path calls this function: `ProfileLemmas.antt` relates its
+/// predicate to the two header parsers.
+#[total]
+pub fn validate_entry_meta(
+    name_len: u64,
+    comp_size: u64,
+    uncomp_size: u64,
+    method: u16,
+    flags: u16,
+    extra_len: u16,
+    comment_len: u16,
+) -> Result<(), Error>
+    ensures ok_iff {
+        result ≡ Ok tt ↔
+            specs.entry_profile_ok name_len comp_size uncomp_size method flags extra_len comment_len ≡ true
+    }
+    ensures err_bad_name {
+        result ≡ Err types.error-Error.BadEntryName ↔ name_len ≡ 0
+    }
+    ensures err_name_too_long {
+        result ≡ Err types.error-Error.NameTooLong ↔ 65535 < name_len
+    }
+    ensures err_unsupported_profile {
+        result ≡ Err types.error-Error.UnsupportedProfile ↔
+            (1 ≤ name_len)
+            × (name_len ≤ 65535)
+            × ((method ≢ 0) ⊎ (flags ≢ 0) ⊎ (extra_len ≢ 0) ⊎ (comment_len ≢ 0)
+                ⊎ ((comp_size ≡ uncomp_size) × (comp_size ≡ 4294967295)))
+    }
+    ensures err_size_mismatch {
+        result ≡ Err types.error-Error.SizeMismatch ↔
+            (1 ≤ name_len)
+            × (name_len ≤ 65535)
+            × (method ≡ 0)
+            × (flags ≡ 0)
+            × (extra_len ≡ 0)
+            × (comment_len ≡ 0)
+            × (comp_size ≢ uncomp_size)
+    }
+    ensures err_too_large {
+        result ≡ Err types.error-Error.TooLarge ↔
+            (1 ≤ name_len)
+            × (name_len ≤ 65535)
+            × (method ≡ 0)
+            × (flags ≡ 0)
+            × (extra_len ≡ 0)
+            × (comment_len ≡ 0)
+            × (comp_size ≡ uncomp_size)
+            × (4294967295 < comp_size)
+    }
+{
+    if name_len == 0 {
+        return Err(Error::BadEntryName);
+    }
+    if name_len > MAX_U16 {
+        return Err(Error::NameTooLong);
+    }
+    if method != 0 || flags != 0 || extra_len != 0 || comment_len != 0 {
+        return Err(Error::UnsupportedProfile);
+    }
+    if comp_size != uncomp_size {
+        return Err(Error::SizeMismatch);
+    }
+    if comp_size > MAX_U32 {
+        return Err(Error::TooLarge);
+    }
+    if comp_size == MAX_U32 {
+        return Err(Error::UnsupportedProfile);
+    }
+    Ok(())
+}
+
+/// Exact byte placement of a single entry inside both the local region and central directory.
+#[derive(Drop, Clone, Copy)]
+pub struct PlacedEntry {
+    index: u64,
+    local_offset: u64,
+    name_len: u64,
+    data_len: u64,
+    payload_start: u64,
+    payload_end: u64,
+    local_end: u64,
+    central_offset: u64,
+    central_end: u64,
+    ghost ok: {
+        (index < 65534)
+        × (name_len ≤ 65535)
+        × (data_len < 4294967295)
+        × (payload_start ≡ local_offset + 30 + name_len)
+        × (payload_end ≡ payload_start + data_len)
+        × (local_end ≡ payload_end)
+        × (local_offset < local_end)
+        × (local_end < 4294967295)
+        × (central_end ≡ central_offset + 46 + name_len)
+        × (central_offset < central_end)
+        × (central_end < 4294967295)
+    },
+}
+
+impl PlacedEntry {
+    #[total]
+    pub fn index(&self) -> u64
+        ensures { result ≡ self.now.index }
+    {
+        self.index
+    }
+
+    #[total]
+    pub fn local_offset(&self) -> u64
+        ensures { result ≡ self.now.local_offset }
+    {
+        self.local_offset
+    }
+
+    #[total]
+    pub fn name_len(&self) -> u64
+        ensures { result ≡ self.now.name_len }
+    {
+        self.name_len
+    }
+
+    #[total]
+    pub fn data_len(&self) -> u64
+        ensures { result ≡ self.now.data_len }
+    {
+        self.data_len
+    }
+
+    #[total]
+    pub fn payload_start(&self) -> u64
+        ensures { result ≡ self.now.payload_start }
+    {
+        self.payload_start
+    }
+
+    #[total]
+    pub fn payload_end(&self) -> u64
+        ensures { result ≡ self.now.payload_end }
+    {
+        self.payload_end
+    }
+
+    #[total]
+    pub fn local_end(&self) -> u64
+        ensures { result ≡ self.now.local_end }
+    {
+        self.local_end
+    }
+
+    #[total]
+    pub fn central_offset(&self) -> u64
+        ensures { result ≡ self.now.central_offset }
+    {
+        self.central_offset
+    }
+
+    #[total]
+    pub fn central_end(&self) -> u64
+        ensures { result ≡ self.now.central_end }
+    {
+        self.central_end
+    }
+}
+
+/// Validated final geometry of a ZIP32 archive.
+#[derive(Drop, Clone, Copy)]
+pub struct ArchiveGeometry {
+    entry_count: u64,
+    cd_offset: u64,
+    cd_size: u64,
+    eocd_offset: u64,
+    total_size: u64,
+    ghost ok: {
+        (entry_count ≤ 65534)
+        × (eocd_offset ≡ cd_offset + cd_size)
+        × (total_size ≡ eocd_offset + 22)
+        × (total_size ≤ 4294967295)
+    },
+}
+
+impl ArchiveGeometry {
+    #[total]
+    pub fn entry_count(&self) -> u64
+        ensures { result ≡ self.now.entry_count }
+    {
+        self.entry_count
+    }
+
+    #[total]
+    pub fn cd_offset(&self) -> u64
+        ensures { result ≡ self.now.cd_offset }
+    {
+        self.cd_offset
+    }
+
+    #[total]
+    pub fn cd_size(&self) -> u64
+        ensures { result ≡ self.now.cd_size }
+    {
+        self.cd_size
+    }
+
+    #[total]
+    pub fn eocd_offset(&self) -> u64
+        ensures { result ≡ self.now.eocd_offset }
+    {
+        self.eocd_offset
+    }
+
+    #[total]
+    pub fn total_size(&self) -> u64
+        ensures { result ≡ self.now.total_size }
+    {
+        self.total_size
+    }
+}
+
+/// Computes validated `ArchiveGeometry` from raw widened counters.
+#[total]
+pub fn final_geometry(
+    entry_count: u64,
+    local_bytes: u64,
+    central_bytes: u64,
+) -> Result<ArchiveGeometry, Error>
+    ensures ok_geom {
+        (g : types.limits-ArchiveGeometry) →
+            result ≡ Ok g →
+                (specs.geometry_ok entry_count local_bytes central_bytes ≡ true)
+                × (g.entry_count ≡ entry_count)
+                × (g.cd_offset ≡ local_bytes)
+                × (g.cd_size ≡ central_bytes)
+                × (g.eocd_offset ≡ local_bytes + central_bytes)
+                × (g.total_size ≡ local_bytes + central_bytes + 22)
+                × (g.total_size ≤ 4294967295)
+    }
+    ensures ok_complete {
+        specs.geometry_ok entry_count local_bytes central_bytes ≡ true →
+            (g : types.limits-ArchiveGeometry) × (result ≡ Ok g)
+    }
+    ensures err_too_many {
+        result ≡ Err types.error-Error.TooManyEntries ↔ 65534 < entry_count
+    }
+    ensures err_too_large {
+        result ≡ Err types.error-Error.TooLarge ↔
+            (entry_count ≤ 65534) × (4294967295 < specs.archive_size local_bytes central_bytes)
+    }
+{
+    if entry_count > MAX_ENTRIES {
+        return Err(Error::TooManyEntries);
+    }
+    if local_bytes > MAX_U32 || central_bytes > MAX_U32 {
+        return Err(Error::TooLarge);
+    }
+    let eocd_offset = local_bytes + central_bytes;
+    let total_size = eocd_offset + EOCD_FIXED;
+    if total_size > MAX_U32 {
+        return Err(Error::TooLarge);
+    }
+    Ok(ArchiveGeometry {
+        entry_count,
+        cd_offset: local_bytes,
+        cd_size: central_bytes,
+        eocd_offset,
+        total_size,
+    })
+}
+
+/// Checked incremental ZIP32 layout cursor preserving `count <= 65534` and
+/// `local_end + central_len + 22 <= 4294967295`.
+#[derive(Drop, Clone, Copy)]
+pub struct LayoutCursor {
+    count: u64,
+    local_end: u64,
+    central_len: u64,
+    ghost ok: {
+        (count ≤ 65534)
+        × (specs.archive_size local_end central_len ≤ 4294967295)
+    },
+}
+
+impl LayoutCursor {
+    /// Empty ZIP32 archive layout cursor.
+    #[total]
+    pub fn new() -> LayoutCursor
+        ensures {
+            (result.count ≡ 0)
+            × (result.local_end ≡ 0)
+            × (result.central_len ≡ 0)
+        }
+    {
+        LayoutCursor { count: 0, local_end: 0, central_len: 0 }
+    }
+
+    #[total]
+    pub fn count(&self) -> u64
+        ensures { result ≡ self.now.count }
+    {
+        self.count
+    }
+
+    #[total]
+    pub fn local_end(&self) -> u64
+        ensures { result ≡ self.now.local_end }
+    {
+        self.local_end
+    }
+
+    #[total]
+    pub fn central_len(&self) -> u64
+        ensures { result ≡ self.now.central_len }
+    {
+        self.central_len
+    }
+
+    #[total]
+    pub fn final_archive_size(&self) -> u64
+        ensures {
+            (result ≡ specs.archive_size self.now.local_end self.now.central_len)
+            × (result ≤ 4294967295)
+        }
+    {
+        self.local_end + self.central_len + EOCD_FIXED
+    }
+
+    #[total]
+    pub fn remaining_budget(&self) -> u64
+        ensures {
+            result ≡ 4294967295 - specs.archive_size self.now.local_end self.now.central_len
+        }
+    {
+        MAX_U32 - self.final_archive_size()
+    }
+
+    /// Attempts to place one entry with name length `name_len` and data length `data_len`.
+    #[total]
+    pub fn step(&self, name_len: u64, data_len: u64) -> Result<(LayoutCursor, PlacedEntry), Error>
+        ensures ok_step {
+            (next : types.limits-LayoutCursor) (entry : types.limits-PlacedEntry) →
+                result ≡ Ok (next, entry) →
+                    (specs.step_fits self.now.count self.now.local_end self.now.central_len name_len data_len ≡ true)
+                    × (next.count ≡ self.now.count + 1)
+                    × (next.count ≤ 65534)
+                    × (next.local_end ≡ self.now.local_end + specs.local_record_len name_len data_len)
+                    × (next.central_len ≡ self.now.central_len + specs.central_record_len name_len)
+                    × (self.now.local_end < next.local_end)
+                    × (self.now.central_len < next.central_len)
+                    × (specs.archive_size next.local_end next.central_len ≤ 4294967295)
+                    × (next.local_end < 4294967295)
+                    × (next.central_len < 4294967295)
+                    × (entry.index ≡ self.now.count)
+                    × (entry.local_offset ≡ self.now.local_end)
+                    × (entry.name_len ≡ name_len)
+                    × (entry.data_len ≡ data_len)
+                    × (entry.payload_start ≡ self.now.local_end + 30 + name_len)
+                    × (entry.payload_end ≡ entry.payload_start + data_len)
+                    × (entry.local_end ≡ next.local_end)
+                    × (entry.central_offset ≡ self.now.central_len)
+                    × (entry.central_end ≡ next.central_len)
+        }
+        ensures ok_complete {
+            specs.step_fits self.now.count self.now.local_end self.now.central_len name_len data_len ≡ true →
+                (next : types.limits-LayoutCursor) × (entry : types.limits-PlacedEntry) × (result ≡ Ok (next, entry))
+        }
+        ensures err_too_many {
+            result ≡ Err types.error-Error.TooManyEntries ↔ 65534 ≤ self.now.count
+        }
+        ensures err_name_too_long {
+            result ≡ Err types.error-Error.NameTooLong ↔ (self.now.count < 65534) × (65535 < name_len)
+        }
+        ensures err_too_large {
+            result ≡ Err types.error-Error.TooLarge ↔
+                (self.now.count < 65534)
+                × (name_len ≤ 65535)
+                × (specs.step_fits self.now.count self.now.local_end self.now.central_len name_len data_len ≡ false)
+        }
+    {
+        match checked_layout_step(self.count, self.local_end, self.central_len, name_len, data_len) {
+            Err(e) => Err(e),
+            Ok((next_count, next_local, next_central)) => {
+                let payload_start = self.local_end + LOCAL_HEADER_FIXED + name_len;
+                let payload_end = payload_start + data_len;
+                let next = LayoutCursor {
+                    count: next_count,
+                    local_end: next_local,
+                    central_len: next_central,
+                };
+                let entry = PlacedEntry {
+                    index: self.count,
+                    local_offset: self.local_end,
+                    name_len,
+                    data_len,
+                    payload_start,
+                    payload_end,
+                    local_end: next_local,
+                    central_offset: self.central_len,
+                    central_end: next_central,
+                };
+                Ok((next, entry))
+            }
+        }
+    }
+
+    /// Exact archive geometry at the current cursor position.
+    #[total]
+    pub fn geometry(&self) -> ArchiveGeometry
+        ensures {
+            (result.entry_count ≡ self.now.count)
+            × (result.cd_offset ≡ self.now.local_end)
+            × (result.cd_size ≡ self.now.central_len)
+            × (result.eocd_offset ≡ self.now.local_end + self.now.central_len)
+            × (result.total_size ≡ self.now.local_end + self.now.central_len + 22)
+            × (result.total_size ≤ 4294967295)
+        }
+    {
+        let eocd_offset = self.local_end + self.central_len;
+        let total_size = eocd_offset + EOCD_FIXED;
+        ArchiveGeometry {
+            entry_count: self.count,
+            cd_offset: self.local_end,
+            cd_size: self.central_len,
+            eocd_offset,
+            total_size,
+        }
+    }
+}

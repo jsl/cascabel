@@ -1,0 +1,692 @@
+// Bounded ZIP32 STORE archive reader and direct write/parse round-trip verifier.
+
+ghost { from native.List use get_elem? };
+
+use crate::codec::{parse_central_header_at, parse_eocd_at, parse_local_header_at};
+use crate::crc::crc32;
+use crate::error::Error;
+use crate::limits::MAX_U32;
+use crate::name::{bytes_eq, validate_new_entry_name};
+use crate::writer::{write_archive, ArchiveEntry, ZipWriter};
+
+/// Copies `bytes[start..end]` into a fresh `Vec<u8>`.
+#[total]
+fn slice_to_vec(bytes: &[u8], start: usize, end: usize) -> Vec<u8>
+    requires { (start ≤ end) × (end ≤ length bytes.now) }
+    ensures {
+        (result ≡ specs.between_bytes bytes.now start end)
+        × (length result ≡ end - start)
+        × (specs.all_u8 result ≡ true)
+    }
+{
+    let mut out = Vec::new();
+    let mut i = start;
+    while i < end {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// A validated ZIP32 STORE entry parsed from an archive byte slice.
+#[derive(Drop, Clone)]
+pub struct ParsedEntry {
+    name: Vec<u8>,
+    data: Vec<u8>,
+    crc32: u32,
+    local_offset: u32,
+    version_needed: u16,
+    dos_time: u16,
+    dos_date: u16,
+    ghost ok: {
+        (specs.valid_name name ≡ true)
+        × (crc32 ≡ specs.crc32_spec «data»)
+        × (length «data» < 4294967295)
+        × (local_offset < 4294967295)
+        × (version_needed ≤ 20)
+    },
+}
+
+impl ParsedEntry {
+    #[total]
+    pub fn name(&self) -> &[u8]
+        ensures { result.now ≡ self.now.name }
+    {
+        self.name.as_slice()
+    }
+
+    #[total]
+    pub fn data(&self) -> &[u8]
+        ensures { result.now ≡ self.now.«data» }
+    {
+        self.data.as_slice()
+    }
+
+    #[total]
+    pub fn crc32(&self) -> u32
+        ensures { result ≡ self.now.crc32 }
+    {
+        self.crc32
+    }
+
+    #[total]
+    pub fn local_offset(&self) -> u32
+        ensures { result ≡ self.now.local_offset }
+    {
+        self.local_offset
+    }
+
+    #[total]
+    pub fn version_needed(&self) -> u16
+        ensures { result ≡ self.now.version_needed }
+    {
+        self.version_needed
+    }
+
+    #[total]
+    pub fn dos_time(&self) -> u16
+        ensures { result ≡ self.now.dos_time }
+    {
+        self.dos_time
+    }
+
+    #[total]
+    pub fn dos_date(&self) -> u16
+        ensures { result ≡ self.now.dos_date }
+    {
+        self.dos_date
+    }
+}
+
+/// Parses and strictly validates a ZIP32 STORE archive.
+///
+/// Enforces:
+/// - exact 22-byte EOCD at `bytes.len() - 22` with `cd_offset + cd_size == eocd_pos`
+/// - exact `entry_count` central directory records spanning `[cd_offset, eocd_pos)` with no gaps/trailing bytes
+/// - valid relative names and no duplicate entry names
+/// - contiguous local entries spanning `[0, cd_offset)` with no gaps/trailing bytes
+/// - exact local/central header agreement on `(version_needed, dos_time, dos_date, crc32, size, name_len)`
+/// - exact byte-for-byte local/central entry name agreement
+/// - exact IEEE 802.3 CRC-32 match on every payload
+#[total]
+pub fn parse_archive(bytes: &[u8]) -> Result<Vec<ParsedEntry>, Error>
+    ensures ok_spec {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parse_archive_spec bytes.now ≡ Ok (specs.parsed_specs_of out)
+    }
+    ensures ok_complete {
+        (sp : List specs.ParsedEntrySpec) →
+            specs.parse_archive_spec bytes.now ≡ Ok sp →
+                (out : List types.reader-ParsedEntry)
+                × (result ≡ Ok out)
+                × (specs.parsed_specs_of out ≡ sp)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ specs.parse_archive_spec bytes.now ≡ Err err
+    }
+    ensures ok_no_dups {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.has_dups_spec (specs.parsed_names_of out) ≡ false
+    }
+    ensures ok_agreement {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                (k : ℕ) (e : types.reader-ParsedEntry) →
+                    get_elem? out k ≡ Some e →
+                        specs.LocalCentralAgreement bytes.now (specs.parsed_spec_of e)
+    }
+    ensures ok_local_first {
+        (out : List types.reader-ParsedEntry) (e : types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                get_elem? out 0 ≡ Some e →
+                    e.local_offset ≡ 0
+    }
+    ensures ok_local_next {
+        (out : List types.reader-ParsedEntry) (i : ℕ)
+        (e e2 : types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                get_elem? out i ≡ Some e →
+                    get_elem? out (i + 1) ≡ Some e2 →
+                        e2.local_offset ≡ e.local_offset + 30 + length e.name + length e.«data»
+    }
+    ensures ok_local_last {
+        (out : List types.reader-ParsedEntry) (i : ℕ) (e : types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                get_elem? out i ≡ Some e →
+                    i + 1 ≡ length out →
+                        (eocd : specs.EocdSpec)
+                        × (specs.parse_eocd_spec bytes.now (length bytes.now - 22) ≡ Ok eocd)
+                        × (e.local_offset + 30 + length e.name + length e.«data» ≡ eocd.cd_offset)
+    }
+{
+    if bytes.len() < 22 {
+        return Err(Error::Truncated);
+    }
+    if (bytes.len() as u64) > MAX_U32 {
+        return Err(Error::TooLarge);
+    }
+    let eocd_pos = bytes.len() - 22;
+    let eocd = match parse_eocd_at(bytes, eocd_pos) {
+        Ok(e) => e,
+        Err(err) => return Err(err),
+    };
+    let cd_offset = eocd.cd_offset() as usize;
+    let cd_size = eocd.cd_size() as usize;
+    if cd_offset + cd_size != eocd_pos {
+        return Err(Error::BadOffset);
+    }
+    let entry_count = eocd.entry_count() as usize;
+    let mut cd_pos: usize = cd_offset;
+    let mut local_pos: usize = 0;
+    let mut seen: Vec<Vec<u8>> = Vec::new();
+    let mut out: Vec<ParsedEntry> = Vec::new();
+    let mut idx: usize = 0;
+    while idx < entry_count {
+        if eocd_pos < cd_pos || eocd_pos - cd_pos < 46 {
+            return Err(Error::Truncated);
+        }
+        let ch = match parse_central_header_at(bytes, cd_pos) {
+            Ok(h) => h,
+            Err(err) => return Err(err),
+        };
+        let cd_name_start = cd_pos + 46;
+        let ch_name_len = ch.name_len() as usize;
+        if eocd_pos - cd_name_start < ch_name_len {
+            return Err(Error::Truncated);
+        }
+        let cd_name_end = cd_name_start + ch_name_len;
+        let cd_name = slice_to_vec(bytes, cd_name_start, cd_name_end);
+        match validate_new_entry_name(seen.as_slice(), cd_name.as_slice()) {
+            Ok(()) => {}
+            Err(err) => return Err(err),
+        }
+        if ch.local_offset() as usize != local_pos {
+            return Err(Error::BadOffset);
+        }
+        if cd_offset < local_pos || cd_offset - local_pos < 30 {
+            return Err(Error::Truncated);
+        }
+        let lh = match parse_local_header_at(bytes, local_pos) {
+            Ok(h) => h,
+            Err(err) => return Err(err),
+        };
+        if lh.version_needed() != ch.version_needed()
+            || lh.dos_time() != ch.dos_time()
+            || lh.dos_date() != ch.dos_date()
+            || lh.crc32() != ch.crc32()
+            || lh.size() != ch.size()
+            || lh.name_len() != ch.name_len()
+        {
+            return Err(Error::HeaderMismatch);
+        }
+        let loc_name_start = local_pos + 30;
+        let lh_name_len = lh.name_len() as usize;
+        let lh_size = lh.size() as usize;
+        if cd_offset - loc_name_start < lh_name_len {
+            return Err(Error::Truncated);
+        }
+        let loc_name_end = loc_name_start + lh_name_len;
+        if cd_offset - loc_name_end < lh_size {
+            return Err(Error::Truncated);
+        }
+        let payload_end = loc_name_end + lh_size;
+        let loc_name = slice_to_vec(bytes, loc_name_start, loc_name_end);
+        if !bytes_eq(loc_name.as_slice(), cd_name.as_slice()) {
+            return Err(Error::HeaderMismatch);
+        }
+        let payload = slice_to_vec(bytes, loc_name_end, payload_end);
+        if crc32(payload.as_slice()) != ch.crc32() {
+            return Err(Error::CrcMismatch);
+        }
+        let cd_name_copy = slice_to_vec(bytes, cd_name_start, cd_name_end);
+        seen.push(cd_name_copy);
+        out.push(ParsedEntry {
+            name: cd_name,
+            data: payload,
+            crc32: ch.crc32(),
+            local_offset: ch.local_offset(),
+            version_needed: ch.version_needed(),
+            dos_time: ch.dos_time(),
+            dos_date: ch.dos_date(),
+        });
+        cd_pos = cd_name_end;
+        local_pos = payload_end;
+        idx += 1;
+    }
+    if cd_pos != eocd_pos {
+        return Err(Error::TrailingBytes);
+    }
+    if local_pos != cd_offset {
+        return Err(Error::TrailingBytes);
+    }
+    Ok(out)
+}
+
+/// Direct user-level composition proving `write_archive` followed by `parse_archive`
+/// always succeeds with exact entry recovery whenever `write_archive` succeeds.
+#[total]
+pub fn roundtrip_verify(entries: &[ArchiveEntry]) -> Result<Vec<ParsedEntry>, Error>
+    ensures ok_roundtrip {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_specs_of out
+                ≡ specs.expected_parsed_entries (specs.entry_pairs entries.now)
+    }
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            (out : List types.reader-ParsedEntry)
+            × (result ≡ Ok out)
+            × (specs.parsed_specs_of out
+               ≡ specs.expected_parsed_entries (specs.entry_pairs entries.now))
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+    ensures ok_no_dups {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.has_dups_spec (specs.parsed_names_of out) ≡ false
+    }
+    ensures ok_names {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_names_of out ≡ specs.pair_names (specs.entry_pairs entries.now)
+    }
+    ensures ok_offsets {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_offsets_of out
+                ≡ specs.expected_parsed_offsets (specs.entry_pairs entries.now)
+    }
+    ensures ok_payload {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_payloads_of out ≡ specs.pair_payloads (specs.entry_pairs entries.now)
+    }
+    ensures ok_crc {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_crcs_of out ≡ specs.pair_crcs (specs.entry_pairs entries.now)
+    }
+{
+    let bytes = match write_archive(entries) {
+        Ok(b) => b,
+        Err(err) => return Err(err),
+    };
+    parse_archive(bytes.as_slice())
+}
+
+/// Streaming public round trip: successful `ZipWriter::add` calls, then `finish`,
+/// then `parse_archive`, recovering the added entries in order.
+#[total]
+pub fn stream_roundtrip(entries: &[ArchiveEntry]) -> Result<Vec<ParsedEntry>, Error>
+    ensures ok_roundtrip {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_specs_of out
+                ≡ specs.expected_parsed_entries (specs.entry_pairs entries.now)
+    }
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            (out : List types.reader-ParsedEntry)
+            × (result ≡ Ok out)
+            × (specs.parsed_specs_of out
+               ≡ specs.expected_parsed_entries (specs.entry_pairs entries.now))
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+    ensures ok_no_dups {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.has_dups_spec (specs.parsed_names_of out) ≡ false
+    }
+    ensures ok_count {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                length out ≡ length entries.now
+    }
+    ensures ok_order {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_names_of out ≡ specs.pair_names (specs.entry_pairs entries.now)
+    }
+    ensures ok_offsets {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_offsets_of out
+                ≡ specs.expected_parsed_offsets (specs.entry_pairs entries.now)
+    }
+    ensures ok_payload {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_payloads_of out ≡ specs.pair_payloads (specs.entry_pairs entries.now)
+    }
+    ensures ok_crc {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_crcs_of out ≡ specs.pair_crcs (specs.entry_pairs entries.now)
+    }
+{
+    let mut writer = ZipWriter::new();
+    let mut i: usize = 0;
+    while i < entries.len() {
+        match writer.add(entries[i].name(), entries[i].data()) {
+            Ok(()) => {}
+            Err(err) => return Err(err),
+        }
+        i += 1;
+    }
+    let bytes = writer.finish();
+    parse_archive(bytes.as_slice())
+}
+
+/// Writes `entries`, then parses that archive. On success, each recovered payload
+/// equals the local data span named by the writer layout of those same bytes.
+#[total]
+pub fn payload_readback(entries: &[ArchiveEntry]) -> Result<Vec<ParsedEntry>, Error>
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            (out : List types.reader-ParsedEntry)
+            × (result ≡ Ok out)
+            × (specs.parsed_payloads_of out ≡ specs.pair_payloads (specs.entry_pairs entries.now))
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+    ensures ok_payload {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok out →
+                specs.parsed_payloads_of out ≡ specs.pair_payloads (specs.entry_pairs entries.now)
+    }
+    ensures ok_offsets {
+        (out : List types.reader-ParsedEntry) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok out →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    get_elem? (specs.parsed_offsets_of out) i
+                    ≡ Some (specs.prefix_local_offset (specs.entry_pairs entries.now) i)
+    }
+    ensures ok_bounds {
+        (out : List types.reader-ParsedEntry) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok out →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt
+                        ≤ specs.local_region_len (specs.entry_pairs entries.now))
+                    × (get_elem? (specs.parsed_payloads_of out) i
+                        ≡ Some (specs.between_bytes
+                            (specs.encode_archive_spec (specs.entry_pairs entries.now))
+                            (specs.payload_span_start (specs.entry_pairs entries.now) i nm)
+                            (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt)))
+                    × (specs.between_bytes
+                        (specs.encode_archive_spec (specs.entry_pairs entries.now))
+                        (specs.payload_span_start (specs.entry_pairs entries.now) i nm)
+                        (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt)
+                        ≡ dt)
+    }
+    ensures ok_boundary {
+        (out : List types.reader-ParsedEntry) (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok out →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt
+                        ≡ specs.prefix_local_offset (specs.entry_pairs entries.now) (i + 1))
+                    × ((nm2 : List ℕ) (dt2 : List ℕ) →
+                        get_elem? (specs.entry_pairs entries.now) (i + 1) ≡ Some (nm2, dt2) →
+                            get_elem? (specs.parsed_offsets_of out) (i + 1)
+                            ≡ Some (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt))
+                    × ((i + 1 ≡ length (specs.entry_pairs entries.now)) →
+                        (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt
+                            ≡ specs.local_region_len (specs.entry_pairs entries.now))
+                        × (drop
+                            (length (specs.encode_archive_spec (specs.entry_pairs entries.now)) - 22)
+                            (specs.encode_archive_spec (specs.entry_pairs entries.now))
+                            ≡ specs.encode_eocd
+                                (length (specs.entry_pairs entries.now))
+                                (length (specs.encode_centrals (specs.entry_pairs entries.now)))
+                                (specs.payload_span_end (specs.entry_pairs entries.now) i nm dt)))
+    }
+{
+    let bytes = match write_archive(entries) {
+        Ok(b) => b,
+        Err(err) => return Err(err),
+    };
+    parse_archive(bytes.as_slice())
+}
+
+/// Copies each parsed entry name, in archive order.
+#[total]
+pub fn parsed_names(entries: &[ParsedEntry]) -> Vec<Vec<u8>>
+    ensures { result ≡ specs.parsed_names_of entries.now }
+{
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    let mut i: usize = 0;
+    while i < entries.len() {
+        let nm = entries[i].name();
+        out.push(slice_to_vec(nm, 0, nm.len()));
+        i += 1;
+    }
+    out
+}
+
+/// First index whose parsed name equals `name`, if any.
+#[total]
+pub fn find_index(entries: &[ParsedEntry], name: &[u8]) -> Option<usize>
+    ensures spec { result ≡ specs.find_parsed_index entries.now name.now }
+    ensures hit {
+        (i : ℕ) (e : types.reader-ParsedEntry) →
+            result ≡ Some i →
+                get_elem? entries.now i ≡ Some e →
+                    e.name ≡ name.now
+    }
+    ensures miss {
+        result ≡ None →
+            (i : ℕ) (e : types.reader-ParsedEntry) →
+                get_elem? entries.now i ≡ Some e →
+                    e.name ≢ name.now
+    }
+    ensures first {
+        (i : ℕ) →
+            result ≡ Some i →
+                (j : ℕ) (e : types.reader-ParsedEntry) →
+                    j < i →
+                        get_elem? entries.now j ≡ Some e →
+                            e.name ≢ name.now
+    }
+    ensures bound {
+        (i : ℕ) → result ≡ Some i → i < length entries.now
+    }
+{
+    let mut i: usize = 0;
+    while i < entries.len() {
+        if bytes_eq(entries[i].name(), name) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parses `bytes`, then returns the first index whose name equals `name`.
+#[total]
+pub fn lookup_archive(bytes: &[u8], name: &[u8]) -> Result<Option<usize>, Error>
+    ensures ok {
+        (out : List types.reader-ParsedEntry) (found : Option ℕ) →
+            specs.parse_archive_spec bytes.now ≡ Ok (specs.parsed_specs_of out) →
+                result ≡ Ok found →
+                    found ≡ specs.find_parsed_index out name.now
+    }
+    ensures ok_complete {
+        (sp : List specs.ParsedEntrySpec) →
+            specs.parse_archive_spec bytes.now ≡ Ok sp →
+                (out : List types.reader-ParsedEntry)
+                × (found : Option ℕ)
+                × (result ≡ Ok found)
+                × (specs.parsed_specs_of out ≡ sp)
+                × (found ≡ specs.find_parsed_index out name.now)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔ specs.parse_archive_spec bytes.now ≡ Err err
+    }
+    ensures hit {
+        (found : ℕ) (out : List types.reader-ParsedEntry) (e : types.reader-ParsedEntry) →
+            result ≡ Ok (Some found) →
+                specs.parse_archive_spec bytes.now ≡ Ok (specs.parsed_specs_of out) →
+                    get_elem? out found ≡ Some e →
+                        e.name ≡ name.now
+    }
+    ensures miss {
+        (out : List types.reader-ParsedEntry) →
+            result ≡ Ok None →
+                specs.parse_archive_spec bytes.now ≡ Ok (specs.parsed_specs_of out) →
+                    (i : ℕ) (e : types.reader-ParsedEntry) →
+                        get_elem? out i ≡ Some e →
+                            e.name ≢ name.now
+    }
+{
+    let entries = match parse_archive(bytes) {
+        Ok(es) => es,
+        Err(err) => return Err(err),
+    };
+    Ok(find_index(entries.as_slice(), name))
+}
+
+/// True when some parsed entry has exactly `name`.
+#[total]
+pub fn contains_name(entries: &[ParsedEntry], name: &[u8]) -> bool
+    ensures { result ≡ specs.contains_parsed_name entries.now name.now }
+{
+    match find_index(entries, name) {
+        Some(_) => true,
+        None => false,
+    }
+}
+
+/// Payload of the first parsed entry whose name equals `name`.
+#[total]
+pub fn payload_by_name(entries: &[ParsedEntry], name: &[u8]) -> Option<Vec<u8>>
+    ensures hit {
+        (dt : List ℕ) →
+            result ≡ Some dt →
+                (i : ℕ)
+                × (specs.find_parsed_index entries.now name.now ≡ Some i)
+                × (dt ≡ specs.parsed_payload_at entries.now i)
+    }
+    ensures miss {
+        result ≡ None ↔ specs.find_parsed_index entries.now name.now ≡ None
+    }
+{
+    match find_index(entries, name) {
+        Some(i) => {
+            let payload = entries[i].data();
+            Some(slice_to_vec(payload, 0, payload.len()))
+        }
+        None => None,
+    }
+}
+
+/// Writes `entries`, then returns the first index whose name equals `name`.
+#[total]
+pub fn lookup_written(entries: &[ArchiveEntry], name: &[u8]) -> Result<Option<usize>, Error>
+    ensures ok {
+        (found : Option ℕ) →
+            result ≡ Ok found →
+                found ≡ specs.find_pair_index (specs.entry_pairs entries.now) name.now
+    }
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            (found : Option ℕ)
+            × (result ≡ Ok found)
+            × (found ≡ specs.find_pair_index (specs.entry_pairs entries.now) name.now)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+    ensures hit {
+        (found : ℕ) (nm : List ℕ) (dt : List ℕ) →
+            result ≡ Ok (Some found) →
+                get_elem? (specs.entry_pairs entries.now) found ≡ Some (nm, dt) →
+                    nm ≡ name.now
+    }
+    ensures miss {
+        result ≡ Ok None →
+            (i : ℕ) (nm : List ℕ) (dt : List ℕ) →
+                get_elem? (specs.entry_pairs entries.now) i ≡ Some (nm, dt) →
+                    nm ≢ name.now
+    }
+{
+    let bytes = match write_archive(entries) {
+        Ok(b) => b,
+        Err(err) => return Err(err),
+    };
+    lookup_archive(bytes.as_slice(), name)
+}
+
+/// First parsed entry whose name equals `name`, including payload and CRC.
+#[total]
+pub fn get_name(entries: &[ParsedEntry], name: &[u8]) -> Option<ParsedEntry>
+    ensures hit {
+        (e : types.reader-ParsedEntry) →
+            result ≡ Some e →
+                (i : ℕ)
+                × (specs.find_parsed_index entries.now name.now ≡ Some i)
+                × (e.name ≡ name.now)
+                × (e.«data» ≡ specs.parsed_payload_at entries.now i)
+                × (e.crc32 ≡ specs.parsed_crc_at entries.now i)
+    }
+    ensures miss {
+        result ≡ None ↔ specs.find_parsed_index entries.now name.now ≡ None
+    }
+{
+    match find_index(entries, name) {
+        Some(i) => Some(entries[i].clone()),
+        None => None,
+    }
+}
+
+/// Writes `entries`, parses the archive, and returns the first entry whose name equals `name`.
+#[total]
+pub fn get_written(entries: &[ArchiveEntry], name: &[u8]) -> Result<Option<ParsedEntry>, Error>
+    ensures hit {
+        (e : types.reader-ParsedEntry) →
+            result ≡ Ok (Some e) →
+                (i : ℕ)
+                × (specs.find_pair_index (specs.entry_pairs entries.now) name.now ≡ Some i)
+                × (e.name ≡ name.now)
+                × (get_elem? (specs.entry_pairs entries.now) i ≡ Some (e.name, e.«data»))
+                × (e.crc32 ≡ specs.crc32_spec e.«data»)
+    }
+    ensures miss {
+        result ≡ Ok None →
+            specs.find_pair_index (specs.entry_pairs entries.now) name.now ≡ None
+    }
+    ensures ok_complete {
+        specs.entries_valid_and_fit (specs.entry_pairs entries.now) ≡ true →
+            (found : Option types.reader-ParsedEntry) × (result ≡ Ok found)
+    }
+    ensures err_iff {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.write_entries_err_spec (specs.entry_pairs entries.now) ≡ Some err
+    }
+{
+    let bytes = match write_archive(entries) {
+        Ok(b) => b,
+        Err(err) => return Err(err),
+    };
+    let parsed = match parse_archive(bytes.as_slice()) {
+        Ok(es) => es,
+        Err(err) => return Err(err),
+    };
+    Ok(get_name(parsed.as_slice(), name))
+}

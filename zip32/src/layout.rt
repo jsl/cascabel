@@ -1,0 +1,241 @@
+// Checked ZIP32 layout planner preserving full prefix invariants, exact contiguity,
+// pairwise body disjointness, and unique local-offset resolution.
+
+use crate::error::Error;
+use crate::limits::{ArchiveGeometry, LayoutCursor, PlacedEntry};
+
+ghost { from native.List use get_elem? };
+
+/// Entry dimensions `(name_len, data_len)` used as input to layout planning.
+#[derive(Drop, Clone, Copy)]
+pub struct EntryDim {
+    name_len: u64,
+    data_len: u64,
+}
+
+impl EntryDim {
+    #[total]
+    pub fn new(name_len: u64, data_len: u64) -> EntryDim
+        ensures { (result.name_len ≡ name_len) × (result.data_len ≡ data_len) }
+    {
+        EntryDim { name_len, data_len }
+    }
+
+    #[total]
+    pub fn name_len(&self) -> u64
+        ensures { result ≡ self.now.name_len }
+    {
+        self.name_len
+    }
+
+    #[total]
+    pub fn data_len(&self) -> u64
+        ensures { result ≡ self.now.data_len }
+    {
+        self.data_len
+    }
+}
+
+/// Checked incremental ZIP32 layout plan tying the accumulated `PlacedEntry` list
+/// to the `LayoutCursor` via `specs.layout_prefix_inv`.
+#[derive(Drop)]
+pub struct LayoutPlan {
+    cursor: LayoutCursor,
+    entries: Vec<PlacedEntry>,
+    ghost ok: { specs.layout_prefix_inv entries cursor },
+}
+
+impl LayoutPlan {
+    /// Creates an empty layout plan at `(count = 0, local_end = 0, central_len = 0)`.
+    #[total]
+    pub fn new() -> LayoutPlan
+        ensures {
+            (result.cursor.count ≡ 0)
+            × (result.cursor.local_end ≡ 0)
+            × (result.cursor.central_len ≡ 0)
+            × (result.entries ≡ [])
+        }
+    {
+        LayoutPlan {
+            cursor: LayoutCursor::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    /// Number of placed entries in this plan.
+    #[total]
+    pub fn len(&self) -> usize
+        ensures {
+            (result ≡ self.now.cursor.count)
+            × (result ≡ length self.now.entries)
+        }
+    {
+        self.entries.len()
+    }
+
+    /// Copy of the current checked `LayoutCursor`.
+    #[total]
+    pub fn cursor(&self) -> LayoutCursor
+        ensures { result ≡ self.now.cursor }
+    {
+        self.cursor
+    }
+
+    /// Read-only slice of all placed entries in layout order.
+    #[total]
+    pub fn entries(&self) -> &[PlacedEntry]
+        ensures { result.now ≡ self.now.entries }
+    {
+        self.entries.as_slice()
+    }
+
+    /// Returns the placed entry at index `idx`, if in bounds.
+    #[total]
+    pub fn entry(&self, idx: usize) -> Option<PlacedEntry>
+        ensures { result ≡ get_elem? self.now.entries idx }
+    {
+        if idx < self.entries.len() {
+            Some(self.entries[idx])
+        } else {
+            None
+        }
+    }
+
+    /// Exact validated archive geometry at the end of the current plan.
+    #[total]
+    pub fn geometry(&self) -> ArchiveGeometry
+        ensures {
+            (result.entry_count ≡ self.now.cursor.count)
+            × (result.cd_offset ≡ self.now.cursor.local_end)
+            × (result.cd_size ≡ self.now.cursor.central_len)
+            × (result.eocd_offset ≡ self.now.cursor.local_end + self.now.cursor.central_len)
+            × (result.total_size ≡ self.now.cursor.local_end + self.now.cursor.central_len + 22)
+            × (result.total_size ≤ 4294967295)
+        }
+    {
+        self.cursor.geometry()
+    }
+
+    /// Attempts to append one entry with `(name_len, data_len)` to the plan.
+    ///
+    /// On failure, the prior cursor and entry list remain strictly unchanged.
+    #[total]
+    pub fn push(&mut self, name_len: u64, data_len: u64) -> Result<PlacedEntry, Error>
+        ensures ok_push {
+            (e : types.limits-PlacedEntry) →
+                result ≡ Ok e →
+                    (specs.step_fits self.old.cursor.count self.old.cursor.local_end self.old.cursor.central_len name_len data_len ≡ true)
+                    × (self.new.entries ≡ self.old.entries ++ [ e ])
+                    × (self.new.cursor.count ≡ self.old.cursor.count + 1)
+                    × (self.new.cursor.count ≤ 65534)
+                    × (self.new.cursor.local_end ≡ self.old.cursor.local_end + specs.local_record_len name_len data_len)
+                    × (self.new.cursor.central_len ≡ self.old.cursor.central_len + specs.central_record_len name_len)
+                    × (self.old.cursor.local_end < self.new.cursor.local_end)
+                    × (self.old.cursor.central_len < self.new.cursor.central_len)
+                    × (specs.archive_size self.new.cursor.local_end self.new.cursor.central_len ≤ 4294967295)
+                    × (self.new.cursor.local_end < 4294967295)
+                    × (self.new.cursor.central_len < 4294967295)
+                    × (e.index ≡ self.old.cursor.count)
+                    × (e.local_offset ≡ self.old.cursor.local_end)
+                    × (e.name_len ≡ name_len)
+                    × (e.data_len ≡ data_len)
+                    × (e.payload_start ≡ self.old.cursor.local_end + 30 + name_len)
+                    × (e.payload_end ≡ e.payload_start + data_len)
+                    × (e.local_end ≡ self.new.cursor.local_end)
+                    × (e.central_offset ≡ self.old.cursor.central_len)
+                    × (e.central_end ≡ self.new.cursor.central_len)
+        }
+        ensures ok_complete {
+            specs.step_fits self.old.cursor.count self.old.cursor.local_end self.old.cursor.central_len name_len data_len ≡ true →
+                (e : types.limits-PlacedEntry) × (result ≡ Ok e)
+        }
+        ensures err_unchanged {
+            (err : types.error-Error) → result ≡ Err err → self.new ≡ self.old
+        }
+        ensures err_too_many {
+            result ≡ Err types.error-Error.TooManyEntries ↔ 65534 ≤ self.old.cursor.count
+        }
+        ensures err_name_too_long {
+            result ≡ Err types.error-Error.NameTooLong ↔ (self.old.cursor.count < 65534) × (65535 < name_len)
+        }
+        ensures err_too_large {
+            result ≡ Err types.error-Error.TooLarge ↔
+                (self.old.cursor.count < 65534)
+                × (name_len ≤ 65535)
+                × (specs.step_fits self.old.cursor.count self.old.cursor.local_end self.old.cursor.central_len name_len data_len ≡ false)
+        }
+    {
+        match self.cursor.step(name_len, data_len) {
+            Err(err) => Err(err),
+            Ok((next_cursor, entry)) => {
+                self.cursor = next_cursor;
+                self.entries.push(entry);
+                Ok(entry)
+            }
+        }
+    }
+
+    /// Resolves a local header byte offset to the unique entry index whose `local_offset` matches.
+    #[total]
+    pub fn resolve_local_offset(&self, offset: u64) -> Option<usize>
+        ensures hit {
+            (i : ℕ) →
+                result ≡ Some i →
+                    (e : types.limits-PlacedEntry)
+                    × (get_elem? self.now.entries i ≡ Some e)
+                    × (e.local_offset ≡ offset)
+        }
+        ensures miss {
+            result ≡ None →
+                (i : ℕ) (e : types.limits-PlacedEntry) →
+                    get_elem? self.now.entries i ≡ Some e →
+                        e.local_offset ≢ offset
+        }
+        ensures exact_resolution {
+            (k : ℕ) (e : types.limits-PlacedEntry) →
+                get_elem? self.now.entries k ≡ Some e →
+                    e.local_offset ≡ offset →
+                        result ≡ Some k
+        }
+    {
+        let mut i = 0;
+        while i < self.entries.len() {
+            if self.entries[i].local_offset() == offset {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+/// Plans the layout of `dims` from an empty archive cursor, matching `specs.layout_fold_from_zero`.
+#[total]
+pub fn plan_layout(dims: &[EntryDim]) -> Result<LayoutPlan, Error>
+    ensures ok_fold {
+        (p : types.layout-LayoutPlan) →
+            result ≡ Ok p →
+                specs.layout_fold_matches dims.now p ≡ true
+    }
+    ensures ok_complete {
+        specs.layout_fold_succeeds dims.now ≡ true →
+            (p : types.layout-LayoutPlan) × (result ≡ Ok p)
+    }
+    ensures err_fold {
+        (err : types.error-Error) →
+            result ≡ Err err ↔
+                specs.layout_fold_err_from_zero dims.now ≡ Some err
+    }
+{
+    let mut plan = LayoutPlan::new();
+    let mut i = 0;
+    while i < dims.len() {
+        let dim = dims[i];
+        match plan.push(dim.name_len(), dim.data_len()) {
+            Ok(_) => {}
+            Err(err) => return Err(err),
+        }
+        i += 1;
+    }
+    Ok(plan)
+}

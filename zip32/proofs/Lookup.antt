@@ -1,0 +1,320 @@
+-- Lookup and name-list lemmas for the STORE reader.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lookup ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, drop_at, take_next
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use
+    get_elem?-map-rev, get_elem?-map-some, map-append, take-all
+from Rattle.shed_zip32.crate.proofs.NameLemmas use bytes_eq_spec-iff
+from Rattle.shed_zip32.specs use
+    ParsedEntrySpec, between_bytes, bytes_eq_spec, crc32_spec, expected_parsed_entries, expected_parsed_entries_from,
+    find_pair_index, find_parsed_index, local_record_len, parsed_crc_at, parsed_name_of, parsed_names_of,
+    parsed_payload_at, parsed_spec_of, parsed_specs_of
+from Rattle.shed_zip32.types use reader-ParsedEntry
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, false, length, refl, take, true, ℕ,
+    ◌+◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌
+from native.List use drop_of_length-le, get_elem?
+from std.List use map
+from std.Path use ap, sym, ◌∙◌
+
+pub drop-zero : {A : Type 0} (xs : List A) → drop 0 xs ≡ xs
+drop-zero [] = refl
+drop-zero (_ ∷ _) = refl
+
+pub between_bytes-whole : (xs : List ℕ) → between_bytes xs 0 (length xs) ≡ xs
+between_bytes-whole xs =
+    ap (drop 0) (take-all xs (length xs) (omega)) ∙ drop-zero xs
+
+pub parsed_names_of-snoc :
+    (es : List reader-ParsedEntry) (i : ℕ) (e : reader-ParsedEntry)
+    → get_elem? es i ≡ Some e
+    → parsed_names_of (take (i + 1) es) ≡ parsed_names_of (take i es) ++ [ e.name ]
+parsed_names_of-snoc es i e hget =
+    ap parsed_names_of (take_next es i hget)
+    ∙ map-append parsed_name_of (take i es) [ e ]
+
+pub bytes_eq_spec-false-of-ne :
+    (a b : List ℕ) → a ≢ b → bytes_eq_spec a b ≡ false
+bytes_eq_spec-false-of-ne a b hne =
+    go (bytes_eq_spec a b) refl
+  where
+    go : (v : Bool) → bytes_eq_spec a b ≡ v → bytes_eq_spec a b ≡ false
+    go true hb = absurd (hne ((bytes_eq_spec-iff a b).0 hb))
+    go false hb = hb
+
+pub bytes_eq_spec-ne-of-false :
+    (a b : List ℕ) → bytes_eq_spec a b ≡ false → a ≢ b
+bytes_eq_spec-ne-of-false a b hf heq =
+    let ht : bytes_eq_spec a b ≡ true = (bytes_eq_spec-iff a b).1 heq in
+    absurd (grind only (hf, ht))
+
+abbrev pub shift-find : Option ℕ → Option ℕ
+shift-find None = None
+shift-find (Some k) = Some (suc k)
+
+pub find_parsed_index-cons-miss :
+    (e : reader-ParsedEntry) (es : List reader-ParsedEntry) (nm : List ℕ)
+    → bytes_eq_spec e.name nm ≡ false
+    → find_parsed_index (e ∷ es) nm ≡ shift-find (find_parsed_index es nm)
+find_parsed_index-cons-miss e es nm hfalse =
+    grind only (hfalse)
+
+pub find_parsed_index-hit :
+    (es : List reader-ParsedEntry) (nm : List ℕ) (i : ℕ) (e : reader-ParsedEntry)
+    → get_elem? es i ≡ Some e
+    → bytes_eq_spec e.name nm ≡ true
+    → ((j : ℕ) (f : reader-ParsedEntry) → j < i → get_elem? es j ≡ Some f → bytes_eq_spec f.name nm ≡ false)
+    → find_parsed_index es nm ≡ Some i
+find_parsed_index-hit [] _ _ _ hget _ _ = absurd (grind only hget)
+find_parsed_index-hit (x ∷ xs) nm zero e hget hhit _ =
+    let hx : x ≡ e = grind only hget in
+    let hb : bytes_eq_spec x.name nm ≡ true =
+        ap (λ t. bytes_eq_spec t.name nm) hx ∙ hhit in
+    grind only hb
+find_parsed_index-hit (x ∷ xs) nm (suc i) e hget hhit hmiss =
+    let h0 : bytes_eq_spec x.name nm ≡ false = hmiss 0 x omega refl in
+    let ih : find_parsed_index xs nm ≡ Some i =
+        find_parsed_index-hit xs nm i e hget hhit
+            (λ j f hj hg. hmiss (suc j) f (omega only hj) hg) in
+    find_parsed_index-cons-miss x xs nm h0 ∙ ap shift-find ih
+
+pub find_parsed_index-none :
+    (es : List reader-ParsedEntry) (nm : List ℕ)
+    → ((i : ℕ) (e : reader-ParsedEntry) → get_elem? es i ≡ Some e → bytes_eq_spec e.name nm ≡ false)
+    → find_parsed_index es nm ≡ None
+find_parsed_index-none [] _ _ = refl
+find_parsed_index-none (x ∷ xs) nm hmiss =
+    let h0 : bytes_eq_spec x.name nm ≡ false = hmiss 0 x refl in
+    let ih : find_parsed_index xs nm ≡ None =
+        find_parsed_index-none xs nm (λ i e hg. hmiss (suc i) e hg) in
+    find_parsed_index-cons-miss x xs nm h0 ∙ ap shift-find ih
+
+pub parsed_specs_of-head-name :
+    (x : reader-ParsedEntry) (xs : List reader-ParsedEntry)
+    → (parsed_spec_of x).name ≡ x.name
+parsed_specs_of-head-name _ _ = refl
+
+pub find_parsed_index-specs-eq :
+    (a b : List reader-ParsedEntry) (nm : List ℕ)
+    → parsed_specs_of a ≡ parsed_specs_of b
+    → find_parsed_index a nm ≡ find_parsed_index b nm
+find_parsed_index-specs-eq [] [] _ _ = refl
+find_parsed_index-specs-eq [] (_ ∷ _) _ h = absurd (grind only h)
+find_parsed_index-specs-eq (_ ∷ _) [] _ h = absurd (grind only h)
+find_parsed_index-specs-eq (x ∷ xs) (y ∷ ys) nm h =
+    let hhead : parsed_spec_of x ≡ parsed_spec_of y = grind only h in
+    let hx : x.name ≡ y.name = ap (λ s. s.name) hhead in
+    let hrest : parsed_specs_of xs ≡ parsed_specs_of ys = grind only h in
+    let ih = find_parsed_index-specs-eq xs ys nm hrest in
+    go hx ih (bytes_eq_spec x.name nm) refl
+  where
+    go : (hx : x.name ≡ y.name)
+        → (ih : find_parsed_index xs nm ≡ find_parsed_index ys nm)
+        → (v : Bool) → bytes_eq_spec x.name nm ≡ v
+        → find_parsed_index (x ∷ xs) nm ≡ find_parsed_index (y ∷ ys) nm
+    go hx ih true hb =
+        let hy : bytes_eq_spec y.name nm ≡ true =
+            ap (λ t. bytes_eq_spec t nm) (sym hx) ∙ hb in
+        grind only (hb, hy)
+    go hx ih false hb =
+        let hy : bytes_eq_spec y.name nm ≡ false =
+            ap (λ t. bytes_eq_spec t nm) (sym hx) ∙ hb in
+        find_parsed_index-cons-miss x xs nm hb
+        ∙ ap shift-find ih
+        ∙ sym (find_parsed_index-cons-miss y ys nm hy)
+
+pub parsed-name-of-specs-eq :
+    (a b : List reader-ParsedEntry) (i : ℕ) (e : reader-ParsedEntry)
+    → parsed_specs_of a ≡ parsed_specs_of b
+    → get_elem? a i ≡ Some e
+    → (e2 : reader-ParsedEntry) × (get_elem? b i ≡ Some e2) × (e.name ≡ e2.name)
+parsed-name-of-specs-eq a b i e hspecs hget =
+    let hs : get_elem? (parsed_specs_of a) i ≡ Some (parsed_spec_of e) =
+        get_elem?-map-some parsed_spec_of a i e hget in
+    let hb : get_elem? (parsed_specs_of b) i ≡ Some (parsed_spec_of e) =
+        ap (λ xs. get_elem? xs i) (sym hspecs) ∙ hs in
+    let rev = get_elem?-map-rev parsed_spec_of b i (parsed_spec_of e) hb in
+    (rev.0, rev.1, ap (λ s. s.name) (sym rev.2))
+
+pub drop-all-of-len :
+    (es : List reader-ParsedEntry) (i : ℕ)
+    → length es ≤ i → drop i es ≡ []
+drop-all-of-len es i h = drop_of_length-le es h
+
+pub expected-name-from :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ) (e : ParsedEntrySpec)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (expected_parsed_entries_from off es) i ≡ Some e
+    → e.name ≡ nm
+unfolding expected_parsed_entries_from
+expected-name-from _ [] _ _ _ _ h _ = absurd (grind only h)
+expected-name-from _ ((n, d) ∷ _) zero nm dt e h he =
+    let hp : ◌≡◌ {A = List ℕ × List ℕ} (n, d) (nm, dt) = grind only h in
+    let hn : n ≡ nm = grind only hp in
+    let hname : e.name ≡ n = grind only he in
+    hname ∙ hn
+expected-name-from off ((n, d) ∷ rest) (suc i) nm dt e h he =
+    expected-name-from (off + local_record_len (length n) (length d)) rest i nm dt e h he
+
+pub expected-name-of-pair :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ) (e : ParsedEntrySpec)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (expected_parsed_entries es) i ≡ Some e
+    → e.name ≡ nm
+unfolding expected_parsed_entries
+expected-name-of-pair es i nm dt e h he =
+    expected-name-from 0 es i nm dt e h he
+
+pub find_parsed_index-sound :
+    (es : List reader-ParsedEntry) (nm : List ℕ) (i : ℕ)
+    → find_parsed_index es nm ≡ Some i
+    → (e : reader-ParsedEntry) × (get_elem? es i ≡ Some e) × (e.name ≡ nm)
+find_parsed_index-sound [] _ _ h = absurd (grind only h)
+find_parsed_index-sound (x ∷ xs) nm zero h =
+    go (bytes_eq_spec x.name nm) refl h
+  where
+    go : (v : Bool) → bytes_eq_spec x.name nm ≡ v → find_parsed_index (x ∷ xs) nm ≡ Some zero
+        → (e : reader-ParsedEntry) × (get_elem? (x ∷ xs) zero ≡ Some e) × (e.name ≡ nm)
+    go true hb _ =
+        (x, refl, (bytes_eq_spec-iff x.name nm).0 hb)
+    go false hb hsome = absurd (grind only (hb, hsome))
+find_parsed_index-sound (x ∷ xs) nm (suc i) h =
+    let ih : (find_parsed_index xs nm ≡ Some i)
+          → (e : reader-ParsedEntry) × (get_elem? xs i ≡ Some e) × (e.name ≡ nm) =
+        λ htail. find_parsed_index-sound xs nm i htail in
+    go ih (bytes_eq_spec x.name nm) refl h
+  where
+    go : ((find_parsed_index xs nm ≡ Some i)
+            → (e : reader-ParsedEntry) × (get_elem? xs i ≡ Some e) × (e.name ≡ nm))
+        → (v : Bool) → bytes_eq_spec x.name nm ≡ v → find_parsed_index (x ∷ xs) nm ≡ Some (suc i)
+        → (e : reader-ParsedEntry) × (get_elem? (x ∷ xs) (suc i) ≡ Some e) × (e.name ≡ nm)
+    go _ true hb hsome = absurd (grind only (hb, hsome))
+    go ih false hb hsome =
+        let htail : find_parsed_index xs nm ≡ Some i = grind only (hb, hsome) in
+        ih htail
+
+pub find_pair_index-cons-miss :
+    (pn pd : List ℕ) (rest : List (List ℕ × List ℕ)) (nm : List ℕ)
+    → bytes_eq_spec pn nm ≡ false
+    → find_pair_index ((pn, pd) ∷ rest) nm ≡ shift-find (find_pair_index rest nm)
+find_pair_index-cons-miss _ _ _ _ hfalse =
+    grind only hfalse
+
+pub find_pair_index-of-parsed-from :
+    (off : ℕ) (out : List reader-ParsedEntry) (es : List (List ℕ × List ℕ)) (nm : List ℕ)
+    → parsed_specs_of out ≡ expected_parsed_entries_from off es
+    → find_parsed_index out nm ≡ find_pair_index es nm
+find_pair_index-of-parsed-from _ [] [] _ _ = refl
+find_pair_index-of-parsed-from _ [] (_ ∷ _) _ h = absurd (grind only h)
+find_pair_index-of-parsed-from _ (_ ∷ _) [] _ h = absurd (grind only h)
+find_pair_index-of-parsed-from off (x ∷ xs) ((pn, pd) ∷ rest) nm h =
+    let hx : x.name ≡ pn = grind only h in
+    let hrest : parsed_specs_of xs
+          ≡ expected_parsed_entries_from (off + local_record_len (length pn) (length pd)) rest =
+        grind only h in
+    let ih = find_pair_index-of-parsed-from
+        (off + local_record_len (length pn) (length pd)) xs rest nm hrest in
+    go hx ih (bytes_eq_spec x.name nm) refl
+  where
+    go : (hx : x.name ≡ pn)
+        → (ih : find_parsed_index xs nm ≡ find_pair_index rest nm)
+        → (v : Bool) → bytes_eq_spec x.name nm ≡ v
+        → find_parsed_index (x ∷ xs) nm ≡ find_pair_index ((pn, pd) ∷ rest) nm
+    go hx ih true hb =
+        let hy : bytes_eq_spec pn nm ≡ true =
+            ap (λ t. bytes_eq_spec t nm) (sym hx) ∙ hb in
+        grind only (hb, hy)
+    go hx ih false hb =
+        let hy : bytes_eq_spec pn nm ≡ false =
+            ap (λ t. bytes_eq_spec t nm) (sym hx) ∙ hb in
+        find_parsed_index-cons-miss x xs nm hb
+        ∙ ap shift-find ih
+        ∙ sym (find_pair_index-cons-miss pn pd rest nm hy)
+
+pub find_pair_index-of-parsed :
+    (out : List reader-ParsedEntry) (es : List (List ℕ × List ℕ)) (nm : List ℕ)
+    → parsed_specs_of out ≡ expected_parsed_entries es
+    → find_parsed_index out nm ≡ find_pair_index es nm
+unfolding expected_parsed_entries
+find_pair_index-of-parsed out es nm h =
+    find_pair_index-of-parsed-from 0 out es nm h
+
+pub expected-witness-from :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → (e : ParsedEntrySpec) × (get_elem? (expected_parsed_entries_from off es) i ≡ Some e) × (e.name ≡ nm)
+unfolding expected_parsed_entries_from
+expected-witness-from _ [] _ _ _ h = absurd (grind only h)
+expected-witness-from off ((n, d) ∷ _) zero nm dt h =
+    let hp : ◌≡◌ {A = List ℕ × List ℕ} (n, d) (nm, dt) = grind only h in
+    let hn : n ≡ nm = grind only hp in
+    (record {
+        name = n;
+        «data» = d;
+        crc32 = crc32_spec d;
+        local_offset = off;
+        version_needed = 20;
+        dos_time = 0;
+        dos_date = 33
+     }, refl, hn)
+expected-witness-from off ((n, d) ∷ rest) (suc i) nm dt h =
+    expected-witness-from (off + local_record_len (length n) (length d)) rest i nm dt h
+
+pub expected-witness-of-pair :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → (e : ParsedEntrySpec) × (get_elem? (expected_parsed_entries es) i ≡ Some e) × (e.name ≡ nm)
+unfolding expected_parsed_entries
+expected-witness-of-pair es i nm dt h =
+    expected-witness-from 0 es i nm dt h
+
+pub parsed_payload_at-some :
+    (es : List reader-ParsedEntry) (i : ℕ) (e : reader-ParsedEntry)
+    → get_elem? es i ≡ Some e
+    → parsed_payload_at es i ≡ e.«data»
+unfolding parsed_payload_at
+parsed_payload_at-some _ _ _ h = grind only h
+
+pub parsed_crc_at-some :
+    (es : List reader-ParsedEntry) (i : ℕ) (e : reader-ParsedEntry)
+    → get_elem? es i ≡ Some e
+    → parsed_crc_at es i ≡ e.crc32
+unfolding parsed_crc_at
+parsed_crc_at-some _ _ _ h = grind only h
+
+pub expected-pair-from :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (i : ℕ) (spec : ParsedEntrySpec)
+    → get_elem? (expected_parsed_entries_from off es) i ≡ Some spec
+    → get_elem? es i ≡ Some (spec.name, spec.«data»)
+      × (spec.crc32 ≡ crc32_spec spec.«data»)
+unfolding expected_parsed_entries_from
+expected-pair-from _ [] _ _ h = absurd (grind only h)
+expected-pair-from off ((n, d) ∷ _) zero spec h =
+    let hs : spec ≡ record {
+            name = n;
+            «data» = d;
+            crc32 = crc32_spec d;
+            local_offset = off;
+            version_needed = 20;
+            dos_time = 0;
+            dos_date = 33
+        } = grind only h in
+    let hn : spec.name ≡ n = ap (λ s. s.name) hs in
+    let hd : spec.«data» ≡ d = ap (λ s. s.«data») hs in
+    let hc : spec.crc32 ≡ crc32_spec d = ap (λ s. s.crc32) hs in
+    let hp : ◌≡◌ {A = List ℕ × List ℕ} (spec.name, spec.«data») (n, d) = grind only (hn, hd) in
+    (refl ∙ sym (ap Some hp), hc ∙ ap crc32_spec (sym hd))
+expected-pair-from off ((n, d) ∷ rest) (suc i) spec h =
+    expected-pair-from (off + local_record_len (length n) (length d)) rest i spec h
+
+pub expected-pair-at :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (spec : ParsedEntrySpec)
+    → get_elem? (expected_parsed_entries es) i ≡ Some spec
+    → get_elem? es i ≡ Some (spec.name, spec.«data»)
+      × (spec.crc32 ≡ crc32_spec spec.«data»)
+unfolding expected_parsed_entries
+expected-pair-at es i spec h =
+    expected-pair-from 0 es i spec h

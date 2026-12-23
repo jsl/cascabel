@@ -1,0 +1,997 @@
+-- Slice 4B checked round-trip, writer/reader equivalence, and local/central agreement theorems:
+--   1. Encoding lengths & append lemmas (`encode_locals-len`, `encode_centrals_from-len`,
+--      `encode_locals-append`, `encode_centrals_from-append`, `encode_archive_spec-len`)
+--   2. Layout fold correspondence (`layout_fold-lengths`)
+--   3. Validation / duplicate-freedom / error-spec equivalence
+--      (`entries_valid_and_fit-snoc`, `write_entries_err_spec-none-iff`, `has_dups_spec-snoc`)
+--   4. Slice extraction (`between_bytes-mid`, `between_bytes-snoc`)
+--   5. Archive round-trip theorem (`archive-roundtrip`)
+--   6. Local/central header & name & payload agreement (`parse_archive_spec-local-central-agreement`,
+--      `encode_archive_spec-local-central-agreement`)
+
+from RattleGenerated.Prelude use ThisTarget
+mod RoundTripLemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back, at_bound, at_front, take_next
+from Rattle.shed_zip32.crate.proofs.CodecLemmas use
+    central_header-roundtrip, encode_central_header-len, encode_eocd-len,
+    encode_local_header-len, eocd-roundtrip, local_header-roundtrip
+from Rattle.shed_zip32.crate.proofs.CrcLemmas use crc32_raw_fold-bound
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use
+    bool-and-true, layout_fold-append, layout_fold-append-inv, layout_fold-preserves-prefix-inv,
+    layout_fold_from_zero-prefix-inv, layout_fold_matches_pairs-iff, map-append, take-all
+from Rattle.shed_zip32.crate.proofs.NameLemmas use
+    bytes_eq_spec-iff, bytes_eq_spec-refl, bytes_eq_spec-sym, contains_bytes_spec-iff, has_dups_spec-iff,
+    valid_name-bounds
+from Rattle.shed_zip32.specs use
+    CentralHeaderSpec, LayoutState, LocalHeaderSpec, ParsedEntrySpec, PlacedSpec,
+    advance_state, all_u8, all_u8_entries, all_valid_names, archive_size, between_bytes,
+    bytes_eq_spec, central_record_len, contains_bytes_spec, crc32_spec, encode_archive_spec,
+    encode_central_entry, encode_central_header, encode_centrals, encode_centrals_from,
+    encode_eocd, encode_local_entry, encode_local_header, encode_locals, entries_valid_and_fit,
+    expected_parsed_entries, expected_parsed_entries_from, expected_parsed_offsets,
+    expected_parsed_offsets_from, has_dups_spec, headers_agree,
+    layout_fold, layout_fold_from_zero, layout_fold_succeeds_pairs, local_record_len,
+    mk_placed, pair_dim, pair_dims, pair_name, pair_names, parse_archive_spec,
+    parse_central_header_spec, parse_entries_from, parse_eocd_spec, parse_local_header_spec,
+    pair_crc, pair_crcs, pair_payload, pair_payloads,
+    parsed_spec_crc, parsed_spec_crcs, parsed_spec_payload, parsed_spec_payloads,
+    parsed_spec_name, parsed_spec_names, parsed_spec_offset, parsed_spec_offsets,
+    step_error, step_fits, valid_name,
+    write_entries_err_from, write_entries_err_spec, write_step_error, LocalCentralAgreement
+from Rattle.shed_zip32.types use error-Error
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_xor, cond, drop, eqb, false,
+    leb, length, ltb, not, refl, take, true, ℕ,
+    ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.Bits use bit_xor-lt-two-pow
+from native.List use get_elem?, length-map, lengths
+from std.List use append-nil, append_assoc, map
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- ----------------------------------------------------------------------------
+-- 1. `all_u8`, CRC-32 bound, and `between_bytes` helpers
+-- ----------------------------------------------------------------------------
+
+-- A list whose every element is a byte satisfies `all_u8`.
+pub all_u8-of-each-item : (xs : List ℕ)
+    → ((i : ℕ) (b : ℕ) → get_elem? xs i ≡ Some b → b < 256)
+    → all_u8 xs ≡ true
+unfolding get_elem? all_u8
+all_u8-of-each-item [] _ = refl
+all_u8-of-each-item (x ∷ xs) each =
+    let hx : x < 256 = each 0 x refl in
+    let rest : all_u8 xs ≡ true =
+        all_u8-of-each-item xs (λ i b found. each (suc i) b found) in
+    grind (hx, rest)
+
+pub all_u8-append : (a b : List ℕ) → all_u8 a ≡ true → all_u8 b ≡ true → all_u8 (a ++ b) ≡ true
+all_u8-append [] _ _ hb = hb
+all_u8-append (x ∷ xs) b ha hb =
+    let hx : ltb x 256 ≡ true = grind only ha in
+    let hxs : all_u8 xs ≡ true = grind only ha in
+    grind only (hx, all_u8-append xs b hxs hb)
+
+pub all_u8-snoc : (xs : List ℕ) (b : ℕ) → all_u8 xs ≡ true → b < 256 → all_u8 (xs ++ [ b ]) ≡ true
+all_u8-snoc xs b hxs hb = all_u8-append xs [ b ] hxs (grind only hb)
+
+pub all_u8_entries-snoc :
+    (es : List (List ℕ × List ℕ)) (n d : List ℕ)
+    → all_u8_entries es ≡ true → all_u8 n ≡ true → all_u8 d ≡ true
+    → all_u8_entries (es ++ [ (n, d) ]) ≡ true
+all_u8_entries-snoc [] n d _ hn hd = grind only (hn, hd)
+all_u8_entries-snoc ((a, b) ∷ rest) n d h hn hd =
+    let h1 : all_u8 a ≡ true = grind only h in
+    let h2 : all_u8 b ≡ true = grind only h in
+    let hr : all_u8_entries rest ≡ true = grind only h in
+    grind only (h1, h2, all_u8_entries-snoc rest n d hr hn hd)
+
+pub crc32_spec-bound : (xs : List ℕ) → all_u8 xs ≡ true → crc32_spec xs < 4294967296
+crc32_spec-bound xs hxs =
+    let r = crc32_raw_fold-bound 4294967295 xs omega hxs in
+    bit_xor-lt-two-pow 32 _ 4294967295 (omega only r) omega
+
+pub between_bytes-empty : (xs : List ℕ) (s : ℕ) → between_bytes xs s s ≡ []
+between_bytes-empty [] zero = refl
+between_bytes-empty [] (suc _) = refl
+between_bytes-empty (_ ∷ _) zero = refl
+between_bytes-empty (_ ∷ xs) (suc s) = between_bytes-empty xs s
+
+pub take-append-left : {A : Type 0} (pre suf : List A) → take (length pre) (pre ++ suf) ≡ pre
+take-append-left [] _ = refl
+take-append-left (x ∷ xs) suf = ap (λ t. x ∷ t) (take-append-left xs suf)
+
+pub drop-append-left : {A : Type 0} (pre suf : List A) → drop (length pre) (pre ++ suf) ≡ suf
+drop-append-left [] suf = refl
+drop-append-left (_ ∷ xs) suf = drop-append-left xs suf
+
+pub between_bytes-mid :
+    (pre mid suf : List ℕ)
+    → between_bytes (pre ++ mid ++ suf) (length pre) (length pre + length mid) ≡ mid
+between_bytes-mid pre mid suf =
+    let hlen : length pre + length mid ≡ length (pre ++ mid) = grind only lengths in
+    let assoc : pre ++ mid ++ suf ≡ (pre ++ mid) ++ suf = refl in
+    let h_take : take (length pre + length mid) (pre ++ mid ++ suf) ≡ pre ++ mid =
+        ap (λ t. take t (pre ++ mid ++ suf)) hlen
+        ∙ ap (take (length (pre ++ mid))) assoc
+        ∙ take-append-left (pre ++ mid) suf in
+    ap (drop (length pre)) h_take ∙ drop-append-left pre mid
+
+pub between_bytes-len :
+    (xs : List ℕ) (s e : ℕ) → s ≤ e → e ≤ length xs → length (between_bytes xs s e) ≡ e - s
+between_bytes-len xs s e _ he =
+    drop-len s (take e xs) ∙ ap (λ t. t - s) (take-len e xs he)
+  where
+    take-len : {A : Type 0} (n : ℕ) (ys : List A) → n ≤ length ys → length (take n ys) ≡ n
+    take-len zero _ _ = refl
+    take-len (suc _) [] h = absurd (omega only h)
+    take-len (suc n) (_ ∷ ys) h = ap suc (take-len n ys (omega only h))
+    drop-len : {A : Type 0} (n : ℕ) (ys : List A) → length (drop n ys) ≡ length ys - n
+    drop-len zero _ = omega
+    drop-len (suc _) [] = omega
+    drop-len (suc n) (_ ∷ ys) = drop-len n ys ∙ omega
+
+pub between_bytes-snoc :
+    (xs : List ℕ) (start i b : ℕ)
+    → start ≤ i
+    → get_elem? xs i ≡ Some b
+    → between_bytes xs start (i + 1) ≡ between_bytes xs start i ++ [ b ]
+between_bytes-snoc xs start i b hsi hget =
+    let ht : take (i + 1) xs ≡ take i xs ++ [ b ] = take_next xs i hget in
+    let hi_lt : i < length xs = at_bound xs i hget in
+    let hdrop : drop start (take i xs ++ [ b ]) ≡ drop start (take i xs) ++ [ b ] =
+        go start (take i xs) (omega only (hsi, hi_lt, lengths))
+    in ap (drop start) ht ∙ hdrop
+  where
+    go : (k : ℕ) (ys : List ℕ) → k ≤ length ys → drop k (ys ++ [ b ]) ≡ drop k ys ++ [ b ]
+    go zero ys _ = refl
+    go (suc _) [] hk = absurd (omega only hk)
+    go (suc k) (_ ∷ ys) hk = go k ys (omega only hk)
+
+-- ----------------------------------------------------------------------------
+-- 2. Encoding length and append lemmas
+-- ----------------------------------------------------------------------------
+
+pub encode_local_entry-len :
+    (n d : List ℕ) → length (encode_local_entry n d) ≡ local_record_len (length n) (length d)
+encode_local_entry-len n d = grind only (lengths, encode_local_header-len 20 0 33 (crc32_spec d) (length d) (length n))
+
+pub encode_central_entry-len :
+    (off : ℕ) (n d : List ℕ) → length (encode_central_entry off n d) ≡ central_record_len (length n)
+encode_central_entry-len off n d = grind only (lengths, encode_central_header-len 20 0 33 (crc32_spec d) (length d) (length n) off)
+
+pub encode_locals-append :
+    (a b : List (List ℕ × List ℕ)) → encode_locals (a ++ b) ≡ encode_locals a ++ encode_locals b
+encode_locals-append [] b = refl
+encode_locals-append ((n, d) ∷ rest) b =
+    ap (λ t. encode_local_entry n d ++ t) (encode_locals-append rest b)
+    ∙ sym (append_assoc (encode_local_entry n d) (encode_locals rest) (encode_locals b))
+
+pub encode_locals-snoc :
+    (es : List (List ℕ × List ℕ)) (n d : List ℕ)
+    → encode_locals (es ++ [ (n, d) ]) ≡ encode_locals es ++ encode_local_entry n d
+encode_locals-snoc es n d =
+    encode_locals-append es [ (n, d) ]
+    ∙ ap (λ t. encode_locals es ++ t) (append-nil (encode_local_entry n d))
+
+pub layout_fold_locals_aux :
+    (es : List (List ℕ × List ℕ)) (c l d : ℕ) (s : LayoutState) (ps : List PlacedSpec)
+    → layout_fold (c, l, d) (pair_dims es) ≡ Some (s, ps)
+    → (s.0 ≡ c + length es)
+      × (s.1 ≡ l + length (encode_locals es))
+      × (s.2 ≡ d + length (encode_centrals_from l es))
+layout_fold_locals_aux [] c l d s ps h =
+    let eq_s : (c, l, d) ≡ s = grind only h in
+    (grind only eq_s, grind only eq_s, grind only eq_s)
+layout_fold_locals_aux ((n, m) ∷ rest) c l d s ps h =
+    step (step_fits c l d (length n) (length m)) refl h
+         (λ s_end ps_rest hr.
+             layout_fold_locals_aux rest (c + 1)
+                 (l + local_record_len (length n) (length m))
+                 (d + central_record_len (length n)) s_end ps_rest hr)
+  where
+    step : (fits : Bool)
+        → step_fits c l d (length n) (length m) ≡ fits
+        → layout_fold (c, l, d) (pair_dims ((n, m) ∷ rest)) ≡ Some (s, ps)
+        → ((s_end : LayoutState) (ps_rest : List PlacedSpec)
+            → layout_fold (advance_state (c, l, d) (length n) (length m)) (pair_dims rest) ≡ Some (s_end, ps_rest)
+            → (s_end.0 ≡ c + 1 + length rest)
+              × (s_end.1 ≡ l + local_record_len (length n) (length m) + length (encode_locals rest))
+              × (s_end.2 ≡ d + central_record_len (length n) + length (encode_centrals_from (l + local_record_len (length n) (length m)) rest)))
+        → (s.0 ≡ c + length ((n, m) ∷ rest))
+          × (s.1 ≡ l + length (encode_locals ((n, m) ∷ rest)))
+          × (s.2 ≡ d + length (encode_centrals_from l ((n, m) ∷ rest)))
+    step false hf h' _ = absurd (grind only (hf, h'))
+    step true ht h' ih_fn =
+        inner (layout_fold (advance_state (c, l, d) (length n) (length m)) (pair_dims rest)) refl ht h'
+      where
+        inner : (r : Option (LayoutState × List PlacedSpec))
+            → layout_fold (advance_state (c, l, d) (length n) (length m)) (pair_dims rest) ≡ r
+            → step_fits c l d (length n) (length m) ≡ true
+            → layout_fold (c, l, d) (pair_dims ((n, m) ∷ rest)) ≡ Some (s, ps)
+            → (s.0 ≡ c + length ((n, m) ∷ rest))
+              × (s.1 ≡ l + length (encode_locals ((n, m) ∷ rest)))
+              × (s.2 ≡ d + length (encode_centrals_from l ((n, m) ∷ rest)))
+        inner None hr ht' h'' = absurd (grind only (hr, ht', h''))
+        inner (Some (s_end, ps_rest)) hr ht' h'' =
+            let eq_s : s_end ≡ s = grind only (hr, ht', h'') in
+            let ih = ih_fn s_end ps_rest hr in
+            let hl = encode_local_entry-len n m in
+            let hc = encode_central_entry-len l n m in
+            (omega only (ih.0, ap (λ t. t.0) eq_s),
+             omega only (ih.1, ap (λ t. t.1) eq_s, lengths, hl),
+             omega only (ih.2, ap (λ t. t.2) eq_s, lengths, hc))
+
+pub encode_locals-len-sum :
+    (es : List (List ℕ × List ℕ)) (c l d : ℕ) (s : LayoutState) (ps : List PlacedSpec)
+    → layout_fold (c, l, d) (pair_dims es) ≡ Some (s, ps)
+    → s.1 ≡ l + length (encode_locals es)
+encode_locals-len-sum es c l d s ps h = (layout_fold_locals_aux es c l d s ps h).1
+
+pub encode_centrals_from-append :
+    (off : ℕ) (a b : List (List ℕ × List ℕ))
+    → encode_centrals_from off (a ++ b)
+      ≡ encode_centrals_from off a ++ encode_centrals_from (off + length (encode_locals a)) b
+encode_centrals_from-append off [] b =
+    ap (λ t. encode_centrals_from t b) (omega)
+encode_centrals_from-append off ((n, d) ∷ rest) b =
+    let hl = encode_local_entry-len n d in
+    let off' = off + local_record_len (length n) (length d) in
+    let h_idx : off' + length (encode_locals rest) ≡ off + length (encode_locals ((n, d) ∷ rest)) =
+        omega only (lengths, hl) in
+    ap (λ t. encode_central_entry off n d ++ t)
+       (encode_centrals_from-append off' rest b
+        ∙ ap (λ t. encode_centrals_from off' rest ++ encode_centrals_from t b) h_idx)
+    ∙ sym (append_assoc (encode_central_entry off n d) (encode_centrals_from off' rest) (encode_centrals_from (off + length (encode_locals ((n, d) ∷ rest))) b))
+
+pub encode_centrals-snoc :
+    (es : List (List ℕ × List ℕ)) (n d : List ℕ)
+    → encode_centrals (es ++ [ (n, d) ])
+      ≡ encode_centrals es ++ encode_central_entry (length (encode_locals es)) n d
+encode_centrals-snoc es n d =
+    encode_centrals_from-append 0 es [ (n, d) ]
+    ∙ ap (λ t. encode_centrals es ++ t)
+         (ap (λ o. encode_central_entry o n d ++ []) omega ∙ append-nil (encode_central_entry (length (encode_locals es)) n d))
+
+pub encode_archive_spec-len :
+    (es : List (List ℕ × List ℕ))
+    → length (encode_archive_spec es)
+      ≡ length (encode_locals es) + length (encode_centrals es) + 22
+encode_archive_spec-len es =
+    grind only (lengths, encode_eocd-len (length es) (length (encode_centrals es)) (length (encode_locals es)))
+
+-- ----------------------------------------------------------------------------
+-- 3. Validation, duplicate-freedom, and error-spec equivalences
+-- ----------------------------------------------------------------------------
+
+pub all_valid_names-append :
+    (a b : List (List ℕ))
+    → all_valid_names (a ++ b) ≡ (all_valid_names a && all_valid_names b)
+all_valid_names-append [] b = refl
+all_valid_names-append (x ∷ xs) b =
+    grind only (all_valid_names-append xs b)
+
+pub all_valid_names-snoc :
+    (xs : List (List ℕ)) (x : List ℕ)
+    → all_valid_names xs ≡ true → valid_name x ≡ true
+    → all_valid_names (xs ++ [ x ]) ≡ true
+all_valid_names-snoc xs x hxs hx =
+    grind only (all_valid_names-append xs [ x ], hxs, hx)
+
+pub has_dups_spec-snoc :
+    (xs : List (List ℕ)) (x : List ℕ)
+    → has_dups_spec (xs ++ [ x ]) ≡ (has_dups_spec xs || contains_bytes_spec xs x)
+has_dups_spec-snoc [] x = refl
+has_dups_spec-snoc (y ∷ ys) x =
+    let h_cont : contains_bytes_spec (ys ++ [ x ]) y ≡ (contains_bytes_spec ys y || bytes_eq_spec y x) =
+        cont_snoc ys y x in
+    grind only (h_cont, has_dups_spec-snoc ys x)
+  where
+    cont_snoc : (zs : List (List ℕ)) (a b : List ℕ)
+        → contains_bytes_spec (zs ++ [ b ]) a ≡ (contains_bytes_spec zs a || bytes_eq_spec a b)
+    cont_snoc [] a b = grind only (bytes_eq_spec-sym b a)
+    cont_snoc (z ∷ zs) a b = grind only (cont_snoc zs a b)
+
+pub has_dups_spec-snoc-false :
+    (xs : List (List ℕ)) (x : List ℕ)
+    → has_dups_spec xs ≡ false
+    → contains_bytes_spec xs x ≡ false
+    → has_dups_spec (xs ++ [ x ]) ≡ false
+has_dups_spec-snoc-false xs x hd hc =
+    grind only (has_dups_spec-snoc xs x, hd, hc)
+
+pub has_dups_spec-false-split :
+    (xs : List (List ℕ)) (x : List ℕ)
+    → has_dups_spec (xs ++ [ x ]) ≡ false
+    → (has_dups_spec xs ≡ false) × (contains_bytes_spec xs x ≡ false)
+has_dups_spec-false-split xs x h =
+    (grind only (has_dups_spec-snoc xs x, h),
+     grind only (has_dups_spec-snoc xs x, h))
+
+pub entries_valid_and_fit-empty : entries_valid_and_fit [] ≡ true
+entries_valid_and_fit-empty = refl
+
+pub entries_valid_and_fit-snoc :
+    (es : List (List ℕ × List ℕ)) (n d : List ℕ) (s : LayoutState) (ps : List PlacedSpec)
+    → entries_valid_and_fit es ≡ true
+    → layout_fold_from_zero (pair_dims es) ≡ Some (s, ps)
+    → valid_name n ≡ true
+    → contains_bytes_spec (pair_names es) n ≡ false
+    → step_fits s.0 s.1 s.2 (length n) (length d) ≡ true
+    → entries_valid_and_fit (es ++ [ (n, d) ]) ≡ true
+entries_valid_and_fit-snoc es n d (c, l, m) ps h_ev h_fold h_vn h_nd h_fits =
+    let h_names : pair_names (es ++ [ (n, d) ]) ≡ pair_names es ++ [ n ] =
+        map-append pair_name es [ (n, d) ] in
+    let h_dims : pair_dims (es ++ [ (n, d) ]) ≡ pair_dims es ++ [ (length n, length d) ] =
+        map-append pair_dim es [ (n, d) ] in
+    let h_av_old : all_valid_names (pair_names es) ≡ true = grind only h_ev in
+    let h_hd_old : has_dups_spec (pair_names es) ≡ false = grind only h_ev in
+    let h_av : all_valid_names (pair_names (es ++ [ (n, d) ])) ≡ true =
+        ap all_valid_names h_names ∙ all_valid_names-snoc (pair_names es) n h_av_old h_vn in
+    let h_hd : has_dups_spec (pair_names (es ++ [ (n, d) ])) ≡ false =
+        ap has_dups_spec h_names ∙ has_dups_spec-snoc-false (pair_names es) n h_hd_old h_nd in
+    let h_step : layout_fold (c, l, m) [ (length n, length d) ] ≡ Some (advance_state (c, l, m) (length n) (length d), [ mk_placed (c, l, m) (length n) (length d) ]) =
+        grind only h_fits in
+    let h_comp = layout_fold-append (0, 0, 0) (c, l, m) (advance_state (c, l, m) (length n) (length d)) (pair_dims es) [ (length n, length d) ] ps [ mk_placed (c, l, m) (length n) (length d) ] h_fold h_step in
+    let h_lf : layout_fold_succeeds_pairs (pair_dims (es ++ [ (n, d) ])) ≡ true =
+        ap layout_fold_succeeds_pairs h_dims ∙ grind only h_comp in
+    grind only (h_av, h_hd, h_lf)
+
+pub write_step_error-none-of-ok :
+    (c l m : ℕ) (existing : List (List ℕ)) (n d : List ℕ)
+    → valid_name n ≡ true
+    → contains_bytes_spec existing n ≡ false
+    → step_fits c l m (length n) (length d) ≡ true
+    → write_step_error (c, l, m) existing n d ≡ None
+write_step_error-none-of-ok c l m existing n d hvn hnd hf =
+    let hlen : length n ≤ 65535 = (valid_name-bounds n hvn).1 in
+    grind only (hlen, hvn, hnd, hf)
+
+pub write_entries_err_from-none-of-valid :
+    (st : LayoutState) (existing : List (List ℕ)) (es : List (List ℕ × List ℕ))
+    → all_valid_names (pair_names es) ≡ true
+    → has_dups_spec (existing ++ pair_names es) ≡ false
+    → ((s_end : LayoutState) × (ps : List PlacedSpec) × (layout_fold st (pair_dims es) ≡ Some (s_end, ps)))
+    → write_entries_err_from st existing es ≡ None
+write_entries_err_from-none-of-valid _ _ [] _ _ _ = refl
+write_entries_err_from-none-of-valid (c, l, m) existing ((n, d) ∷ rest) h_av h_hd h_lf =
+    let hvn : valid_name n ≡ true = grind only h_av in
+    let h_avr : all_valid_names (pair_names rest) ≡ true = grind only h_av in
+    let h_assoc : existing ++ (n ∷ pair_names rest) ≡ (existing ++ [ n ]) ++ pair_names rest =
+        sym (append_assoc existing [ n ] (pair_names rest)) in
+    let h_hd' : has_dups_spec ((existing ++ [ n ]) ++ pair_names rest) ≡ false =
+        ap has_dups_spec (sym h_assoc) ∙ h_hd in
+    let h_nd : contains_bytes_spec existing n ≡ false = cont_false existing n (pair_names rest) h_hd in
+    let s1 = advance_state (c, l, m) (length n) (length d) in
+    let h_fits_step = fold_cons_fits c l m (length n) (length d) (pair_dims rest) h_lf.0 h_lf.1 h_lf.2 in
+    let h_se : write_step_error (c, l, m) existing n d ≡ None =
+        write_step_error-none-of-ok c l m existing n d hvn h_nd h_fits_step.0 in
+    let ih = write_entries_err_from-none-of-valid s1 (existing ++ [ n ]) rest h_avr h_hd' h_fits_step.1 in
+    grind only (h_se, ih)
+  where
+    cont_false : (pre : List (List ℕ)) (x : List ℕ) (suf : List (List ℕ))
+        → has_dups_spec (pre ++ (x ∷ suf)) ≡ false
+        → contains_bytes_spec pre x ≡ false
+    cont_false [] _ _ _ = refl
+    cont_false (y ∷ ys) x suf hh =
+        let h_cy : contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ false = grind only hh in
+        let h_ne : bytes_eq_spec y x ≡ false =
+            go (bytes_eq_spec y x) refl h_cy
+        in grind only (h_ne, cont_false ys x suf (grind only hh))
+      where
+        go : (b : Bool) → bytes_eq_spec y x ≡ b → contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ false → bytes_eq_spec y x ≡ false
+        go false hb _ = hb
+        go true hb hc =
+            let eq : y ≡ x = (bytes_eq_spec-iff y x).0 hb in
+            let hy : contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ true =
+                (contains_bytes_spec-iff (ys ++ (x ∷ suf)) y).1 (length ys, ap (get_elem? (ys ++ (x ∷ suf))) refl ∙ at_back ys (x ∷ suf) (length ys) 0 omega ∙ ap Some (sym eq)) in
+            absurd (grind only (hy, hc))
+
+    fold_cons_fits : (cc ll mm nn dd : ℕ) (rs : List (ℕ × ℕ)) (s_end : LayoutState) (ps : List PlacedSpec)
+        → layout_fold (cc, ll, mm) ((nn, dd) ∷ rs) ≡ Some (s_end, ps)
+        → (step_fits cc ll mm nn dd ≡ true)
+          × ((s2 : LayoutState) × (ps2 : List PlacedSpec) × (layout_fold (advance_state (cc, ll, mm) nn dd) rs ≡ Some (s2, ps2)))
+    fold_cons_fits cc ll mm nn dd rs s_end ps hh =
+        go_f (step_fits cc ll mm nn dd) refl
+      where
+        go_f : (b : Bool) → step_fits cc ll mm nn dd ≡ b
+            → (step_fits cc ll mm nn dd ≡ true)
+              × ((s2 : LayoutState) × (ps2 : List PlacedSpec) × (layout_fold (advance_state (cc, ll, mm) nn dd) rs ≡ Some (s2, ps2)))
+        go_f false hb = absurd (grind only (hb, hh))
+        go_f true hb =
+            go_r (layout_fold (advance_state (cc, ll, mm) nn dd) rs) refl hb
+          where
+            go_r : (r : Option (LayoutState × List PlacedSpec))
+                → layout_fold (advance_state (cc, ll, mm) nn dd) rs ≡ r
+                → step_fits cc ll mm nn dd ≡ true
+                → (step_fits cc ll mm nn dd ≡ true)
+                  × ((s2 : LayoutState) × (ps2 : List PlacedSpec) × (layout_fold (advance_state (cc, ll, mm) nn dd) rs ≡ Some (s2, ps2)))
+            go_r None hr hb' = absurd (grind only (hr, hb', hh))
+            go_r (Some (s2, ps2)) hr hb' = (hb', (s2, ps2, hr))
+
+pub write_entries_err_spec-none-of-valid :
+    (es : List (List ℕ × List ℕ))
+    → entries_valid_and_fit es ≡ true
+    → write_entries_err_spec es ≡ None
+write_entries_err_spec-none-of-valid es h =
+    let h_av : all_valid_names (pair_names es) ≡ true = grind only h in
+    let h_hd : has_dups_spec (pair_names es) ≡ false = grind only h in
+    let h_lf : layout_fold_succeeds_pairs (pair_dims es) ≡ true = grind only h in
+    let ex : (s_end : LayoutState) × (ps : List PlacedSpec) × (layout_fold (0, 0, 0) (pair_dims es) ≡ Some (s_end, ps)) =
+        go (layout_fold (0, 0, 0) (pair_dims es)) refl h_lf
+    in write_entries_err_from-none-of-valid (0, 0, 0) [] es h_av h_hd ex
+  where
+    go : (r : Option (LayoutState × List PlacedSpec))
+        → layout_fold (0, 0, 0) (pair_dims es) ≡ r
+        → layout_fold_succeeds_pairs (pair_dims es) ≡ true
+        → (s_end : LayoutState) × (ps : List PlacedSpec) × (layout_fold (0, 0, 0) (pair_dims es) ≡ Some (s_end, ps))
+    go None hr hlf = absurd (grind only (hr, hlf))
+    go (Some (s_end, ps)) hr _ = (s_end, ps, hr)
+
+-- ----------------------------------------------------------------------------
+-- 4. Archive Round-Trip Theorem (`parse_archive_spec (encode_archive_spec es)`)
+-- ----------------------------------------------------------------------------
+
+pub parse_entries_from-encode :
+    (buf pre_loc suf_loc pre_cd suf_cd : List ℕ)
+    (cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ))
+    (es : List (List ℕ × List ℕ))
+    → buf ≡ pre_loc ++ encode_locals es ++ suf_loc
+    → buf ≡ pre_cd ++ encode_centrals_from (length pre_loc) es ++ suf_cd
+    → length pre_loc + length (encode_locals es) ≤ cd_offset
+    → length pre_cd + length (encode_centrals_from (length pre_loc) es) ≤ eocd_pos
+    → length pre_loc + length (encode_locals es) ≡ cd_offset
+    → length pre_cd + length (encode_centrals_from (length pre_loc) es) ≡ eocd_pos
+    → all_u8_entries es ≡ true
+    → all_valid_names (pair_names es) ≡ true
+    → has_dups_spec (seen ++ pair_names es) ≡ false
+    → cd_offset < 4294967295
+    → parse_entries_from buf (length es) (length pre_cd) (length pre_loc) cd_offset eocd_pos seen
+      ≡ Ok (expected_parsed_entries_from (length pre_loc) es)
+parse_entries_from-encode buf pre_loc suf_loc pre_cd suf_cd cd_offset eocd_pos seen [] _ _ _ _ h_loc_eq h_cd_eq _ _ _ _ =
+    let hc : eqb (length pre_cd) eocd_pos ≡ true = grind only h_cd_eq in
+    let hl : eqb (length pre_loc) cd_offset ≡ true = grind only h_loc_eq in
+    grind only (hc, hl)
+parse_entries_from-encode buf pre_loc suf_loc pre_cd suf_cd cd_offset eocd_pos seen ((name, body) ∷ rest)
+    h_buf_loc h_buf_cd h_loc_le h_cd_le h_loc_eq h_cd_eq h_u8 h_av h_hd h_cdo_lt =
+    let nlen = length name in
+    let dlen = length body in
+    let crc = crc32_spec body in
+    let off = length pre_loc in
+    let cd_pos = length pre_cd in
+    let h_u8_n : all_u8 name ≡ true = grind only h_u8 in
+    let h_u8_d : all_u8 body ≡ true = grind only h_u8 in
+    let h_u8_r : all_u8_entries rest ≡ true = grind only h_u8 in
+    let h_vn : valid_name name ≡ true = grind only h_av in
+    let h_avr : all_valid_names (pair_names rest) ≡ true = grind only h_av in
+    let h_bounds = valid_name-bounds name h_vn in
+    let h_crc_lt : crc < 4294967296 = crc32_spec-bound body h_u8_d in
+    let h_le_len : length (encode_local_entry name body) ≡ local_record_len nlen dlen =
+        encode_local_entry-len name body in
+    let h_ce_len : length (encode_central_entry off name body) ≡ central_record_len nlen =
+        encode_central_entry-len off name body in
+    let h_dlen_lt : dlen < 4294967295 = omega only (h_loc_le, h_le_len, lengths, h_cdo_lt) in
+    let h_off_lt : off < 4294967295 = omega only (h_loc_le, h_le_len, lengths, h_cdo_lt) in
+    let h_cd_fit46 : ltb eocd_pos (cd_pos + 46) ≡ false =
+        grind only (h_cd_le, h_ce_len, lengths) in
+    let h_ch_buf : buf ≡ pre_cd ++ encode_central_header 20 0 33 crc dlen nlen off ++ (name ++ encode_centrals_from (off + local_record_len nlen dlen) rest ++ suf_cd) =
+        h_buf_cd ∙ simp append_assoc refl in
+    let h_ch_rt : parse_central_header_spec buf cd_pos ≡ Ok (record { version_needed = 20; dos_time = 0; dos_date = 33; crc32 = crc; size = dlen; name_len = nlen; local_offset = off; }) =
+        rw h_ch_buf (central_header-roundtrip 20 0 33 crc dlen nlen off pre_cd (name ++ encode_centrals_from (off + local_record_len nlen dlen) rest ++ suf_cd) omega omega omega h_crc_lt h_dlen_lt h_bounds.0 h_bounds.1 h_off_lt) in
+    let h_cd_name_fit : ltb eocd_pos (cd_pos + 46 + nlen) ≡ false =
+        grind only (h_cd_le, h_ce_len, lengths) in
+    let h_cd_name_buf : buf ≡ (pre_cd ++ encode_central_header 20 0 33 crc dlen nlen off) ++ name ++ (encode_centrals_from (off + local_record_len nlen dlen) rest ++ suf_cd) =
+        h_buf_cd ∙ simp append_assoc refl in
+    let h_cd_name_eq : between_bytes buf (cd_pos + 46) (cd_pos + 46 + nlen) ≡ name =
+        let h_pre_len : length (pre_cd ++ encode_central_header 20 0 33 crc dlen nlen off) ≡ cd_pos + 46 =
+            grind only (lengths, encode_central_header-len 20 0 33 crc dlen nlen off) in
+        ap (λ b. between_bytes b (cd_pos + 46) (cd_pos + 46 + nlen)) h_cd_name_buf
+        ∙ ap (λ p. between_bytes ((pre_cd ++ encode_central_header 20 0 33 crc dlen nlen off) ++ name ++ (encode_centrals_from (off + local_record_len nlen dlen) rest ++ suf_cd)) p (p + nlen)) (sym h_pre_len)
+        ∙ between_bytes-mid (pre_cd ++ encode_central_header 20 0 33 crc dlen nlen off) name (encode_centrals_from (off + local_record_len nlen dlen) rest ++ suf_cd) in
+    let h_not_dup : contains_bytes_spec seen name ≡ false =
+        cont_false seen name (pair_names rest) h_hd in
+    let h_hd_next : has_dups_spec ((seen ++ [ name ]) ++ pair_names rest) ≡ false =
+        ap has_dups_spec (append_assoc seen [ name ] (pair_names rest)) ∙ h_hd in
+    let h_loc_fit30 : ltb cd_offset (off + 30) ≡ false =
+        grind only (h_loc_le, h_le_len, lengths) in
+    let h_lh_buf : buf ≡ pre_loc ++ encode_local_header 20 0 33 crc dlen nlen ++ (name ++ body ++ encode_locals rest ++ suf_loc) =
+        h_buf_loc ∙ simp append_assoc refl in
+    let h_lh_rt : parse_local_header_spec buf off ≡ Ok (record { version_needed = 20; dos_time = 0; dos_date = 33; crc32 = crc; size = dlen; name_len = nlen; }) =
+        rw h_lh_buf (local_header-roundtrip 20 0 33 crc dlen nlen pre_loc (name ++ body ++ encode_locals rest ++ suf_loc) omega omega omega h_crc_lt h_dlen_lt h_bounds.0 h_bounds.1) in
+    let h_loc_end_fit : ltb cd_offset (off + 30 + nlen + dlen) ≡ false =
+        grind only (h_loc_le, h_le_len, lengths) in
+    let h_loc_name_buf : buf ≡ (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen) ++ name ++ (body ++ encode_locals rest ++ suf_loc) =
+        h_buf_loc ∙ simp append_assoc refl in
+    let h_loc_name_eq : between_bytes buf (off + 30) (off + 30 + nlen) ≡ name =
+        let h_pre_len : length (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen) ≡ off + 30 =
+            grind only (lengths, encode_local_header-len 20 0 33 crc dlen nlen) in
+        ap (λ b. between_bytes b (off + 30) (off + 30 + nlen)) h_loc_name_buf
+        ∙ ap (λ p. between_bytes ((pre_loc ++ encode_local_header 20 0 33 crc dlen nlen) ++ name ++ (body ++ encode_locals rest ++ suf_loc)) p (p + nlen)) (sym h_pre_len)
+        ∙ between_bytes-mid (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen) name (body ++ encode_locals rest ++ suf_loc) in
+    let h_data_buf : buf ≡ (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen ++ name) ++ body ++ (encode_locals rest ++ suf_loc) =
+        h_buf_loc ∙ simp append_assoc refl in
+    let h_data_eq : between_bytes buf (off + 30 + nlen) (off + 30 + nlen + dlen) ≡ body =
+        let h_pre_len : length (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen ++ name) ≡ off + 30 + nlen =
+            grind only (lengths, encode_local_header-len 20 0 33 crc dlen nlen) in
+        ap (λ b. between_bytes b (off + 30 + nlen) (off + 30 + nlen + dlen)) h_data_buf
+        ∙ ap (λ p. between_bytes ((pre_loc ++ encode_local_header 20 0 33 crc dlen nlen ++ name) ++ body ++ (encode_locals rest ++ suf_loc)) p (p + dlen)) (sym h_pre_len)
+        ∙ between_bytes-mid (pre_loc ++ encode_local_header 20 0 33 crc dlen nlen ++ name) body (encode_locals rest ++ suf_loc) in
+    let pre_loc' = pre_loc ++ encode_local_entry name body in
+    let pre_cd' = pre_cd ++ encode_central_entry off name body in
+    let h_pre_loc'_len : length pre_loc' ≡ off + 30 + nlen + dlen =
+        grind only (lengths, h_le_len) in
+    let h_pre_loc'_off : length pre_loc' ≡ off + local_record_len nlen dlen =
+        grind only (lengths, h_le_len) in
+    let h_pre_cd'_len : length pre_cd' ≡ cd_pos + 46 + nlen =
+        grind only (lengths, h_ce_len) in
+    let h_buf_loc' : buf ≡ pre_loc' ++ encode_locals rest ++ suf_loc =
+        h_buf_loc ∙ simp append_assoc refl in
+    let h_cd_rest_len : length (encode_centrals_from (length pre_loc') rest) ≡ length (encode_centrals_from (off + local_record_len nlen dlen) rest) =
+        ap (λ o. length (encode_centrals_from o rest)) h_pre_loc'_off in
+    let h_ih = parse_entries_from-encode buf pre_loc' suf_loc pre_cd' suf_cd cd_offset eocd_pos (seen ++ [ name ]) rest
+        h_buf_loc'
+        (h_buf_cd ∙ simp append_assoc refl ∙ ap (λ o. pre_cd' ++ encode_centrals_from o rest ++ suf_cd) (sym h_pre_loc'_off))
+        (omega only (h_loc_le, h_le_len, lengths, h_pre_loc'_off))
+        (omega only (h_cd_le, h_ce_len, lengths, h_pre_cd'_len, h_cd_rest_len))
+        (omega only (h_loc_eq, h_le_len, lengths, h_pre_loc'_off))
+        (omega only (h_cd_eq, h_ce_len, lengths, h_pre_cd'_len, h_cd_rest_len))
+        h_u8_r h_avr h_hd_next h_cdo_lt in
+    let h_ih' : parse_entries_from buf (length rest) (cd_pos + 46 + nlen) (off + 30 + nlen + dlen) cd_offset eocd_pos (seen ++ [ name ])
+                ≡ Ok (expected_parsed_entries_from (off + local_record_len nlen dlen) rest) =
+        ap (λ c. parse_entries_from buf (length rest) c (off + 30 + nlen + dlen) cd_offset eocd_pos (seen ++ [ name ])) (sym h_pre_cd'_len)
+        ∙ ap (λ l. parse_entries_from buf (length rest) (length pre_cd') l cd_offset eocd_pos (seen ++ [ name ])) (sym h_pre_loc'_len)
+        ∙ h_ih
+        ∙ ap (λ o. Ok (expected_parsed_entries_from o rest)) h_pre_loc'_off in
+    let h_name_eq_bool : bytes_eq_spec name name ≡ true = bytes_eq_spec-refl name in
+    grind only (h_cd_fit46, h_ch_rt, h_cd_name_fit, h_cd_name_eq, h_vn, h_not_dup,
+                h_loc_fit30, h_lh_rt, h_loc_end_fit, h_loc_name_eq, h_name_eq_bool,
+                h_data_eq, h_ih')
+  where
+    cont_false : (pre : List (List ℕ)) (x : List ℕ) (suf : List (List ℕ))
+        → has_dups_spec (pre ++ (x ∷ suf)) ≡ false
+        → contains_bytes_spec pre x ≡ false
+    cont_false [] _ _ _ = refl
+    cont_false (y ∷ ys) x suf hh =
+        let h_cy : contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ false = grind only hh in
+        let h_ne : bytes_eq_spec y x ≡ false =
+            go (bytes_eq_spec y x) refl h_cy
+        in grind only (h_ne, cont_false ys x suf (grind only hh))
+      where
+        go : (b : Bool) → bytes_eq_spec y x ≡ b → contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ false → bytes_eq_spec y x ≡ false
+        go false hb _ = hb
+        go true hb hc =
+            let eq : y ≡ x = (bytes_eq_spec-iff y x).0 hb in
+            let hy : contains_bytes_spec (ys ++ (x ∷ suf)) y ≡ true =
+                (contains_bytes_spec-iff (ys ++ (x ∷ suf)) y).1 (length ys, at_back ys (x ∷ suf) (length ys) 0 omega ∙ ap Some (sym eq)) in
+            absurd (grind only (hy, hc))
+
+pub archive-roundtrip :
+    (es : List (List ℕ × List ℕ))
+    → all_u8_entries es ≡ true
+    → entries_valid_and_fit es ≡ true
+    → parse_archive_spec (encode_archive_spec es) ≡ Ok (expected_parsed_entries es)
+archive-roundtrip es h_u8 h_ev =
+    let buf = encode_archive_spec es in
+    let h_av : all_valid_names (pair_names es) ≡ true = grind only h_ev in
+    let h_hd : has_dups_spec (pair_names es) ≡ false = grind only h_ev in
+    let h_lf : layout_fold_succeeds_pairs (pair_dims es) ≡ true = grind only h_ev in
+    let f = go_fold (layout_fold (0, 0, 0) (pair_dims es)) refl h_lf in
+    let s = f.0 in
+    let ps = f.1 in
+    let h_fold = f.2 in
+    let inv = layout_fold_from_zero-prefix-inv (pair_dims es) s ps h_fold in
+    let lens = layout_fold_locals_aux es 0 0 0 s ps h_fold in
+    let cd_offset = length (encode_locals es) in
+    let cd_size = length (encode_centrals es) in
+    let eocd_pos = cd_offset + cd_size in
+    let h_buf_len : length buf ≡ eocd_pos + 22 = encode_archive_spec-len es in
+    let h_cnt_le : length es ≤ 65534 = omega only (inv.count_le, lens.0) in
+    let h_size_le : eocd_pos + 22 ≤ 4294967295 = omega only (inv.size_le, lens.1, lens.2) in
+    let h_cdo_lt : cd_offset < 4294967295 = omega only h_size_le in
+    let h_cds_lt : cd_size < 4294967295 = omega only h_size_le in
+    let h_eocd_lt : ltb (length buf) 22 ≡ false = grind only h_buf_len in
+    let h_buf_le : ltb 4294967295 (length buf) ≡ false = grind only (h_buf_len, h_size_le) in
+    let h_eocd_pos : length buf - 22 ≡ eocd_pos = omega only h_buf_len in
+    let h_eocd_rt : parse_eocd_spec buf eocd_pos ≡ Ok (record { entry_count = length es; cd_size = cd_size; cd_offset = cd_offset; }) =
+        let pre = encode_locals es ++ encode_centrals es in
+        let eocd = encode_eocd (length es) cd_size cd_offset in
+        let h_pre_len : length pre ≡ eocd_pos = grind only lengths in
+        let h_buf_eq : buf ≡ pre ++ eocd ++ [] = grind only (lengths, append-nil, append_assoc) in
+        ap (λ b. parse_eocd_spec b eocd_pos) h_buf_eq
+        ∙ ap (parse_eocd_spec (pre ++ eocd ++ [])) (sym h_pre_len)
+        ∙ eocd-roundtrip (length es) cd_size cd_offset pre [] h_cnt_le h_cds_lt h_cdo_lt in
+    let h_entries = parse_entries_from-encode
+        buf [] (encode_centrals es ++ encode_eocd (length es) cd_size cd_offset)
+        (encode_locals es) (encode_eocd (length es) cd_size cd_offset)
+        cd_offset eocd_pos [] es
+        (append_assoc (encode_locals es) (encode_centrals es) (encode_eocd (length es) cd_size cd_offset)
+         ∙ ap (λ t. t ++ (encode_centrals es ++ encode_eocd (length es) cd_size cd_offset)) (go_nil (encode_locals es)))
+        (grind only (append_assoc))
+        omega omega omega omega
+        h_u8 h_av h_hd h_cdo_lt in
+    grind only (h_eocd_lt, h_buf_le, h_eocd_pos, h_eocd_rt, h_entries)
+  where
+    go_nil : (xs : List ℕ) → xs ≡ [] ++ xs
+    go_nil [] = refl
+    go_nil (_ ∷ _) = refl
+    go_fold : (r : Option (LayoutState × List PlacedSpec))
+        → layout_fold (0, 0, 0) (pair_dims es) ≡ r
+        → layout_fold_succeeds_pairs (pair_dims es) ≡ true
+        → (s : LayoutState) × (ps : List PlacedSpec) × (layout_fold (0, 0, 0) (pair_dims es) ≡ Some (s, ps))
+    go_fold None hr hlf = absurd (grind only (hr, hlf))
+    go_fold (Some (s, ps)) hr _ = (s, ps, hr)
+
+-- ----------------------------------------------------------------------------
+-- 5. Local/Central Agreement & Duplicate-Freedom for ANY accepted archive
+-- ----------------------------------------------------------------------------
+
+-- Shared inversion lemma unpacking one successful step of `parse_entries_from`.
+-- The extra fields name the local cursor step. They do not use `archive-roundtrip`.
+-- `LocalCentralAgreement` is defined in specs so public reader ensures can name it.
+pub parse_entries_step-unpack :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → parse_entries_from buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (head_e : ParsedEntrySpec) × (tail : List ParsedEntrySpec) × (cd_pos' local_pos' : ℕ)
+      × (rest ≡ head_e ∷ tail)
+      × (contains_bytes_spec seen head_e.name ≡ false)
+      × (cd_offset ≤ length buf → LocalCentralAgreement buf head_e)
+      × (parse_entries_from buf rem cd_pos' local_pos' cd_offset eocd_pos (seen ++ [ head_e.name ]) ≡ Ok tail)
+      × (lens : ℕ × ℕ)
+      × (head_e.local_offset ≡ local_pos)
+      × (local_pos' ≡ local_pos + 30 + lens.0 + lens.1)
+      × (local_pos' ≤ cd_offset)
+      × (cd_pos + 46 + lens.0 ≤ eocd_pos)
+      × (head_e.name ≡ between_bytes buf (cd_pos + 46) (cd_pos + 46 + lens.0))
+      × (head_e.«data» ≡ between_bytes buf (local_pos + 30 + lens.0) local_pos')
+parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok =
+    g_cf (ltb eocd_pos (cd_pos + 46)) refl
+  where
+    R : Type 0
+    R = (head_e : ParsedEntrySpec) × (tail : List ParsedEntrySpec) × (cd_pos' local_pos' : ℕ)
+        × (rest ≡ head_e ∷ tail)
+        × (contains_bytes_spec seen head_e.name ≡ false)
+        × (cd_offset ≤ length buf → LocalCentralAgreement buf head_e)
+        × (parse_entries_from buf rem cd_pos' local_pos' cd_offset eocd_pos (seen ++ [ head_e.name ]) ≡ Ok tail)
+        × (lens : ℕ × ℕ)
+        × (head_e.local_offset ≡ local_pos)
+        × (local_pos' ≡ local_pos + 30 + lens.0 + lens.1)
+        × (local_pos' ≤ cd_offset)
+        × (cd_pos + 46 + lens.0 ≤ eocd_pos)
+        × (head_e.name ≡ between_bytes buf (cd_pos + 46) (cd_pos + 46 + lens.0))
+        × (head_e.«data» ≡ between_bytes buf (local_pos + 30 + lens.0) local_pos')
+    g_cf : (b : Bool) → ltb eocd_pos (cd_pos + 46) ≡ b → R
+    g_cf true hb = absurd (grind only (hb, h_ok))
+    g_cf false hcf = g_ch (parse_central_header_spec buf cd_pos) refl hcf
+      where
+        g_ch : (rc : Result CentralHeaderSpec error-Error) → parse_central_header_spec buf cd_pos ≡ rc → ltb eocd_pos (cd_pos + 46) ≡ false → R
+        g_ch (Err _) hrc hcf' = absurd (grind only (hcf', hrc, h_ok))
+        g_ch (Ok ch) hrc hcf' = g_nf (ltb eocd_pos (cd_pos + 46 + ch.name_len)) refl hcf' hrc
+          where
+            nm : List ℕ
+            nm = between_bytes buf (cd_pos + 46) (cd_pos + 46 + ch.name_len)
+            g_nf : (bn : Bool) → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ bn → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → R
+            g_nf true hbn hcf'' hrc' = absurd (grind only (hcf'', hrc', hbn, h_ok))
+            g_nf false hbn hcf'' hrc' = g_vn (valid_name nm) refl hcf'' hrc' hbn
+              where
+                g_vn : (bv : Bool) → valid_name nm ≡ bv → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → R
+                g_vn false hbv hcf3 hrc3 hbn3 = absurd (grind only (hcf3, hrc3, hbn3, hbv, h_ok))
+                g_vn true hbv hcf3 hrc3 hbn3 = g_dup (contains_bytes_spec seen nm) refl hcf3 hrc3 hbn3 hbv
+                  where
+                    g_dup : (bd : Bool) → contains_bytes_spec seen nm ≡ bd → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → R
+                    g_dup true hbd hcf4 hrc4 hbn4 hbv4 = absurd (grind only (hcf4, hrc4, hbn4, hbv4, hbd, h_ok))
+                    g_dup false hbd hcf4 hrc4 hbn4 hbv4 = g_lo (eqb ch.local_offset local_pos) refl hcf4 hrc4 hbn4 hbv4 hbd
+                      where
+                        g_lo : (bl : Bool) → eqb ch.local_offset local_pos ≡ bl → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → R
+                        g_lo false hbl hcf5 hrc5 hbn5 hbv5 hbd5 = absurd (grind only (hcf5, hrc5, hbn5, hbv5, hbd5, hbl, h_ok))
+                        g_lo true hbl hcf5 hrc5 hbn5 hbv5 hbd5 = g_lf (ltb cd_offset (local_pos + 30)) refl hcf5 hrc5 hbn5 hbv5 hbd5 hbl
+                          where
+                            g_lf : (bf : Bool) → ltb cd_offset (local_pos + 30) ≡ bf → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → R
+                            g_lf true hbf hcf6 hrc6 hbn6 hbv6 hbd6 hbl6 = absurd (grind only (hcf6, hrc6, hbn6, hbv6, hbd6, hbl6, hbf, h_ok))
+                            g_lf false hbf hcf6 hrc6 hbn6 hbv6 hbd6 hbl6 = g_lh (parse_local_header_spec buf local_pos) refl hcf6 hrc6 hbn6 hbv6 hbd6 hbl6 hbf
+                              where
+                                g_lh : (rl : Result LocalHeaderSpec error-Error) → parse_local_header_spec buf local_pos ≡ rl → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → R
+                                g_lh (Err _) hrl hcf7 hrc7 hbn7 hbv7 hbd7 hbl7 hbf7 = absurd (grind only (hcf7, hrc7, hbn7, hbv7, hbd7, hbl7, hbf7, hrl, h_ok))
+                                g_lh (Ok lh) hrl hcf7 hrc7 hbn7 hbv7 hbd7 hbl7 hbf7 = g_ag (headers_agree lh ch) refl hcf7 hrc7 hbn7 hbv7 hbd7 hbl7 hbf7 hrl
+                                  where
+                                    g_ag : (ba : Bool) → headers_agree lh ch ≡ ba → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → parse_local_header_spec buf local_pos ≡ Ok lh → R
+                                    g_ag false hba hcf8 hrc8 hbn8 hbv8 hbd8 hbl8 hbf8 hrl8 = absurd (grind only (hcf8, hrc8, hbn8, hbv8, hbd8, hbl8, hbf8, hrl8, hba, h_ok))
+                                    g_ag true hba hcf8 hrc8 hbn8 hbv8 hbd8 hbl8 hbf8 hrl8 = g_pf (ltb cd_offset (local_pos + 30 + lh.name_len + lh.size)) refl hcf8 hrc8 hbn8 hbv8 hbd8 hbl8 hbf8 hrl8 hba
+                                      where
+                                        g_pf : (bp : Bool) → ltb cd_offset (local_pos + 30 + lh.name_len + lh.size) ≡ bp → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → parse_local_header_spec buf local_pos ≡ Ok lh → headers_agree lh ch ≡ true → R
+                                        g_pf true hbp hcf9 hrc9 hbn9 hbv9 hbd9 hbl9 hbf9 hrl9 hba9 = absurd (grind only (hcf9, hrc9, hbn9, hbv9, hbd9, hbl9, hbf9, hrl9, hba9, hbp, h_ok))
+                                        g_pf false hbp hcf9 hrc9 hbn9 hbv9 hbd9 hbl9 hbf9 hrl9 hba9 = g_nm (bytes_eq_spec (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len)) nm) refl hcf9 hrc9 hbn9 hbv9 hbd9 hbl9 hbf9 hrl9 hba9 hbp
+                                          where
+                                            pl : List ℕ
+                                            pl = between_bytes buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size)
+                                            g_nm : (bm : Bool) → bytes_eq_spec (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len)) nm ≡ bm → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → parse_local_header_spec buf local_pos ≡ Ok lh → headers_agree lh ch ≡ true → ltb cd_offset (local_pos + 30 + lh.name_len + lh.size) ≡ false → R
+                                            g_nm false hbm hcf0 hrc0 hbn0 hbv0 hbd0 hbl0 hbf0 hrl0 hba0 hbp0 = absurd (grind only (hcf0, hrc0, hbn0, hbv0, hbd0, hbl0, hbf0, hrl0, hba0, hbp0, hbm, h_ok))
+                                            g_nm true hbm hcf0 hrc0 hbn0 hbv0 hbd0 hbl0 hbf0 hrl0 hba0 hbp0 = g_cr (eqb (crc32_spec pl) ch.crc32) refl hcf0 hrc0 hbn0 hbv0 hbd0 hbl0 hbf0 hrl0 hba0 hbp0 hbm
+                                              where
+                                                g_cr : (bc : Bool) → eqb (crc32_spec pl) ch.crc32 ≡ bc → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → parse_local_header_spec buf local_pos ≡ Ok lh → headers_agree lh ch ≡ true → ltb cd_offset (local_pos + 30 + lh.name_len + lh.size) ≡ false → bytes_eq_spec (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len)) nm ≡ true → R
+                                                g_cr false hbc hcfA hrcA hbnA hbvA hbdA hblA hbfA hrlA hbaA hbpA hbmA = absurd (grind only (hcfA, hrcA, hbnA, hbvA, hbdA, hblA, hbfA, hrlA, hbaA, hbpA, hbmA, hbc, h_ok))
+                                                g_cr true hbc hcfA hrcA hbnA hbvA hbdA hblA hbfA hrlA hbaA hbpA hbmA = g_rec (parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size) cd_offset eocd_pos (seen ++ [ nm ])) refl hcfA hrcA hbnA hbvA hbdA hblA hbfA hrlA hbaA hbpA hbmA hbc
+                                                  where
+                                                    g_rec : (rr : Result (List ParsedEntrySpec) error-Error) → parse_entries_from buf rem (cd_pos + 46 + ch.name_len) (local_pos + 30 + lh.name_len + lh.size) cd_offset eocd_pos (seen ++ [ nm ]) ≡ rr → ltb eocd_pos (cd_pos + 46) ≡ false → parse_central_header_spec buf cd_pos ≡ Ok ch → ltb eocd_pos (cd_pos + 46 + ch.name_len) ≡ false → valid_name nm ≡ true → contains_bytes_spec seen nm ≡ false → eqb ch.local_offset local_pos ≡ true → ltb cd_offset (local_pos + 30) ≡ false → parse_local_header_spec buf local_pos ≡ Ok lh → headers_agree lh ch ≡ true → ltb cd_offset (local_pos + 30 + lh.name_len + lh.size) ≡ false → bytes_eq_spec (between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len)) nm ≡ true → eqb (crc32_spec pl) ch.crc32 ≡ true → R
+                                                    g_rec (Err _) hrr hcfB hrcB hbnB hbvB hbdB hblB hbfB hrlB hbaB hbpB hbmB hbcB = absurd (grind only (hcfB, hrcB, hbnB, hbvB, hbdB, hblB, hbfB, hrlB, hbaB, hbpB, hbmB, hbcB, hrr, h_ok))
+                                                    g_rec (Ok tail) hrr hcfB hrcB hbnB hbvB hbdB hblB hbfB hrlB hbaB hbpB hbmB hbcB =
+                                                        let head_e : ParsedEntrySpec = record {
+                                                            name = nm;
+                                                            «data» = pl;
+                                                            crc32 = ch.crc32;
+                                                            local_offset = ch.local_offset;
+                                                            version_needed = ch.version_needed;
+                                                            dos_time = ch.dos_time;
+                                                            dos_date = ch.dos_date;
+                                                        } in
+                                                        let h_rest : rest ≡ head_e ∷ tail =
+                                                            grind only (hcfB, hrcB, hbnB, hbvB, hbdB, hblB, hbfB, hrlB, hbaB, hbpB, hbmB, hbcB, hrr, h_ok) in
+                                                        let lo_eq : ch.local_offset ≡ local_pos = grind only hblB in
+                                                        let ln_eq : between_bytes buf (local_pos + 30) (local_pos + 30 + lh.name_len) ≡ nm =
+                                                            (bytes_eq_spec-iff _ _).0 hbmB in
+                                                        let h_nlen : lh.name_len ≡ ch.name_len = grind only hbaB in
+                                                        let h_end : local_pos + 30 + lh.name_len + lh.size ≤ cd_offset = grind only hbpB in
+                                                        let h_name_fit : cd_pos + 46 + ch.name_len ≤ eocd_pos = grind only hbnB in
+                                                        (head_e, tail, cd_pos + 46 + ch.name_len, local_pos + 30 + lh.name_len + lh.size,
+                                                         h_rest, hbdB,
+                                                         λ h_cdo_le.
+                                                             let h_end_le : local_pos + 30 + lh.name_len + lh.size ≤ cd_offset = grind only hbpB in
+                                                             let h_pl_len : length pl ≡ lh.size =
+                                                                 between_bytes-len buf (local_pos + 30 + lh.name_len) (local_pos + 30 + lh.name_len + lh.size) omega (omega only (h_end_le, h_cdo_le))
+                                                                 ∙ omega in
+                                                             let h_sz_eq : lh.size ≡ ch.size = grind only hbaB in
+                                                             (cd_pos, ch, lh, hrcB,
+                                                              ap (parse_local_header_spec buf) lo_eq ∙ hrlB,
+                                                              hbaB, refl, refl, refl, refl, refl,
+                                                              sym h_sz_eq ∙ sym h_pl_len,
+                                                              sym h_pl_len,
+                                                              refl,
+                                                              grind only (lo_eq, ln_eq),
+                                                              grind only lo_eq,
+                                                              grind only hbcB,
+                                                              hbvB),
+                                                         hrr,
+                                                         (ch.name_len, lh.size),
+                                                         lo_eq,
+                                                         ap (λ n. local_pos + 30 + n + lh.size) h_nlen,
+                                                         h_end,
+                                                         h_name_fit,
+                                                         refl,
+                                                         ap (λ n. between_bytes buf (local_pos + 30 + n) (local_pos + 30 + lh.name_len + lh.size)) h_nlen)
+
+pub parse_entries_from-no-dups :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → has_dups_spec seen ≡ false
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → has_dups_spec (seen ++ parsed_spec_names rest) ≡ false
+parse_entries_from-no-dups buf zero cd_pos local_pos cd_offset eocd_pos seen rest h_seen h_ok =
+    go1 (eqb cd_pos eocd_pos) refl
+  where
+    go1 : (b1 : Bool) → eqb cd_pos eocd_pos ≡ b1 → has_dups_spec (seen ++ parsed_spec_names rest) ≡ false
+    go1 false hb1 = absurd (grind only (hb1, h_ok))
+    go1 true hb1 = go2 (eqb local_pos cd_offset) refl hb1
+      where
+        go2 : (b2 : Bool) → eqb local_pos cd_offset ≡ b2 → eqb cd_pos eocd_pos ≡ true → has_dups_spec (seen ++ parsed_spec_names rest) ≡ false
+        go2 false hb2 hb1' = absurd (grind only (hb1', hb2, h_ok))
+        go2 true hb2 hb1' =
+            let h_rest : rest ≡ [] = grind only (hb1', hb2, h_ok) in
+            ap (λ r. has_dups_spec (seen ++ parsed_spec_names r)) h_rest ∙ ap has_dups_spec (append-nil seen) ∙ h_seen
+parse_entries_from-no-dups buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest h_seen h_ok =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let h_seen' : has_dups_spec (seen ++ [ u.0.name ]) ≡ false =
+        has_dups_spec-snoc-false seen u.0.name h_seen u.5 in
+    let ih = parse_entries_from-no-dups buf rem u.2 u.3 cd_offset eocd_pos (seen ++ [ u.0.name ]) u.1 h_seen' u.7 in
+    ap (λ r. has_dups_spec (seen ++ parsed_spec_names r)) u.4
+    ∙ ap has_dups_spec (sym (append_assoc seen [ u.0.name ] (parsed_spec_names u.1)))
+    ∙ ih
+
+pub parse_entries_from-local-central-agreement :
+    (buf : List ℕ) (rem cd_pos local_pos cd_offset eocd_pos : ℕ)
+    (seen : List (List ℕ)) (rest : List ParsedEntrySpec)
+    → cd_offset ≤ length buf
+    → parse_entries_from buf rem cd_pos local_pos cd_offset eocd_pos seen ≡ Ok rest
+    → (k : ℕ) (e : ParsedEntrySpec)
+    → get_elem? rest k ≡ Some e
+    → LocalCentralAgreement buf e
+parse_entries_from-local-central-agreement buf zero cd_pos local_pos cd_offset eocd_pos seen rest _ h_ok k e hk =
+    go1 (eqb cd_pos eocd_pos) refl
+  where
+    go1 : (b1 : Bool) → eqb cd_pos eocd_pos ≡ b1 → LocalCentralAgreement buf e
+    go1 false hb1 = absurd (grind only (hb1, h_ok))
+    go1 true hb1 = go2 (eqb local_pos cd_offset) refl hb1
+      where
+        go2 : (b2 : Bool) → eqb local_pos cd_offset ≡ b2 → eqb cd_pos eocd_pos ≡ true → LocalCentralAgreement buf e
+        go2 false hb2 hb1' = absurd (grind only (hb1', hb2, h_ok))
+        go2 true hb2 hb1' =
+            let h_rest : rest ≡ [] = grind only (hb1', hb2, h_ok) in
+            absurd (grind only (h_rest, hk))
+parse_entries_from-local-central-agreement buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest h_cdo_le h_ok zero e hk =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let h0 : get_elem? (u.0 ∷ u.1) 0 ≡ Some e = ap (λ r. get_elem? r 0) (sym u.4) ∙ hk in
+    let ee : u.0 ≡ e = grind only h0 in
+    subst (LocalCentralAgreement buf) ee (u.6 h_cdo_le)
+parse_entries_from-local-central-agreement buf (suc rem) cd_pos local_pos cd_offset eocd_pos seen rest h_cdo_le h_ok (suc j) e hk =
+    let u = parse_entries_step-unpack buf rem cd_pos local_pos cd_offset eocd_pos seen rest h_ok in
+    let hj : get_elem? u.1 j ≡ Some e = ap (λ r. get_elem? r (suc j)) (sym u.4) ∙ hk in
+    parse_entries_from-local-central-agreement buf rem u.2 u.3 cd_offset eocd_pos (seen ++ [ u.0.name ]) u.1 h_cdo_le u.7 j e hj
+
+-- Unpack `parse_archive_spec buf ≡ Ok out` into its `parse_entries_from` hypothesis.
+pub unpack_parse_archive_ok :
+    (buf : List ℕ) (out : List ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → (entry_count cd_offset cd_size : ℕ)
+      × (cd_offset ≤ length buf)
+      × (parse_entries_from buf entry_count cd_offset 0 cd_offset (length buf - 22) [] ≡ Ok out)
+unpack_parse_archive_ok buf out h_ok =
+    g_lt (ltb (length buf) 22) refl
+  where
+    U : Type 0
+    U = (entry_count cd_offset cd_size : ℕ)
+        × (cd_offset ≤ length buf)
+        × (parse_entries_from buf entry_count cd_offset 0 cd_offset (length buf - 22) [] ≡ Ok out)
+    g_lt : (b : Bool) → ltb (length buf) 22 ≡ b → U
+    g_lt true hb = absurd (grind only (hb, h_ok))
+    g_lt false hlt = g_big (ltb 4294967295 (length buf)) refl hlt
+      where
+        g_big : (bb : Bool) → ltb 4294967295 (length buf) ≡ bb → ltb (length buf) 22 ≡ false → U
+        g_big true hbb hlt0 = absurd (grind only (hlt0, hbb, h_ok))
+        g_big false hbb hlt0 = g_eocd (parse_eocd_spec buf (length buf - 22)) refl hlt0 hbb
+          where
+            g_eocd : (re : Result _ error-Error) → parse_eocd_spec buf (length buf - 22) ≡ re → ltb (length buf) 22 ≡ false → ltb 4294967295 (length buf) ≡ false → U
+            g_eocd (Err _) hre hlt' hbb' = absurd (grind only (hlt', hbb', hre, h_ok))
+            g_eocd (Ok eocd) hre hlt' hbb' = g_off (eqb (eocd.cd_offset + eocd.cd_size) (length buf - 22)) refl hlt' hbb' hre
+              where
+                g_off : (bo : Bool) → eqb (eocd.cd_offset + eocd.cd_size) (length buf - 22) ≡ bo → ltb (length buf) 22 ≡ false → ltb 4294967295 (length buf) ≡ false → parse_eocd_spec buf (length buf - 22) ≡ Ok eocd → U
+                g_off false hbo hlt'' hbb'' hre' = absurd (grind only (hlt'', hbb'', hre', hbo, h_ok))
+                g_off true hbo hlt'' hbb'' hre' =
+                    let h_sum : eocd.cd_offset + eocd.cd_size ≡ length buf - 22 = grind only hbo in
+                    (eocd.entry_count, eocd.cd_offset, eocd.cd_size,
+                     omega only h_sum,
+                     grind only (hlt'', hbb'', hre', hbo, h_ok))
+
+pub parse_archive_spec-no-dups :
+    (buf : List ℕ) (out : List ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → has_dups_spec (parsed_spec_names out) ≡ false
+parse_archive_spec-no-dups buf out h_ok =
+    let u = unpack_parse_archive_ok buf out h_ok in
+    parse_entries_from-no-dups buf u.0 u.1 0 u.1 (length buf - 22) [] out refl u.4
+
+pub parse_archive_spec-local-central-agreement :
+    (buf : List ℕ) (out : List ParsedEntrySpec)
+    → parse_archive_spec buf ≡ Ok out
+    → (k : ℕ) (e : ParsedEntrySpec)
+    → get_elem? out k ≡ Some e
+    → LocalCentralAgreement buf e
+parse_archive_spec-local-central-agreement buf out h_ok k e hk =
+    let u = unpack_parse_archive_ok buf out h_ok in
+    parse_entries_from-local-central-agreement buf u.0 u.1 0 u.1 (length buf - 22) [] out u.3 u.4 k e hk
+
+-- Encoded local/central agreement from a checked parse of the encoded bytes.
+-- The parse itself is supplied by the caller. This lemma does not call
+-- `archive-roundtrip`.
+pub encode_archive_spec-local-central-agreement :
+    (es : List (List ℕ × List ℕ))
+    → parse_archive_spec (encode_archive_spec es) ≡ Ok (expected_parsed_entries es)
+    → (k : ℕ) (e : ParsedEntrySpec)
+    → get_elem? (expected_parsed_entries es) k ≡ Some e
+    → LocalCentralAgreement (encode_archive_spec es) e
+encode_archive_spec-local-central-agreement es h_rt k e hk =
+    parse_archive_spec-local-central-agreement (encode_archive_spec es) (expected_parsed_entries es) h_rt k e hk
+
+-- Empty and one-entry streaming witnesses live in `SnocFrame`.
+-- They recover the encoded parse by prefix extension, not by `archive-roundtrip`.
+
+pub expected_parsed_entries_from-snoc :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (n d : List ℕ)
+    → expected_parsed_entries_from off (es ++ [ (n, d) ])
+      ≡ expected_parsed_entries_from off es
+        ++ expected_parsed_entries_from (off + length (encode_locals es)) [ (n, d) ]
+unfolding expected_parsed_entries_from encode_locals
+expected_parsed_entries_from-snoc off [] n d =
+    let h0 : off + length (encode_locals []) ≡ off = omega in
+    ap (λ o. expected_parsed_entries_from o [ (n, d) ]) (sym h0)
+expected_parsed_entries_from-snoc off ((a, b) ∷ rest) n d =
+    let hl = encode_local_entry-len a b in
+    let lrec = local_record_len (length a) (length b) in
+    let h_idx : (off + lrec) + length (encode_locals rest) ≡ off + length (encode_locals ((a, b) ∷ rest)) =
+        omega only (lengths, hl) in
+    ap (λ tail. expected_parsed_entries_from off [ (a, b) ] ++ tail)
+       (expected_parsed_entries_from-snoc (off + lrec) rest n d
+        ∙ ap (λ t. expected_parsed_entries_from (off + lrec) rest
+                   ++ expected_parsed_entries_from t [ (n, d) ]) h_idx)
+    ∙ sym (append_assoc
+            (expected_parsed_entries_from off [ (a, b) ])
+            (expected_parsed_entries_from (off + lrec) rest)
+            (expected_parsed_entries_from (off + length (encode_locals ((a, b) ∷ rest))) [ (n, d) ]))
+
+pub expected_parsed_entries-snoc :
+    (es : List (List ℕ × List ℕ)) (n d : List ℕ)
+    → expected_parsed_entries (es ++ [ (n, d) ])
+      ≡ expected_parsed_entries es ++ expected_parsed_entries_from (length (encode_locals es)) [ (n, d) ]
+unfolding expected_parsed_entries
+expected_parsed_entries-snoc es n d =
+    let h0 : 0 + length (encode_locals es) ≡ length (encode_locals es) = omega in
+    expected_parsed_entries_from-snoc 0 es n d
+    ∙ ap (λ t. expected_parsed_entries_from 0 es ++ expected_parsed_entries_from t [ (n, d) ]) h0
+
+-- The snoc step that uses the prefix parse lives in `SnocFrame`.
+-- The earlier body ignored `_h_prefix` and re-walked the whole snoc archive.
+
+-- Task 41 named consequences of the expected parse: count, name order, and offsets.
+pub expected_parsed_entries_from-len :
+    (off : ℕ) (es : List (List ℕ × List ℕ))
+    → length (expected_parsed_entries_from off es) ≡ length es
+unfolding expected_parsed_entries_from
+expected_parsed_entries_from-len _ [] = refl
+expected_parsed_entries_from-len off ((name, body) ∷ rest) =
+    ap suc (expected_parsed_entries_from-len (off + local_record_len (length name) (length body)) rest)
+
+pub expected_parsed_entries-len :
+    (es : List (List ℕ × List ℕ)) → length (expected_parsed_entries es) ≡ length es
+unfolding expected_parsed_entries
+expected_parsed_entries-len es = expected_parsed_entries_from-len 0 es
+
+pub expected_parsed_names_from :
+    (off : ℕ) (es : List (List ℕ × List ℕ))
+    → parsed_spec_names (expected_parsed_entries_from off es) ≡ pair_names es
+unfolding expected_parsed_entries_from parsed_spec_names pair_names
+expected_parsed_names_from _ [] = refl
+expected_parsed_names_from off ((name, body) ∷ rest) =
+    ap (λ t. name ∷ t)
+       (expected_parsed_names_from (off + local_record_len (length name) (length body)) rest)
+
+pub expected_parsed_names :
+    (es : List (List ℕ × List ℕ))
+    → parsed_spec_names (expected_parsed_entries es) ≡ pair_names es
+unfolding expected_parsed_entries
+expected_parsed_names es = expected_parsed_names_from 0 es
+
+pub expected_parsed_offsets_from-eq :
+    (off : ℕ) (es : List (List ℕ × List ℕ))
+    → parsed_spec_offsets (expected_parsed_entries_from off es)
+      ≡ expected_parsed_offsets_from off es
+unfolding expected_parsed_entries_from parsed_spec_offsets expected_parsed_offsets_from
+expected_parsed_offsets_from-eq _ [] = refl
+expected_parsed_offsets_from-eq off ((name, body) ∷ rest) =
+    ap (λ t. off ∷ t)
+       (expected_parsed_offsets_from-eq (off + local_record_len (length name) (length body)) rest)
+
+pub expected_parsed_offsets-eq :
+    (es : List (List ℕ × List ℕ))
+    → parsed_spec_offsets (expected_parsed_entries es) ≡ expected_parsed_offsets es
+unfolding expected_parsed_entries expected_parsed_offsets
+expected_parsed_offsets-eq es = expected_parsed_offsets_from-eq 0 es
+
+pub expected_parsed_payloads_from :
+    (off : ℕ) (es : List (List ℕ × List ℕ))
+    → parsed_spec_payloads (expected_parsed_entries_from off es) ≡ pair_payloads es
+unfolding expected_parsed_entries_from parsed_spec_payloads pair_payloads
+expected_parsed_payloads_from _ [] = refl
+expected_parsed_payloads_from off ((name, body) ∷ rest) =
+    ap (λ t. body ∷ t)
+       (expected_parsed_payloads_from (off + local_record_len (length name) (length body)) rest)
+
+pub expected_parsed_payloads :
+    (es : List (List ℕ × List ℕ))
+    → parsed_spec_payloads (expected_parsed_entries es) ≡ pair_payloads es
+unfolding expected_parsed_entries
+expected_parsed_payloads es = expected_parsed_payloads_from 0 es
+
+pub expected_parsed_crcs_from :
+    (off : ℕ) (es : List (List ℕ × List ℕ))
+    → parsed_spec_crcs (expected_parsed_entries_from off es) ≡ pair_crcs es
+unfolding expected_parsed_entries_from parsed_spec_crcs pair_crcs
+expected_parsed_crcs_from _ [] = refl
+expected_parsed_crcs_from off ((name, body) ∷ rest) =
+    ap (λ t. crc32_spec body ∷ t)
+       (expected_parsed_crcs_from (off + local_record_len (length name) (length body)) rest)
+
+pub expected_parsed_crcs :
+    (es : List (List ℕ × List ℕ))
+    → parsed_spec_crcs (expected_parsed_entries es) ≡ pair_crcs es
+unfolding expected_parsed_entries
+expected_parsed_crcs es = expected_parsed_crcs_from 0 es

@@ -1,0 +1,92 @@
+[
+  {
+    "name": "limits: entry count limit off-by-one",
+    "file": "src/limits.rt",
+    "old": "    if count >= MAX_ENTRIES {",
+    "new": "    if count > MAX_ENTRIES {"
+  },
+  {
+    "name": "limits: checked_sub_u64 underflow boundary",
+    "file": "src/limits.rt",
+    "old": "    if a < b {",
+    "new": "    if a <= b {"
+  },
+  {
+    "name": "limits: 32-bit archive budget off-by-one",
+    "file": "src/limits.rt",
+    "old": "    if delta > remaining {",
+    "new": "    if delta >= remaining {"
+  },
+  {
+    "name": "layout: resolve_local_offset skips entry 0",
+    "file": "src/layout.rt",
+    "old": "        let mut i = 0;\n        while i < self.entries.len() {",
+    "new": "        let mut i = 1;\n        while i < self.entries.len() {"
+  },
+  {
+    "name": "layout: LayoutPlan::push returns wrong error on TooManyEntries",
+    "file": "src/layout.rt",
+    "old": "        match self.cursor.step(name_len, data_len) {\n            Err(err) => Err(err),",
+    "new": "        match self.cursor.step(name_len, data_len) {\n            Err(_) => Err(Error::TooLarge),"
+  },
+  {
+    "name": "name: is_segment_byte allows colon",
+    "file": "src/name.rt",
+    "old": "    b >= 33 && b <= 126 && b != 47 && b != 92 && b != 58",
+    "new": "    b >= 33 && b <= 126 && b != 47 && b != 92"
+  },
+  {
+    "name": "name: valid_entry_name accepts dot-dot segment",
+    "file": "src/name.rt",
+    "old": "    state == 3",
+    "new": "    state == 2 || state == 3"
+  },
+  {
+    "name": "name: validate_new_entry_name skips duplicate check",
+    "file": "src/name.rt",
+    "old": "    if contains_name(existing, name) {\n        return Err(Error::DuplicateEntryName);\n    }",
+    "new": "    // duplicate check removed"
+  },
+  {
+    "name": "codec: push_u32 swaps middle bytes",
+    "file": "src/codec.rt",
+    "old": "    out.push(((n >> 8) & 0xff) as u8);\n    out.push(((n >> 16) & 0xff) as u8);",
+    "new": "    out.push(((n >> 16) & 0xff) as u8);\n    out.push(((n >> 8) & 0xff) as u8);"
+  },
+  {
+    "name": "codec: read_u16_at decodes big-endian",
+    "file": "src/codec.rt",
+    "old": "    let b0 = buf[pos] as u16;\n    let b1 = buf[pos + 1] as u16;\n    Ok(b0 + b1 * 256)",
+    "new": "    let b0 = buf[pos] as u16;\n    let b1 = buf[pos + 1] as u16;\n    Ok(b0 * 256 + b1)"
+  },
+  {
+    "name": "codec: parse_local_header_at allows DEFLATE",
+    "file": "src/codec.rt",
+    "old": "    if ver > VERSION_NEEDED || flags != 0 || method != 0 || extra_len != 0 {",
+    "new": "    if ver > VERSION_NEEDED || flags != 0 || extra_len != 0 {"
+  },
+  {
+    "name": "crc: crc32_update omits final XOR",
+    "file": "src/crc.rt",
+    "old": "    reg ^ CRC32_INIT",
+    "new": "    reg"
+  },
+  {
+    "name": "writer: ZipWriter::add returns TooLarge on plan.push error",
+    "file": "src/writer.rt",
+    "old": "            Ok(e) => e,\n            Err(err) => return Err(err),",
+    "new": "            Ok(e) => e,\n            Err(_) => return Err(Error::TooLarge),"
+  },
+  {
+    "name": "reader: parse_archive returns HeaderMismatch on CRC failure",
+    "file": "src/reader.rt",
+    "old": "        if crc32(payload.as_slice()) != ch.crc32() {\n            return Err(Error::CrcMismatch);\n        }",
+    "new": "        if crc32(payload.as_slice()) != ch.crc32() {\n            return Err(Error::HeaderMismatch);\n        }"
+  },
+  {
+    "name": "reader: parse_archive returns Truncated on MAX_U32 archive size guard",
+    "file": "src/reader.rt",
+    "old": "    if (bytes.len() as u64) > MAX_U32 {\n        return Err(Error::TooLarge);\n    }",
+    "new": "    if (bytes.len() as u64) > MAX_U32 {\n        return Err(Error::Truncated);\n    }"
+  }
+]

@@ -1,0 +1,17 @@
+schema = 1
+
+[package]
+id = "shed/zip32"
+crate_name = "shed_zip32"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+kind = "pure-rattle"
+source_root = "src/lib.rt"
+bazel_target = "//zip32:shed_zip32"
+rattle_std = true
+exclude = ["tests", "scripts", "broken", "examples"]
+
+[contracts]
+status = "candidate-unreviewed"
+
+[dependencies]

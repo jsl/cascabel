@@ -1,0 +1,192 @@
+-- Task 62: payload readback from the layout of the bytes `write_archive` returns.
+-- These lemmas name the local-region bound, the layout offset, and the span
+-- that a successful parse recovers. They add no axiom and exclude no input.
+
+from RattleGenerated.Prelude use ThisTarget
+mod ReadbackLayout ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, has_some, take_next
+from Rattle.shed_zip32.crate.proofs.LayoutLemmas use get_elem?-map-some, take-all
+from Rattle.shed_zip32.crate.proofs.LocalProgress use encoded-parse-recovers
+from Rattle.shed_zip32.crate.proofs.RoundTripLemmas use
+    encode_local_entry-len, encode_locals-append, expected_parsed_offsets-eq,
+    expected_parsed_payloads
+from Rattle.shed_zip32.crate.proofs.WriterLayout use
+    encode_archive-eocd-suffix, encode_archive-local-span, split-locals-at
+from Rattle.shed_zip32.specs use
+    ParsedEntrySpec, all_u8_entries, between_bytes, encode_archive_spec, encode_centrals,
+    encode_eocd, encode_local_entry, encode_locals, entries_valid_and_fit, expected_parsed_entries,
+    expected_parsed_offsets, expected_parsed_offsets_from, local_record_len, local_region_len,
+    pair_payload, pair_payloads, parse_archive_spec, payload_span_end, payload_span_start,
+    prefix_local_offset, parsed_payload_of, parsed_payloads_of, parsed_spec_of,
+    parsed_offsets_of, parsed_spec_offset, parsed_spec_offsets, parsed_spec_payload,
+    parsed_spec_payloads, parsed_specs_of
+from Rattle.shed_zip32.types use reader-ParsedEntry
+from RattleGenerated.Prelude use
+    List, Ok, Some, [], drop, length, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ◌∷◌
+from native.List use get_elem?, length-map, lengths
+from std.List use append-nil, map
+from std.Path use ap, refl, sym, ◌∙◌
+
+pub payload-span-bound :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → payload_span_end es i nm dt ≤ local_region_len es
+unfolding payload_span_end payload_span_start local_region_len prefix_local_offset local_record_len
+payload-span-bound es i nm dt h =
+    let hsplit = split-locals-at es i nm dt h in
+    let hlen : length (encode_locals es)
+          ≡ length (encode_locals (take i es))
+            + local_record_len (length nm) (length dt)
+            + length (encode_locals (drop (suc i) es)) =
+        ap length hsplit ∙ grind only (lengths, encode_local_entry-len nm dt) in
+    omega only hlen
+
+pub prefix-local-offset-zero :
+    (nm dt : List ℕ) (rest : List (List ℕ × List ℕ))
+    → prefix_local_offset ((nm, dt) ∷ rest) 0 ≡ 0
+unfolding prefix_local_offset
+prefix-local-offset-zero _ _ _ = refl
+
+pub expected-offset-at :
+    (off : ℕ) (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (expected_parsed_offsets_from off es) i
+      ≡ Some (off + prefix_local_offset es i)
+unfolding expected_parsed_offsets_from prefix_local_offset
+expected-offset-at _ [] _ _ _ h = absurd (grind only h)
+expected-offset-at off ((n, d) ∷ rest) zero nm dt h =
+    let hp : ◌≡◌ {A = List ℕ × List ℕ} (n, d) (nm, dt) = grind only h in
+    let hn : n ≡ nm = grind only hp in
+    let hd : d ≡ dt = grind only hp in
+    grind only (hn, hd)
+expected-offset-at off ((n, d) ∷ rest) (suc i) nm dt h =
+    let ih = expected-offset-at (off + local_record_len (length n) (length d)) rest i nm dt h in
+    let htake : take (suc i) ((n, d) ∷ rest) ≡ (n, d) ∷ take i rest = refl in
+    let hlen : length (encode_locals (take (suc i) ((n, d) ∷ rest)))
+          ≡ local_record_len (length n) (length d) + length (encode_locals (take i rest)) =
+        ap (λ xs. length (encode_locals xs)) htake
+        ∙ grind only (lengths, encode_local_entry-len n d) in
+    grind only (ih, hlen)
+
+pub expected-offset-prefix :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (expected_parsed_offsets es) i ≡ Some (prefix_local_offset es i)
+unfolding expected_parsed_offsets
+expected-offset-prefix es i nm dt h =
+    let hz = expected-offset-at 0 es i nm dt h in
+    hz ∙ ap Some (omega only (prefix_local_offset es i))
+
+pub expected-payload-at :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → get_elem? (pair_payloads es) i ≡ Some dt
+unfolding pair_payloads pair_payload
+expected-payload-at es i nm dt h =
+    get_elem?-map-some pair_payload es i (nm, dt) h
+
+pub written-payload-span :
+    (es : List (List ℕ × List ℕ)) (buf : List ℕ) (out : List ParsedEntrySpec)
+    (i : ℕ) (nm dt : List ℕ)
+    → buf ≡ encode_archive_spec es
+    → all_u8_entries es ≡ true
+    → entries_valid_and_fit es ≡ true
+    → parse_archive_spec buf ≡ Ok out
+    → get_elem? es i ≡ Some (nm, dt)
+    → (get_elem? (parsed_spec_payloads out) i
+        ≡ Some (between_bytes buf (payload_span_start es i nm) (payload_span_end es i nm dt)))
+      × (between_bytes buf (payload_span_start es i nm) (payload_span_end es i nm dt) ≡ dt)
+      × (get_elem? (parsed_spec_offsets out) i ≡ Some (prefix_local_offset es i))
+      × (payload_span_end es i nm dt ≤ local_region_len es)
+written-payload-span es buf out i nm dt hbuf h_u8 h_ev hparse hget =
+    let hrt : parse_archive_spec (encode_archive_spec es) ≡ Ok (expected_parsed_entries es) =
+        encoded-parse-recovers es h_u8 h_ev in
+    let hout : out ≡ expected_parsed_entries es =
+        grind only (hparse, ap parse_archive_spec hbuf, hrt) in
+    let hpay : get_elem? (parsed_spec_payloads (expected_parsed_entries es)) i ≡ Some dt =
+        ap (λ xs. get_elem? xs i) (expected_parsed_payloads es)
+        ∙ expected-payload-at es i nm dt hget in
+    let hspan : between_bytes buf (payload_span_start es i nm) (payload_span_end es i nm dt) ≡ dt =
+        ap (λ b. between_bytes b (payload_span_start es i nm) (payload_span_end es i nm dt)) hbuf
+        ∙ encode_archive-local-span es i nm dt hget in
+    let hoff : get_elem? (parsed_spec_offsets (expected_parsed_entries es)) i
+          ≡ Some (prefix_local_offset es i) =
+        ap (λ xs. get_elem? xs i) (expected_parsed_offsets-eq es)
+        ∙ expected-offset-prefix es i nm dt hget in
+    (ap (λ xs. get_elem? (parsed_spec_payloads xs) i) hout ∙ hpay ∙ ap Some (sym hspan),
+     hspan,
+     ap (λ xs. get_elem? (parsed_spec_offsets xs) i) hout ∙ hoff,
+     payload-span-bound es i nm dt hget)
+
+-- Task 73: the payload span ends where the next local record starts. On the
+-- last entry that boundary is the local-region length named by the EOCD.
+pub payload-span-next-offset :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → payload_span_end es i nm dt ≡ prefix_local_offset es (i + 1)
+unfolding payload_span_end payload_span_start prefix_local_offset local_record_len
+payload-span-next-offset es i nm dt h =
+    let htake : take (i + 1) es ≡ take i es ++ [ (nm, dt) ] =
+        take_next es i h in
+    let hone : encode_locals [ (nm, dt) ] ≡ encode_local_entry nm dt =
+        ap (λ t. encode_local_entry nm dt ++ t) refl
+        ∙ append-nil (encode_local_entry nm dt) in
+    let hloc : encode_locals (take (i + 1) es)
+          ≡ encode_locals (take i es) ++ encode_local_entry nm dt =
+        ap encode_locals htake
+        ∙ encode_locals-append (take i es) [ (nm, dt) ]
+        ∙ ap (λ t. encode_locals (take i es) ++ t) hone in
+    let hlen : length (encode_locals (take (i + 1) es))
+          ≡ length (encode_locals (take i es)) + local_record_len (length nm) (length dt) =
+        ap length hloc
+        ∙ grind only (lengths, encode_local_entry-len nm dt) in
+    grind only (hlen)
+
+pub payload-span-last-boundary :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → i + 1 ≡ length es
+    → payload_span_end es i nm dt ≡ local_region_len es
+unfolding local_region_len prefix_local_offset
+payload-span-last-boundary es i nm dt h hlen =
+    let hnext = payload-span-next-offset es i nm dt h in
+    let htake : take (i + 1) es ≡ es =
+        take-all es (i + 1) (omega only hlen) in
+    hnext ∙ ap (λ xs. length (encode_locals xs)) htake
+
+pub payload-span-last-eocd :
+    (es : List (List ℕ × List ℕ)) (i : ℕ) (nm dt : List ℕ)
+    → get_elem? es i ≡ Some (nm, dt)
+    → i + 1 ≡ length es
+    → drop (length (encode_archive_spec es) - 22) (encode_archive_spec es)
+      ≡ encode_eocd (length es) (length (encode_centrals es)) (payload_span_end es i nm dt)
+payload-span-last-eocd es i nm dt h hlen =
+    let hlast = payload-span-last-boundary es i nm dt h hlen in
+    let hreg : local_region_len es ≡ length (encode_locals es) = refl in
+    encode_archive-eocd-suffix es
+    ∙ ap (λ off. encode_eocd (length es) (length (encode_centrals es)) off)
+        (sym (hlast ∙ hreg))
+
+pub parsed-payloads-len :
+    (out : List reader-ParsedEntry)
+    → length (parsed_payloads_of out) ≡ length out
+parsed-payloads-len out = length-map out parsed_payload_of
+
+pub pair-payloads-len :
+    (es : List (List ℕ × List ℕ))
+    → length (pair_payloads es) ≡ length es
+pair-payloads-len es = length-map es pair_payload
+
+pub parsed-payloads-as-specs :
+    (out : List reader-ParsedEntry)
+    → parsed_payloads_of out ≡ parsed_spec_payloads (parsed_specs_of out)
+parsed-payloads-as-specs [] = refl
+parsed-payloads-as-specs (x ∷ xs) = ap (λ t. x.«data» ∷ t) (parsed-payloads-as-specs xs)
+
+pub parsed-offsets-as-specs :
+    (out : List reader-ParsedEntry)
+    → parsed_offsets_of out ≡ parsed_spec_offsets (parsed_specs_of out)
+parsed-offsets-as-specs [] = refl
+parsed-offsets-as-specs (x ∷ xs) = ap (λ t. x.local_offset ∷ t) (parsed-offsets-as-specs xs)

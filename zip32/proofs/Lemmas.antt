@@ -1,0 +1,62 @@
+-- Boundary and safety theorems for crate `shed_zip32` (Slice 1).
+
+from RattleGenerated.Prelude use ThisTarget
+mod Lemmas ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, None, Option, Some, cond, eqb, false, leb, ltb, refl, true, ℕ,
+    ◌&&◌, ◌+◌, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
+from Rattle.shed_zip32.specs use
+    archive_size, central_record_len, checked_sub, local_record_len, step_fits
+
+-- Largest single entry with a 1-byte name fits exactly at 4294967295 bytes,
+-- and adding one more byte is refused.
+pub max-single-entry-fits :
+    (step_fits 0 0 0 1 4294967195 ≡ true)
+    × (step_fits 0 0 0 1 4294967196 ≡ false)
+max-single-entry-fits = (grind, grind)
+
+-- Entry count boundary: 65533 -> 65534 fits; 65534 -> 65535 is refused.
+pub entry-count-boundary :
+    (step_fits 65533 0 0 1 0 ≡ true)
+    × (step_fits 65534 0 0 1 0 ≡ false)
+entry-count-boundary = (grind, grind)
+
+-- Entry name length boundary: 65535 fits when budget allows; 65536 is refused.
+pub name-len-boundary :
+    (step_fits 0 0 0 65535 0 ≡ true)
+    × (step_fits 0 0 0 65536 0 ≡ false)
+name-len-boundary = (grind, grind)
+
+-- Subtraction underflow boundary: `checked_sub` refuses every `a < b` (including 0 - 1 and
+-- 4294967295 - 4294967296), and `step_fits` refuses any entry when remaining budget is 0
+-- (or archive size is already at or above MAX_U32).
+pub underflow-boundary :
+    ((a b : ℕ) → a < b → checked_sub a b ≡ None)
+    × (checked_sub 0 1 ≡ None)
+    × (checked_sub 4294967295 4294967296 ≡ None)
+    × (step_fits 0 4294967273 0 1 0 ≡ false)
+    × ((count local_bytes central_bytes name_len data_len : ℕ) →
+        4294967295 ≤ archive_size local_bytes central_bytes →
+        step_fits count local_bytes central_bytes name_len data_len ≡ false)
+underflow-boundary =
+    (λ a b h. grind only h, grind, grind, grind,
+     λ count local_bytes central_bytes name_len data_len h. grind only h)
+
+-- Any accepted step strictly avoids ZIP64 sentinels (0xFFFF count, 0xFFFFFFFF sizes/offsets)
+-- and strictly advances both local and central offsets.
+pub step_fits-no-sentinels :
+    (count local_bytes central_bytes name_len data_len : ℕ) →
+    step_fits count local_bytes central_bytes name_len data_len ≡ true →
+    (count + 1 ≤ 65534)
+    × (name_len ≤ 65535)
+    × (data_len < 4294967295)
+    × (local_bytes + local_record_len name_len data_len < 4294967295)
+    × (central_bytes + central_record_len name_len < 4294967295)
+    × (archive_size (local_bytes + local_record_len name_len data_len) (central_bytes + central_record_len name_len) ≤ 4294967295)
+    × (local_bytes < local_bytes + local_record_len name_len data_len)
+    × (central_bytes < central_bytes + central_record_len name_len)
+step_fits-no-sentinels count local_bytes central_bytes name_len data_len h =
+    (grind only h, grind only h, grind only h, grind only h,
+     grind only h, grind only h, omega, omega)

@@ -1,0 +1,67 @@
+-- `entry_profile_ok` (the predicate of `limits::validate_entry_meta`) agrees with
+-- the two header parsers on every field they share, including the ZIP64 size sentinel.
+
+from RattleGenerated.Prelude use ThisTarget
+mod ProfileLemmas ⦃this_target : ThisTarget⦄ where
+
+from Rattle.shed_zip32.specs use
+    CentralHeaderSpec, LocalHeaderSpec, entry_profile_ok,
+    parse_central_header_fields, parse_local_header_fields
+from RattleGenerated.Prelude use Ok, refl, true, ℕ, ◌+◌, ◌≡◌, ◌≢◌, ◌≤◌
+
+pub local_fields-ok-profile :
+    (sig ver flags method time date crc comp uncomp name_len extra_len : ℕ) (h : LocalHeaderSpec)
+    → name_len ≤ 65535
+    → comp ≤ 4294967295
+    → parse_local_header_fields sig ver flags method time date crc comp uncomp name_len extra_len ≡ Ok h
+    → entry_profile_ok name_len comp uncomp method flags extra_len 0 ≡ true
+local_fields-ok-profile _ _ _ _ _ _ _ _ _ _ _ _ hn hc h_ok = grind only (hn, hc, h_ok)
+
+pub local_fields-profile-ok :
+    (sig ver flags method time date crc comp uncomp name_len extra_len : ℕ)
+    → sig ≡ 67324752
+    → ver ≤ 20
+    → entry_profile_ok name_len comp uncomp method flags extra_len 0 ≡ true
+    → (h : LocalHeaderSpec)
+      × (parse_local_header_fields sig ver flags method time date crc comp uncomp name_len extra_len ≡ Ok h)
+local_fields-profile-ok sig ver flags method time date crc comp uncomp name_len extra_len hs hv hp =
+    (record {
+        version_needed = ver;
+        dos_time = time;
+        dos_date = date;
+        crc32 = crc;
+        size = comp;
+        name_len = name_len;
+     }, grind only (hs, hv, hp))
+
+pub central_fields-ok-profile :
+    (sig ver flags method time date crc comp uncomp name_len extra_len comment_len disk local_offset : ℕ)
+    (h : CentralHeaderSpec)
+    → name_len ≤ 65535
+    → comp ≤ 4294967295
+    → parse_central_header_fields sig ver flags method time date crc comp uncomp name_len extra_len
+        comment_len disk local_offset ≡ Ok h
+    → entry_profile_ok name_len comp uncomp method flags extra_len comment_len ≡ true
+central_fields-ok-profile _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hn hc h_ok = grind only (hn, hc, h_ok)
+
+pub central_fields-profile-ok :
+    (sig ver flags method time date crc comp uncomp name_len extra_len comment_len disk local_offset : ℕ)
+    → sig ≡ 33639248
+    → ver ≤ 20
+    → disk ≡ 0
+    → local_offset ≢ 4294967295
+    → entry_profile_ok name_len comp uncomp method flags extra_len comment_len ≡ true
+    → (h : CentralHeaderSpec)
+      × (parse_central_header_fields sig ver flags method time date crc comp uncomp name_len extra_len
+            comment_len disk local_offset ≡ Ok h)
+central_fields-profile-ok sig ver flags method time date crc comp uncomp name_len extra_len comment_len disk local_offset
+    hs hv hd hl hp =
+    (record {
+        version_needed = ver;
+        dos_time = time;
+        dos_date = date;
+        crc32 = crc;
+        size = comp;
+        name_len = name_len;
+        local_offset = local_offset;
+     }, grind only (hs, hv, hd, hl, hp))

@@ -1,0 +1,41 @@
+empty	OK
+plain	OK 6a.txt b/c.bin
+local-only extra	ERR unsupported_profile
+central-only extra	ERR unsupported_profile
+different lengths	ERR unsupported_profile
+different content	ERR unsupported_profile
+duplicate ids	ERR unsupported_profile
+zip64 local only	ERR unsupported_profile
+zip64 central only	ERR unsupported_profile
+late zip64 local	ERR unsupported_profile
+late zip64 central, second entry	ERR unsupported_profile
+zip64 bytes inside unknown data	ERR unsupported_profile
+zero-length unknown chain	ERR unsupported_profile
+max extra 65535	ERR unsupported_profile
+max zero-length chain	ERR unsupported_profile
+1 trailing byte	ERR unsupported_profile
+3 trailing bytes	ERR unsupported_profile
+declared one too long	ERR unsupported_profile
+extra overruns payload region	ERR unsupported_profile
+central extra overruns eocd	ERR unsupported_profile
+extra ends with payload magic	ERR unsupported_profile
+unicode path	ERR unsupported_profile
+unicode path collision	ERR unsupported_profile
+zip64 smuggle	ERR unsupported_profile
+locator only	ERR unsupported_profile
+symlink attr	OK 6link
+directory attr on file	OK 6a.txt
+case collision	OK 4A a
+file and dir	OK 6a a/b
+windows names	OK 4CON a. ...
+dup	ERR duplicate_entry_name
+traversal	ERR bad_entry_name
+flags	ERR unsupported_profile
+method	ERR unsupported_profile
+crc	ERR crc_mismatch
+local name differs	ERR header_mismatch
+gap	ERR trailing_bytes
+prefix	ERR bad_offset
+archive comment	ERR bad_signature
+sizes sentinel	ERR unsupported_profile
+count 65535	ERR unsupported_profile
