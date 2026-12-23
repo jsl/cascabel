@@ -273,6 +273,7 @@ FAST=1 db/postgres/check-with-rattle.sh          # build, self-check, example, d
 CASCABEL_PG_HOST=127.0.0.1 CASCABEL_PG_PORT=5432 CASCABEL_PG_USER=app \
 CASCABEL_PG_DATABASE=app_test CASCABEL_PG_PASSWORD=... db/postgres/check-with-rattle.sh   # + the live suites
 OUT=... db/postgres/scripts/build-tls.sh && $OUT/pg_tls_check PKI_DIR   # TLS against fake servers (PKI: tls/scripts/make-certs.sh)
+db/postgres/scripts/check-tls-outcomes.sh $OUT/pg_tls_check PKI_DIR   # lost COMMITs and pool reuse over TLS, with a disposable PostgreSQL (needs docker)
 RUSTC=... CARGO=... PG_TLS_BASE=... PG_TLS_PKI=... db/postgres/check-with-rattle.sh   # + pg_tls_check (the TLS build, lib_tls.rs) and the TLS planted bugs
 bazel build //db/postgres:db_postgres_wire       # the verified build of the plain-Rattle crate
 ```
