@@ -229,7 +229,7 @@ binary_line() {
     xlsx_example)      echo "$here/xlsx/examples/export.rs core std cascabel_money cascabel_civil cascabel_xlsx" ;;
     oauth_check)       echo "$here/oauth/tests/self_check.rs core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch cascabel_fetch_shell cascabel_observe cascabel_oauth cascabel_oauth_shell" ;;
     oauth_example)     echo "$here/oauth/examples/minimal.rs core std cascabel_core cascabel_json cascabel_crypto cascabel_fetch cascabel_fetch_shell cascabel_observe cascabel_oauth cascabel_oauth_shell" ;;
-    pg_check)          echo "$here/db/postgres/tests/self_check.rs core std db_schema db_query db_sqlite cascabel_crypto db_postgres_wire db_postgres" ;;
+    pg_check)          echo "$here/db/postgres/tests/self_check.rs core std db_schema db_query db_sqlite db_runtime cascabel_crypto db_postgres_wire db_postgres" ;;
     pg_example)        echo "$here/db/postgres/examples/minimal.rs core std db_schema db_query db_runtime db_postgres" ;;
     admin_check)       echo "$here/admin/tests/self_check.rs core std cascabel_admin" ;;
     backoffice)        echo "$here/admin/examples/backoffice/src/main.rs core std cascabel_core cascabel_json cascabel_authz cascabel db_schema db_query db_sqlite db_runtime cascabel_config cascabel_lists cascabel_lists_web cascabel_admin cascabel_admin_web" ;;
