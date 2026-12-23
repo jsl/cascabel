@@ -1,4 +1,4 @@
-use db_postgres::{PageType, PgBackend, PgConfig};
+use db_postgres::{PageType, PgBackend, PgConfig, ReplayError, ReplayLimits, MAX_REPLAY_BYTES};
 use db_postgres_wire::page::{self, JSONB, TIMESTAMPTZ, UUID};
 use db_query::DbError;
 use db_schema::Value;
@@ -61,11 +61,131 @@ pub fn offline(c: &mut Checks) {
     c.ok(page::decode(TIMESTAMPTZ, &Some(vec![1])).is_err(), "short timestamp");
 }
 
+fn replay(pg: &PgBackend, c: &mut Checks) -> Result<(), ReplayError> {
+    use db_postgres::{PgPool, PgPoolConfig, ReplayNext};
+    let table = "replay_events";
+    let fields = [("owner_id", PageType::Uuid), ("revision", PageType::Int8), ("payload", PageType::Text)];
+    let key = [17; 16];
+    let limits = ReplayLimits { rows: 1024, bytes: MAX_REPLAY_BYTES };
+    // 2 bytes for field count, 3 lengths, UUID, bigint and five UTF-8 bytes.
+    let width = 43;
+    let mut snapshot = pg.snapshot()?;
+    for n in [64u16, 65, 1024] {
+        let p = snapshot.read_replay(table, &fields, &key, 0, ReplayLimits { rows: n, ..limits })?;
+        c.ok(p.rows.len() == usize::from(n) && p.bytes == width * usize::from(n)
+            && matches!(p.next, ReplayNext::More(k) if k == 3 * i64::from(n)), "replay count boundary");
+    }
+    let exact = snapshot.read_replay(table, &fields, &key, 36000 - 3 * 65, ReplayLimits { rows: 65, bytes: width * 65 })?;
+    c.ok(exact.rows.len() == 65 && matches!(exact.next, ReplayNext::End), "exactly full final replay page");
+    let empty = snapshot.read_replay(table, &fields, &key, 36000, limits)?;
+    c.ok(empty.rows.is_empty() && empty.bytes == 0 && matches!(empty.next, ReplayNext::End), "empty replay end");
+    let mut after = 0;
+    let mut before = 0;
+    while after < 36000 {
+        let rows = snapshot.read_page(table, &fields, &key, after, 64)?;
+        before += 1;
+        match rows.last().and_then(|row| row.get(1)) {
+            Some(Value::Int(n)) if *n > after => after = *n,
+            _ => break,
+        }
+    }
+    c.ok(after == 36000 && before == 188, "legacy replay calls");
+    snapshot.finish()?;
+
+    let config = || PgConfig::from_env("cbt_pages").ok_or_else(|| DbError::Misuse("missing fixture".to_string()));
+    let pool = PgPool::new(PgBackend::new(config()?)?, PgPoolConfig::default_config())?;
+    let mut pinned = pool.snapshot()?;
+    let mut cursor = 0;
+    let mut calls = 0;
+    loop {
+        let p = pinned.read_replay(table, &fields, &key, cursor, limits)?;
+        calls += 1;
+        c.ok(p.rows.iter().enumerate().all(|(i, row)| matches!(row.as_slice(),
+            [Value::Blob(k), Value::Int(n), Value::Text(t)]
+            if k == &key && *n == cursor + 3 * (i as i64 + 1) && t == "event")), "replay exact ordered rows");
+        cursor += 3 * p.rows.len() as i64;
+        match p.next {
+            ReplayNext::End => break,
+            ReplayNext::More(k) => {
+                c.ok(k == cursor && !p.rows.is_empty() && calls < 12, "resume at last delivered key");
+                if k != cursor || p.rows.is_empty() || calls >= 12 { break; }
+                cursor = k;
+            }
+        }
+    }
+    c.ok(cursor == 36000 && calls == 12, "all sparse revisions replayed");
+    println!("synthetic replay: {} rows, {} legacy calls, {} bounded calls", cursor / 3, before, calls);
+    let other = [34; 16];
+    // This session cannot receive the 64 KiB payload even as a single message.
+    let narrow = PgBackend::new(config()?.with_max_message_bytes(1024))?;
+    c.ok(matches!(narrow.read_replay(table, &fields, &other, 1, limits),
+        Err(ReplayError::RowTooLarge { required_bytes: 65574 })), "oversize reported without sending payload");
+    let small = ReplayLimits { rows: 65, bytes: 80 };
+    let prefix = pinned.read_replay(table, &fields, &other, 0, small)?;
+    c.ok(prefix.bytes == 39 && prefix.rows.len() == 1 && matches!(prefix.next, ReplayNext::More(1)),
+        "byte stop before large row, even if a later row fits");
+    c.ok(matches!(pinned.read_replay(table, &fields, &other, 1, small),
+        Err(ReplayError::RowTooLarge { required_bytes: 65574 })), "first pending row too large");
+    let retry = pinned.read_replay(table, &fields, &other, 1, ReplayLimits { bytes: 65574, ..limits })?;
+    c.ok(retry.bytes == 65574 && retry.rows.len() == 1 && matches!(retry.next, ReplayNext::More(3)),
+        "retry same snapshot and cursor at exact byte limit");
+    let last = pinned.read_replay(table, &fields, &other, 3, small)?;
+    c.ok(last.rows.len() == 1 && matches!(last.next, ReplayNext::End), "byte continuation to end");
+    pinned.finish()?;
+    let docs = [("owner_id", PageType::Uuid), ("revision", PageType::Int4), ("payload", PageType::Jsonb)];
+    let first = pool.read_replay("documents", &docs, &key, 0, ReplayLimits { rows: 1, bytes: 50 })?;
+    c.ok(first.bytes == 50 && matches!(first.next, ReplayNext::More(2)), "jsonb version and UTF-8 byte count");
+    let end = pg.read_replay("documents", &docs, &key, 2, limits)?;
+    c.ok(end.bytes == 39 && matches!(end.next, ReplayNext::End)
+        && matches!(end.rows.as_slice(), [row] if matches!(row.get(2), Some(Value::Text(t)) if t == "null")),
+        "jsonb null replay");
+    for (name, kind, width) in [
+        ("n", PageType::Int8, 42), ("label", PageType::Text, 35), ("doc", PageType::Jsonb, 39),
+    ] {
+        let projection = [docs[0], docs[1], (name, kind)];
+        // A NULL third field leaves just 34 bytes of key and framing.
+        for bytes in [1, 33, 34, 41, 42, MAX_REPLAY_BYTES] {
+            let discards = pool.stats().discards;
+            let result = pool.read_replay("replay_nulls", &projection, &key, 1, ReplayLimits { rows: 1, bytes });
+            c.ok(matches!(result, Err(ReplayError::Database(DbError::Corrupt(_))))
+                && pool.stats().discards == discards + 1 && pool.stats().idle_read == 0,
+                &format!("SQL NULL in {} at {} bytes must corrupt and discard the pooled reader", name, bytes));
+        }
+        for limit in [ReplayLimits { rows: 1, ..limits }, ReplayLimits { bytes: width, ..limits }, limits] {
+            let mut reader = pg.snapshot()?;
+            match reader.read_replay("replay_nulls", &projection, &key, 0, limit) {
+                Ok(p) if p.rows.len() == 1 && p.bytes == width && matches!(p.next, ReplayNext::More(1)) => {
+                    c.ok(matches!(reader.read_replay("replay_nulls", &projection, &key, 1, limit),
+                        Err(ReplayError::Database(DbError::Corrupt(_)))), "resume at required SQL NULL");
+                }
+                _ => c.fail(format!("missing prefix before SQL NULL in {} at {} rows, {} bytes",
+                    name, limit.rows, limit.bytes)),
+            }
+        }
+    }
+    let padded = [docs[0], docs[1], ("n", PageType::Int8), ("padding", PageType::Text)];
+    c.ok(matches!(narrow.read_replay("replay_nulls", &padded, &key, 1, limits),
+        Err(ReplayError::Database(DbError::Corrupt(_)))), "SQL NULL takes precedence over oversized sibling");
+    let mut invalid = docs;
+    invalid[2] = ("optional", PageType::Text);
+    c.ok(matches!(pg.read_replay("documents", &invalid, &key, 0, limits),
+        Err(ReplayError::Database(DbError::Corrupt(_)))), "required SQL NULL refused");
+    invalid[2] = ("payload", PageType::Text);
+    c.ok(matches!(pg.read_replay("documents", &invalid, &key, 9, limits),
+        Err(ReplayError::Database(DbError::Corrupt(_)))), "empty replay still checks column types");
+    Ok(())
+}
+
 pub fn fixture(c: &mut Checks) {
     let pg = match PgConfig::from_env("cbt_pages").and_then(|config| PgBackend::new(config).ok()) {
         Some(pg) => pg,
         None => { c.fail("page configuration missing".to_string()); return; }
     };
+    match replay(&pg, c) {
+        Ok(()) => {}
+        Err(ReplayError::Database(e)) => c.fail(format!("replay: {}", db_query::describe(&e))),
+        Err(ReplayError::RowTooLarge { required_bytes }) => c.fail(format!("unexpected replay size {}", required_bytes)),
+    }
     let matched = filtered(&pg, c);
     c.ok(matched.is_ok(), "filtered snapshot");
     native(&pg, c);

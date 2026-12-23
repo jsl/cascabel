@@ -1,0 +1,128 @@
+//! Decisions and statement texts for changing ordinary rows by their key (`RowChange` in
+//! shell/src/conn.rs). Plain Rattle, no IO.
+//!
+//! Proved: the batch size predicate, one step of the exact-count check and builder totality.
+//! The SQL semantics, batch loop and transaction outcome are tested separately.
+
+use db_schema::is_identifier;
+use db_query::render::push_ident;
+
+/// The most rows that one call changes, and the most keys that one read returns.
+pub const MAX_ROW_CHANGES: u64 = 64;
+
+/// One to 64.
+#[total]
+pub fn row_count_allowed(rows: u64) -> bool
+    ensures { result ≡ true ↔ (1 ≤ rows) × (rows ≤ 64) }
+{
+    rows >= 1 && rows <= MAX_ROW_CHANGES
+}
+
+/// Folded over the changes of a call: it may be committed only while each matched exactly one row.
+#[total]
+pub fn still_exact(so_far: bool, matched: u64) -> bool
+    ensures { result ≡ true ↔ (so_far ≡ true) × (matched ≡ 1) }
+{
+    so_far && matched == 1
+}
+
+#[total]
+fn valid(name: &str) -> bool {
+    is_identifier(name) && crate::pgddl::pg_name_ok(name)
+}
+
+/// The key, the written and the compared columns. A column is written once, and never the key.
+#[total]
+fn names_ok(schema: &str, table: &str, key: &str, set: &[String], only_if: &[String]) -> bool {
+    if !valid(schema) || !valid(table) || !valid(key) || set.len() > 31 || only_if.len() > 8 { return false; }
+    let mut seen: Vec<String> = Vec::new();
+    for name in set {
+        if !valid(name) || name.as_str() == key || crate::pgddl::contains(&seen, name) { return false; }
+        seen.push(name.clone());
+    }
+    for name in only_if {
+        if !valid(name) { return false; }
+    }
+    true
+}
+
+/// What the catalog says about the columns $3 (names with commas between them) of a table: name, type,
+/// type modifier, NOT NULL, whether the table is an ordinary one without children and rules, whether this column
+/// alone has an immediate unique index, whether equal means identical. The table is locked before.
+pub const ROW_SHAPE: &str = "SELECT a.attname::text, a.atttypid::bigint, a.atttypmod, a.attnotnull, c.relkind = 'r' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits h WHERE h.inhparent = c.oid) AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class = c.oid), a.attgenerated = '' AND EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indpred IS NULL AND i.indnkeyatts = 1 AND i.indkey[0] = a.attnum), NOT EXISTS (SELECT 1 FROM pg_catalog.pg_collation l WHERE l.oid = a.attcollation AND NOT l.collisdeterministic) FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped AND a.attname::text = ANY (pg_catalog.string_to_array($3, ',')) ORDER BY a.attnum";
+
+/// Keeps the table as the catalog describes it until the transaction ends.
+#[total]
+pub fn lock_rows_sql(schema: &str, table: &str, write: bool) -> Option<String> {
+    if !valid(schema) || !valid(table) { return None; }
+    let mut sql = String::from("LOCK TABLE ONLY ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(if write { " IN ROW EXCLUSIVE MODE" } else { " IN ACCESS SHARE MODE" });
+    Some(sql)
+}
+
+/// Changes (`set` not empty) or deletes the rows with key $1. The written values follow the key, then
+/// the values that the row must still have (NULL equals NULL there), then the most that `at_most` may be.
+#[total]
+pub fn change_row_sql(schema: &str, table: &str, key: &str, set: &[String], only_if: &[String], at_most: Option<&str>) -> Option<String> {
+    if set.len() > 31 || only_if.len() > 8 { return None; }
+    if !names_ok(schema, table, key, set, only_if) { return None; }
+    let mut sql = String::from(if set.is_empty() { "DELETE FROM ONLY " } else { "UPDATE ONLY " });
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    for i in 0..set.len() {
+        sql.push_str(if i == 0 { " SET " } else { ", " });
+        push_ident(&mut sql, &set[i]);
+        sql.push_str(" = $");
+        sql.push_str(&db_schema::usize_text(i + 2));
+    }
+    sql.push_str(" WHERE ");
+    push_ident(&mut sql, key);
+    sql.push_str(" OPERATOR(pg_catalog.=) $1");
+    for i in 0..only_if.len() {
+        sql.push_str(" AND ");
+        push_ident(&mut sql, &only_if[i]);
+        sql.push_str(" IS NOT DISTINCT FROM $");
+        sql.push_str(&db_schema::usize_text(set.len() + i + 2));
+    }
+    if let Some(column) = at_most {
+        if !valid(column) { return None; }
+        sql.push_str(" AND ");
+        push_ident(&mut sql, column);
+        sql.push_str(" <= $");
+        sql.push_str(&db_schema::usize_text(set.len() + only_if.len() + 2));
+    }
+    Some(sql)
+}
+
+/// The UUID keys after $1 (all if it is NULL) of rows whose `column` is at most $2, in key order, at most $3 of them.
+/// With `differs`, only rows where that column is not $4.
+#[total]
+pub fn due_keys_sql(schema: &str, table: &str, key: &str, column: &str, differs: Option<&str>) -> Option<String> {
+    if !valid(schema) || !valid(table) || !valid(key) || !valid(column) { return None; }
+    let mut sql = String::from("SELECT ");
+    push_ident(&mut sql, key);
+    sql.push_str(" FROM ONLY ");
+    push_ident(&mut sql, schema);
+    sql.push('.');
+    push_ident(&mut sql, table);
+    sql.push_str(" WHERE ");
+    sql.push_str("($1 IS NULL OR ");
+    push_ident(&mut sql, key);
+    sql.push_str(" > $1) AND ");
+    push_ident(&mut sql, column);
+    sql.push_str(" <= $2");
+    if let Some(other) = differs {
+        if !valid(other) { return None; }
+        sql.push_str(" AND ");
+        push_ident(&mut sql, other);
+        sql.push_str(" IS DISTINCT FROM $4");
+    }
+    sql.push_str(" ORDER BY ");
+    push_ident(&mut sql, key);
+    sql.push_str(" LIMIT $3");
+    Some(sql)
+}

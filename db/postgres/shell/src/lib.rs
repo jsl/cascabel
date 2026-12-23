@@ -11,8 +11,8 @@
 //! (`scripts/build-tls.sh` refuses to build otherwise).
 //!
 //! The typed page reader uses page.rt for its projection and additional result formats.
-//! Everything that decides bytes or SQL text is in the plain-Rattle crate `db_postgres_wire` (`../src`); this crate moves bytes, keeps the
-//! connection state, and decides how each `Statement` maps onto transactions.
+//! The shell wraps that projection in a size-limited query for `read_replay`, moves bytes,
+//! keeps the connection state and maps each `Statement` onto transactions.
 //!
 //! No interface here accepts SQL text: connections take `db_query::Statement` values, as the
 //! SQLite backend does. Values only ever reach the server as bound binary parameters.
@@ -42,5 +42,6 @@ mod pool;
 pub mod migration;
 
 pub use config::{PgConfig, Password};
-pub use conn::{AppendError, AppendGuard, Column, CompanionAppend, DependentInsert, JsonbAppend, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, VersionedRelation, JSONB_APPEND_LIMIT, MAX_JSONB_ARRAY_BYTES};
+pub use conn::{AppendError, AppendGuard, Bound, Column, CompanionAppend, DependentInsert, DueKeys, JsonbAppend, LookupKey, NativeValue, NewProjection, PageType, PendingAppend, PgBackend, PgConn, PgSnapshot, ProjectedCleanup, ProjectionFilter, RowChange, VersionedRelation, JSONB_APPEND_LIMIT, MAX_JSONB_ARRAY_BYTES};
+pub use conn::{ReplayError, ReplayLimits, ReplayNext, ReplayPage, MAX_REPLAY_BYTES, MAX_REPLAY_ROWS};
 pub use pool::{PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics, PgPoolStats, PooledAppendGuard, PooledCommitOutcome, PooledPendingAppend, PooledSnapshot};
