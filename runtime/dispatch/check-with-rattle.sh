@@ -18,15 +18,9 @@ build() {
 }
 build runtime/dispatch/tests/main.rs
 "$OUT/dispatch_check"
-for file in lost twice; do
-    if build "runtime/dispatch/broken/$file.rs" >"$OUT/$file.log" 2>&1; then
-        echo "accepted $file" >&2
-        exit 1
-    fi
-    expected=$(sed -n "s|^// expect: ||p" "runtime/dispatch/broken/$file.rs")
-    grep -F "error: $expected" "$OUT/$file.log"
-    grep -Fxq "found 1 error" "$OUT/$file.log"
-done
+source runtime/dispatch/tests/refusal.sh
+check_refusal lost lost-value
+check_refusal twice moved-value
 OUT="$out_base" "$root/runtime/dispatch/check-http-conformance.sh"
 OUT="$out_base" INCR_PORT_BASE="${INCR_PORT_BASE:-${CONFORMANCE_PORT_BASE:-0}}" "$root/runtime/dispatch/check-incremental-scan.sh"
 OUT="$out_base" BUDGET_TRACE_PORT="${BUDGET_TRACE_PORT:-0}" "$root/runtime/dispatch/check-budget-trace.sh"
