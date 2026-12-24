@@ -1,7 +1,7 @@
 // fcos_engine.c: native FCOS detector engine (ONNX Runtime C API + CUDA EP, fp32) with a handle-based C API.
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 //
-// Pipeline per call: host BGR u8 (any row stride) -> pinned staging -> device -> PTX kernel
+// Pipeline per call: host BGR u8 (any row stride) -> pinned staging (rows packed) -> device -> PTX kernel
 // hwc_bgr_u8_to_chw_rgb_tvnorm_f32 (torchvision-exact /255, normalize, zero pad to /32) -> ORT Run (backbone+FPN+head,
 // device input via IoBinding, outputs to host) -> fcos_postprocess (C). No pointer crosses the API: an engine is a
 // u64 id; frames and results are (pointer, length) pairs checked against the declared shape.
@@ -17,7 +17,15 @@
 #include <time.h>
 
 #include "fcos_post.h"
-#include "onnxruntime_c_api.h"
+#include <onnxruntime_c_api.h>
+// The test double tests/fake/onnxruntime_c_api.h has another ABI than ONNX Runtime. Whichever header the include
+// path really gives this file, a production object is never built from the double, nor a test from the real one.
+#if defined(FCOS_ORT_TEST_DOUBLE) && !defined(FCOS_CPU_TEST_BUILD)
+#error "REFUSED: tests/fake test double used as ORT_INCLUDE"
+#endif
+#if !defined(FCOS_ORT_TEST_DOUBLE) && defined(FCOS_CPU_TEST_BUILD)
+#error "REFUSED: a CPU test build needs tests/fake"
+#endif
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -43,6 +51,8 @@ CUresult cuLaunchKernel(CUfunction, unsigned, unsigned, unsigned, unsigned, unsi
                         void**);
 
 static const OrtApi* O;
+
+#define FDE_MAX_CLASSES 4096  // bound on the class dimension read from the model's output shape (README.md)
 
 typedef struct {
   uint64_t id;
@@ -131,7 +141,7 @@ int fde_open(const uint8_t* model_path, size_t model_len, const uint8_t* ptx, si
   if ((rc = cu(cuModuleGetFunction(&e->k_norm, e->mod, "hwc_bgr_u8_to_chw_rgb_tvnorm_f32"), "kernel"))) goto done;
   e->max_w = max_w; e->max_h = max_h;
   e->pad_wmax = (max_w + 31) / 32 * 32; e->pad_hmax = (max_h + 31) / 32 * 32;
-  e->src_cap = (size_t)max_w * 3 * max_h + 64;
+  e->src_cap = (size_t)max_w * 3 * max_h;  // packed rows: staging never holds row padding
   if ((rc = cu(cuMemAlloc_v2(&e->d_src, e->src_cap), "alloc src"))) goto done;
   if ((rc = cu(cuMemAlloc_v2(&e->d_in, (size_t)3 * e->pad_wmax * e->pad_hmax * 4), "alloc in"))) goto done;
   if ((rc = cu(cuMemHostAlloc(&e->h_stage, e->src_cap, 0), "pinned"))) goto done;
@@ -144,7 +154,7 @@ int fde_open(const uint8_t* model_path, size_t model_len, const uint8_t* ptx, si
                                  : g[0] == '2' ? ORT_ENABLE_EXTENDED : ORT_ENABLE_ALL;
     if ((rc = ort(O->SetSessionGraphOptimizationLevel(so, lvl)))) { O->ReleaseSessionOptions(so); goto done; }
   }
-  O->SetIntraOpNumThreads(so, 2);
+  if ((rc = ort(O->SetIntraOpNumThreads(so, 2)))) { O->ReleaseSessionOptions(so); goto done; }
   OrtCUDAProviderOptionsV2* co = NULL;
   if ((rc = ort(O->CreateCUDAProviderOptions(&co)))) { O->ReleaseSessionOptions(so); goto done; }
   char mem[32];
@@ -157,7 +167,7 @@ int fde_open(const uint8_t* model_path, size_t model_len, const uint8_t* ptx, si
   rc = ort(O->UpdateCUDAProviderOptions(co, keys, vals, 6));
   if (!rc) rc = ort(O->SessionOptionsAppendExecutionProvider_CUDA_V2(so, co));
   O->ReleaseCUDAProviderOptions(co);
-  if (!rc && getenv("FDE_PROFILE_PREFIX")) O->EnableProfiling(so, getenv("FDE_PROFILE_PREFIX"));
+  if (!rc && getenv("FDE_PROFILE_PREFIX")) rc = ort(O->EnableProfiling(so, getenv("FDE_PROFILE_PREFIX")));
   if (!rc) rc = ort(O->CreateSession(e->env, (const char*)model_path, so, &e->sess));
   O->ReleaseSessionOptions(so);
   if (rc) goto done;
@@ -184,7 +194,40 @@ int fde_close(uint64_t id) {
   return rc;
 }
 
+// Data pointer and shape of one output, which must be float32 [1, anchors, last]. Every status is checked: on failure
+// nothing is left allocated and *data is not to be used.
+static int out_tensor(OrtValue* v, const char* name, float** data, int64_t* anchors, int64_t* last) {
+  OrtTensorTypeAndShapeInfo* ti = NULL;
+  size_t rank = 0;
+  int64_t dims[3] = { 0, 0, 0 };
+  ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+  int rc = ort(O->GetTensorMutableData(v, (void**)data));
+  if (!rc) rc = ort(O->GetTensorTypeAndShape(v, &ti));
+  if (!rc) rc = ort(O->GetTensorElementType(ti, &type));
+  if (!rc && type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+    snprintf(last_err, sizeof last_err, "output %s has element type %d, want float32", name, (int)type);
+    rc = FDE_E_RUNTIME;
+  }
+  if (!rc) rc = ort(O->GetDimensionsCount(ti, &rank));
+  if (!rc && rank != 3) {
+    snprintf(last_err, sizeof last_err, "output %s has rank %zu, want 3", name, rank);
+    rc = FDE_E_RUNTIME;
+  }
+  if (!rc) rc = ort(O->GetDimensions(ti, dims, 3));
+  if (ti) O->ReleaseTensorTypeAndShapeInfo(ti);
+  if (!rc && (dims[0] != 1 || dims[1] < 1 || dims[2] < 1)) {
+    snprintf(last_err, sizeof last_err, "output %s has shape [%lld, %lld, %lld]", name, (long long)dims[0],
+             (long long)dims[1], (long long)dims[2]);
+    rc = FDE_E_RUNTIME;
+  }
+  *anchors = dims[1];
+  *last = dims[2];
+  return rc;
+}
+
 // out: n * 5 floats (x1, y1, x2, y2, score); labels into out_labels (n). Returns n >= 0 or < 0 error.
+// A frame is refused by its width and height only: rows are packed on the way to staging, so any row stride that
+// the caller's buffer really holds is accepted, including at the engine's maximum size.
 int fde_detect(uint64_t id, const uint8_t* frame, size_t frame_len, int32_t w, int32_t h, int32_t stride,
                float score_thresh, float* out, size_t out_len, int32_t* out_labels, size_t labels_len) {
   if (w < 1 || h < 1 || stride < 3 * (int64_t)w) return FDE_E_ARG;
@@ -195,14 +238,17 @@ int fde_detect(uint64_t id, const uint8_t* frame, size_t frame_len, int32_t w, i
   engine* e = find(id);
   int rc = 0;
   if (!e) { rc = FDE_E_HANDLE; goto out; }
-  if (w > e->max_w || h > e->max_h || need > e->src_cap) { rc = FDE_E_SIZE; goto out; }
+  if (w > e->max_w || h > e->max_h) { rc = FDE_E_SIZE; goto out; }
   double t0 = now_ms();
-  cuCtxSetCurrent(e->ctx);
-  memcpy(e->h_stage, frame, need);
+  if ((rc = cu(cuCtxSetCurrent(e->ctx), "ctx current"))) goto out;
+  size_t row = (size_t)w * 3, packed = row * (size_t)h;  // <= src_cap because w <= max_w and h <= max_h
+  if ((size_t)stride == row) memcpy(e->h_stage, frame, packed);
+  else
+    for (int y = 0; y < h; y++) memcpy((uint8_t*)e->h_stage + (size_t)y * row, frame + (size_t)y * (size_t)stride, row);
   double t1 = now_ms();
-  if ((rc = cu(cuMemcpyHtoD_v2(e->d_src, e->h_stage, need), "h2d"))) goto out;
+  if ((rc = cu(cuMemcpyHtoD_v2(e->d_src, e->h_stage, packed), "h2d"))) goto out;
   unsigned pw = (unsigned)((w + 31) / 32 * 32), ph = (unsigned)((h + 31) / 32 * 32);
-  unsigned uw = w, uh = h, us = stride;
+  unsigned uw = w, uh = h, us = (unsigned)row;
   // ImageNet mean/std as torch.as_tensor(list, float32): float literals round the same way
   float m0 = 0.485f, m1 = 0.456f, m2 = 0.406f, s0 = 0.229f, s1 = 0.224f, s2 = 0.225f;
   void* args[] = { &e->d_src, &uw, &uh, &us, &pw, &ph, &m0, &m1, &m2, &s0, &s1, &s2, &e->d_in };
@@ -220,16 +266,21 @@ int fde_detect(uint64_t id, const uint8_t* frame, size_t frame_len, int32_t w, i
   O->ReleaseValue(in);
   if (rc) goto out;
   double t3 = now_ms();
-  float *cls, *reg, *ctr;
-  O->GetTensorMutableData(outs[0], (void**)&cls);
-  O->GetTensorMutableData(outs[1], (void**)&reg);
-  O->GetTensorMutableData(outs[2], (void**)&ctr);
-  OrtTensorTypeAndShapeInfo* ti;
-  O->GetTensorTypeAndShape(outs[0], &ti);
-  int64_t dims[3];
-  O->GetDimensions(ti, dims, 3);
-  O->ReleaseTensorTypeAndShapeInfo(ti);
-  int C = (int)dims[2];
+  float *cls = NULL, *reg = NULL, *ctr = NULL;
+  int64_t n_cls = 0, n_reg = 0, n_ctr = 0, c_cls = 0, c_reg = 0, c_ctr = 0;
+  rc = out_tensor(outs[0], out_names[0], &cls, &n_cls, &c_cls);
+  if (!rc) rc = out_tensor(outs[1], out_names[1], &reg, &n_reg, &c_reg);
+  if (!rc) rc = out_tensor(outs[2], out_names[2], &ctr, &n_ctr, &c_ctr);
+  if (!rc && (c_cls > FDE_MAX_CLASSES || c_reg != 4 || c_ctr != 1 || n_reg != n_cls || n_ctr != n_cls)) {
+    snprintf(last_err, sizeof last_err, "model outputs [%lld, %lld] [%lld, %lld] [%lld, %lld] are not FCOS heads",
+             (long long)n_cls, (long long)c_cls, (long long)n_reg, (long long)c_reg, (long long)n_ctr, (long long)c_ctr);
+    rc = FDE_E_RUNTIME;
+  }
+  if (rc) {
+    for (int i = 0; i < 3; i++) O->ReleaseValue(outs[i]);
+    goto out;
+  }
+  int C = (int)c_cls;
   fcos_levels lv = { .n = 5, .pad_h = (int)ph, .pad_w = (int)pw };
   int gh = ph, gw = pw;
   for (int l = 0; l < 5; l++) {
@@ -239,8 +290,8 @@ int fde_detect(uint64_t id, const uint8_t* frame, size_t frame_len, int32_t w, i
   }
   size_t total = 0;
   for (int l = 0; l < 5; l++) total += (size_t)lv.h[l] * lv.w[l];
-  if ((int64_t)total != dims[1]) {
-    snprintf(last_err, sizeof last_err, "anchor count %zu != model output %lld", total, (long long)dims[1]);
+  if ((int64_t)total != n_cls) {
+    snprintf(last_err, sizeof last_err, "anchor count %zu != model output %lld", total, (long long)n_cls);
     rc = FDE_E_RUNTIME;
   } else {
     size_t sb = fcos_post_scratch_bytes(&lv, C);
