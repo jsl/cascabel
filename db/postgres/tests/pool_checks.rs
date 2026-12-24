@@ -132,6 +132,18 @@ impl Gate {
     }
 }
 
+/// Waits until `done`, without a sleep. The deadline only ends a check that fails anyway.
+fn until(done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        if Instant::now() >= end {
+            return false;
+        }
+        thread::yield_now();
+    }
+    true
+}
+
 struct FakeStats {
     opens: AtomicUsize,
     terminates: AtomicUsize,
@@ -154,6 +166,8 @@ struct FakeStats {
     schema_lock_count: AtomicUsize,
     for_update_count: AtomicUsize,
     restart_epoch: AtomicUsize,
+    /// A session that a restart has ended waits for this before it closes.
+    restart_gate: Mutex<Option<Arc<Gate>>>,
     native_append_count: AtomicUsize,
     committed: Mutex<Vec<([u8; 16], i32)>>,
     commit_behavior: Mutex<CommitBehavior>,
@@ -187,6 +201,7 @@ impl FakeStats {
             schema_lock_count: AtomicUsize::new(0),
             for_update_count: AtomicUsize::new(0),
             restart_epoch: AtomicUsize::new(0),
+            restart_gate: Mutex::new(None),
             native_append_count: AtomicUsize::new(0),
             committed: Mutex::new(Vec::new()),
             commit_behavior: Mutex::new(CommitBehavior::Ok),
@@ -405,6 +420,10 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
             Some((tag, body)) => {
                 if stats.restart_epoch.load(Ordering::SeqCst) != my_epoch {
                     // Simulate server restart / pg_terminate_backend killing existing session.
+                    let gate = stats.restart_gate.lock().unwrap().clone();
+                    if let Some(gate) = gate {
+                        gate.wait();
+                    }
                     break;
                 }
                 match tag {
@@ -958,6 +977,63 @@ fn inflight_open_cap_check(c: &mut Checks) {
     gate.release();
     c.ok(t1.join().unwrap().is_ok(), "pool: in-flight open completes once gate opens");
     c.ok(srv.stats.opens.load(Ordering::SeqCst) == 1 && pool.stats().opening_read == 0, "pool: opening counter returned to 0");
+}
+
+/// A caller whose probes are used up opens a new session without looking at the idle ones, which count
+/// against the cap too. For that it has to lose its slot after its last probe, to a waiter that then gives a
+/// clean session back. Which of the two gets the slot is a race, so this goes on until the caller has lost it
+/// three times; the cap holds in each case.
+fn cap_after_failed_probe_check(c: &mut Checks) {
+    let srv = match FakeServer::start(None) {
+        Some(s) => s,
+        None => {
+            c.fail(s("pool: no free fake port for the failed probe test"));
+            return;
+        }
+    };
+    let (mut most, mut lost, mut failed) = (0, 0, 0);
+    for _ in 0..2000 {
+        if lost == 3 || failed > 0 {
+            break;
+        }
+        let pool = must(PgPool::new(
+            srv.backend(),
+            PgPoolConfig { max_read_conns: 1, max_write_conns: 0, max_waiters: 2, acquire_timeout_ms: 5000, max_idle_ms: 60000 },
+        ), "failed probe pool").with_validate_on_checkout(true).with_max_checkout_probes(1);
+        must(must(pool.snapshot(), "failed probe idle").finish(), "failed probe finish");
+        let gate = Gate::new(false);
+        *srv.stats.restart_gate.lock().unwrap() = Some(gate.clone());
+        srv.stats.restart_epoch.fetch_add(1, Ordering::SeqCst);
+
+        let first = Arc::new(AtomicUsize::new(0));   // 1: the prober has a session, 2: the waiter
+        let start = |who: usize| {
+            let (p, first) = (pool.clone(), first.clone());
+            thread::spawn(move || {
+                let sn = p.snapshot();
+                let _ = first.compare_exchange(0, who, Ordering::SeqCst, Ordering::SeqCst);
+                sn
+            })
+        };
+        let prober = start(1);
+        let mut ok = until(|| pool.stats().active_read == 1);
+        let waiter = start(2);
+        ok &= until(|| pool.metrics().read.current_waiters == 1);
+        gate.release();
+        ok &= until(|| first.load(Ordering::SeqCst) != 0);
+        let (one, other) = if first.load(Ordering::SeqCst) == 1 { (prober, waiter) } else { lost += 1; (waiter, prober) };
+        // The other one gets its session only after the first has given its own back.
+        ok &= one.join().unwrap().and_then(|sn| sn.finish()).is_ok();
+        let held = other.join().unwrap();
+        let st = pool.stats();
+        most = most.max(st.active_read + st.opening_read + st.idle_read);
+        failed += (!ok || held.is_err()) as usize;
+        *srv.stats.restart_gate.lock().unwrap() = None;
+    }
+    if lost == 0 {
+        println!("pool: the race of the failed probe test never went the way it needs, so the cap was not tested there");
+    }
+    c.ok(failed == 0, &format!("pool: both callers get a session after a failed probe ({} did not)", failed));
+    c.ok(most == 1, &format!("pool: a caller out of probes keeps to the cap ({} sessions for 1; it lost its slot {} times)", most, lost));
 }
 
 fn idle_expiry_and_zero_idle_checks(c: &mut Checks) {
@@ -3690,6 +3766,7 @@ pub fn offline_checks(c: &mut Checks) {
     reuse_and_discard_checks(c);
     cap_waiter_timeout_checks(c);
     inflight_open_cap_check(c);
+    cap_after_failed_probe_check(c);
     acquire_deadline_checks(c);
     pool_metrics_offline_checks(c);
     idle_expiry_and_zero_idle_checks(c);

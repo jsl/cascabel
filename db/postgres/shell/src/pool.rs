@@ -777,6 +777,13 @@ impl PgPool {
                         }
                         AcquireAction::OpenNew => {
                             finish_wait(&mut state, &mut wait_started, now);
+                            // An idle session that a caller out of probes did not look at holds a slot too.
+                            if state.active + state.opening + state.idle.len() >= sub.max_conns {
+                                if let Some(entry) = state.idle.pop() {
+                                    state.discards = state.discards.saturating_add(1);
+                                    to_drop.push(entry.conn);
+                                }
+                            }
                             state.opening += 1;
                             break Ok(Slot::NeedOpen);
                         }

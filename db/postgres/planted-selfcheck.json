@@ -46,5 +46,6 @@
   {"name": "evolve: the drift verdict ignores extra columns", "file": "src/pgevolve.rt", "live": false, "old": "        let mut same = have.len() == want.len();", "new": "        let mut same = true;"},
   {"name": "evolve: the backup count query counts the table twice, not its copy", "file": "src/pgevolve.rt", "live": false, "old": "        sql.push_str(\"), (SELECT count(*) FROM \");\n        push_ident(&mut sql, backup);", "new": "        sql.push_str(\"), (SELECT count(*) FROM \");\n        push_ident(&mut sql, schema);"},
   {"name": "evolve: the backup verification reads the count row as halves, not pairs", "file": "src/pgevolve.rt", "live": false, "old": "        if i % 2 == 0 {", "new": "        if i < counts.len() / 2 {"},
-  {"name": "evolve: the next id after a rebuild ignores the highest copied id", "file": "src/pgevolve.rt", "live": false, "old": "    next.push_str(\"), (SELECT coalesce(max(\\\"id\\\"), 0) + 1 FROM \");", "new": "    next.push_str(\"), (SELECT 0 FROM \");"}
+  {"name": "evolve: the next id after a rebuild ignores the highest copied id", "file": "src/pgevolve.rt", "live": false, "old": "    next.push_str(\"), (SELECT coalesce(max(\\\"id\\\"), 0) + 1 FROM \");", "new": "    next.push_str(\"), (SELECT 0 FROM \");"},
+  {"name": "a caller out of probes opens a session beyond the cap", "file": "shell/src/pool.rs", "live": false, "old": "if state.active + state.opening + state.idle.len() >= sub.max_conns {", "new": "if false {"}
 ]
