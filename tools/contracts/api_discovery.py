@@ -736,6 +736,10 @@ class ApiDiscoverer:
             if m.startswith("#![", i):
                 j = rt.match_close(m, i + 2)
                 attr_txt = rt.norm(lx.nocomment[i:j])
+                # A .rt module can explicitly select Rust dialect. Limit this
+                # override to the current block, including inline modules.
+                if re.fullmatch(r"#!\[\s*dialect\s*\(\s*Rust\s*\)\s*\]", attr_txt):
+                    dialect = "rs"
                 if parent is None and owner is None and not mod.path:
                     self.inner_attrs.append(attr_txt)
                 cfg_state, unk_cfgs, cfg_attrs = _eval_attrs_cfg([attr_txt], self.cfg_context)

@@ -404,6 +404,16 @@ class ApiDiscoveryTest(unittest.TestCase):
         self.assertTrue(inv["known_empty_api"])
         self.assertEqual(inv["counts"]["reachable_canonical_total"], 0)
 
+    def test_explicit_rust_dialect_in_rt_is_local_to_module(self):
+        c = os.path.join(self.tmp, "mixed_rt")
+        _write(c, "src/lib.rt", "// #![dialect(Rust)]\npub mod adapter;\npub fn plain() {}")
+        _write(c, "src/adapter.rt", "#![dialect(Rust)]\npub fn run() {}")
+        inv = coverage.scan_crate(c)
+        self.assertEqual(inv["implementation"], "mixed")
+        self.assertEqual(inv["counts"]["rust_dialect_total"], 1)
+        self.assertEqual(_fn_map(inv)["adapter::run"]["bucket"], "unresolved")
+        self.assertEqual(_fn_map(inv)["plain"]["bucket"], "neither")
+
     def test_rust_dialect_item_has_unavailable_functional_evidence(self):
         c = os.path.join(self.tmp, "rs_crate")
         _write(c, "src/lib.rs", "pub fn rs_fn(x: u8) -> u8 { x }\n")
