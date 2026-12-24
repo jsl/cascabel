@@ -44,4 +44,11 @@ pub trait Connection: Send + 'static {
     fn commit(&mut self) -> Result<(), DbError>;
     fn rollback(&mut self) -> Result<(), DbError>;
     fn in_transaction(&self) -> bool;
+    /// True once this connection can never work again, so its owner should replace it: a lost
+    /// session, not a failed statement, `Busy`, or a commit the server refused. It says nothing
+    /// about whether the last commit took effect. Must not block. A backend whose connections
+    /// cannot be lost keeps this default, and is then never reconnected.
+    fn is_broken(&self) -> bool {
+        false
+    }
 }

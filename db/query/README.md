@@ -87,7 +87,7 @@ development was removed at integration.
   checks)`, including its conformance and differential cases against real SQLite 3.45.1 linked
   by rustc) and `db_runtime`'s (`all passed (92 checks)`) passed against this crate. So the
   rendered DDL and data statements ran on real SQLite, through rustc, not Rattle. (Historical counts; on
-  2026-12-19 `db_sqlite`'s self-check is 7257 checks, see db/sqlite/PROOF-STATUS.md.)
+  2026-12-21 `db_sqlite`'s self-check is 7275 checks, see db/sqlite/PROOF-STATUS.md.)
 
 ## Deviations from DESIGN.md
 
