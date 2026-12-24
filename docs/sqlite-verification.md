@@ -17,7 +17,7 @@ verdict, the inventory checks and that inventory verbatim (see "Reproducing").
 | `bazel build //db/sqlite:db_sqlite` | The crate's theorem: every function of `db_sqlite` is memory safe (Rust-dialect proof: it may still panic or loop), and every call of a foreign function meets that function's `requires`. No axiom, no `unproved` module, no `proved = False`, no hole in `proofs/`. |
 | `bazel build //db/query:db_query` | The same for `db_query`, now including `backend`, `store` and `selfcheck` (the `unproved` exclusion is gone; see `db/query/PROOF-STATUS.md`). |
 | `bazel build //db/sqlite/verdict:sqlite_verdict` | A conditional verdict for the minimal application in `db/sqlite/verdict/src/main.rs` (open, migrate, insert, read back), on exactly the 26 axioms below. |
-| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks). Its executable (`bazel run //db/sqlite/check:check`) prints `self-check: all passed (7257 checks)`. |
+| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks). Its executable (`bazel run //db/sqlite/check:check`) prints `self-check: all passed (7275 checks)`. |
 
 The targets need the SQLite amalgamation in `db/sqlite/vendor/`: run
 `db/sqlite/scripts/fetch-sqlite.sh` (3.55.0, checked against the SHA3-256 that sqlite.org
@@ -310,7 +310,7 @@ Nothing in the list below is covered by any proof.
 8. **What the verdict covers is the program's MIR.** `db_sqlite` is in Rattle's Rust dialect, so
    its proof is memory safety and the foreign `requires`; it does not prove that the backend is
    functionally correct, that it terminates, or that it never panics. Conformance, migration and
-   recovery behaviour remain **tested**, by `//db/sqlite/check:check` (7257 checks, all passing,
+   recovery behaviour remain **tested**, by `//db/sqlite/check:check` (7275 checks, all passing,
    in the conditionally verified executable).
 
 ## What the conditional verdict claims, and what it does not
@@ -332,7 +332,7 @@ It does not claim:
   checked by Rattle;
 - that SQL results are correct, that the backend agrees with `MemBackend`, that migrations are
   safe or that recovery after a crash works. These are the behaviours the self-check **tests**
-  (7257 checks), not proves;
+  (7275 checks), not proves;
 - that the program never panics or always terminates (Rust-dialect proofs are memory safety only);
 - anything about a program whose verdict lists other axioms, or `db_sqlite::ffi::*`, or that
   links SQLite some other way (the hand-written unproved scripts get no verdict at all).
@@ -397,6 +397,8 @@ from the two executables above. To give it one:
 
 `R=$RATTLE_CHECKOUT/build/rattle`, `C=$RATTLE_CHECKOUT/..`; output under
 `$CASCABEL_SCRATCH/sqlite-ffi/fix2`. Every command exited 0.
+The WAL backup and restore regression came later and added 18 checks, so the same commands now
+report 7275 where this record says 7257.
 
 | Suite | Command (from `db/sqlite`, `db/query` or `db`) | Result |
 |---|---|---|

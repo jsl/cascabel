@@ -137,7 +137,7 @@ Other scripts:
 | Script | Status |
 |---|---|
 | `scripts/build-unproved.sh` | `rattle build --unproved` of the check binary with all crates from source, **without** `feature = "sqlite"`: MemBackend, conformance, differential(mem, mem) and stress. `self-check: all passed (6811 checks)` (last run 2026-12-19). |
-| `scripts/build-ffi.sh` | The full Rattle route with `--feature db_sqlite/sqlite`: per-crate `interface`, `codegen-interface`, `bodies` and `object`, then `rattle imports`, `cc` of the image (`SQLITE=amalgamation`, the default, or `SQLITE=system`) together with `c/cascabel_sqlite.c`, then `rattle link --unproved --foreign-stack 1048576 --image image`. `MODE=dev` (default), `baseline` or `o3`. Unproved: no verdict. `self-check: all passed (7257 checks)` (last run 2026-12-19). |
+| `scripts/build-ffi.sh` | The full Rattle route with `--feature db_sqlite/sqlite`: per-crate `interface`, `codegen-interface`, `bodies` and `object`, then `rattle imports`, `cc` of the image (`SQLITE=amalgamation`, the default, or `SQLITE=system`) together with `c/cascabel_sqlite.c`, then `rattle link --unproved --foreign-stack 1048576 --image image`. `MODE=dev` (default), `baseline` or `o3`. Unproved: no verdict. `self-check: all passed (7275 checks)` (last run 2026-12-21). |
 | `scripts/fetch-sqlite.sh` | Fetches the amalgamation (default 3.55.0) and checks the size and SHA3-256 that sqlite.org publishes, into `vendor/` (git-ignored) or a given folder. The Bazel targets need it in `vendor/`. |
 | `scripts/verdict-report.sh` | Builds `//db/sqlite:db_sqlite`, `//db/query:db_query`, `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, checks the verdict's axiom inventory against `axioms.bzl` (26 per-function paths, no wildcard, no logical axiom), runs both verified executables and writes `VERDICT.txt`. `--check` fails if `VERDICT.txt` or `verdict/sqlite_verdict.verdict.axioms` is stale. |
 | `BUILD.bazel` | `rattle_library` (proved, `const_eval = True`) with `crate_features = ["sqlite"]` and `cc_deps = [":sqlite3_c"]`; `:sqlite3_c` is the amalgamation plus `c/cascabel_sqlite.c`. `verdict/` and `check/` hold the two conditional-verdict binaries. |
@@ -149,8 +149,8 @@ See `PROOF-STATUS.md` for what is proved and `RATTLE-COMPILE.md` for the first u
 > **Superseded in part (2026-12-19).** The list below is the record of the first, unproved
 > builds. The crate is now proved under Bazel, and two programs that link it get conditional
 > verdicts: see `PROOF-STATUS.md`, `VERDICT.txt` and `../../docs/sqlite-verification.md`. The
-> self-check count is now 7257 with SQLite (6963 then; the base commit of this change already
-> gave 7257), 6811 with MemBackend only.
+> self-check count is now 7275 with SQLite (6963 then; 7257 before the WAL backup and
+> restore regression), 6811 with MemBackend only.
 
 What was run, and with what:
 

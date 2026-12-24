@@ -4,7 +4,7 @@
 > `src/ffi.rs` became `src/ffi.rt` with a contract on every import, every SQLite call goes through
 > `c/cascabel_sqlite.c` over checked handle ids (which every image must now contain), and the crate is
 > proved under Bazel with conditional verdicts for `verdict/` and `check/`. The self-check count
-> is now 7257 with SQLite (6811 MemBackend only). See PROOF-STATUS.md and
+> is now 7275 with SQLite (6811 MemBackend only). See PROOF-STATUS.md and
 > ../../docs/sqlite-verification.md.
 
 Compiler: `$RATTLE_CHECKOUT/build/rattle` (the final bootstrap compiler), with

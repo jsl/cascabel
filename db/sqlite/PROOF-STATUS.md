@@ -7,12 +7,15 @@ for the axioms and the trusted computing base.
 |---|---|---|
 | Crate theorem | `bazel build //db/sqlite:db_sqlite` | passes. No `unproved`, no `proved = False`, no axiom, no hole. |
 | Minimal app, conditional verdict | `bazel build //db/sqlite/verdict:sqlite_verdict` | passes; conditional on the 26 axioms of `axioms.bzl` (`verdict/sqlite_verdict.verdict.axioms`). The executable prints `sqlite_verdict: SQLite 3.55.0, tag 1 = "verdict-1"`. |
-| Self-check, conditional verdict | `bazel build //db/sqlite/check:check`, `bazel run //db/sqlite/check:check` | passes; same 26 axioms; `self-check: all passed (7257 checks)`. |
-| Unproved, system SQLite 3.45.1 | `SQLITE=system scripts/build-ffi.sh` | 7257 checks pass |
-| Unproved, amalgamation 3.55.0 | `scripts/build-ffi.sh` | 7257 checks pass |
+| Self-check, conditional verdict | `bazel build //db/sqlite/check:check`, `bazel run //db/sqlite/check:check` | passes; same 26 axioms; `self-check: all passed (7275 checks)`. |
+| Unproved, system SQLite 3.45.1 | `SQLITE=system scripts/build-ffi.sh` | 7275 checks pass |
+| Unproved, amalgamation 3.55.0 | `scripts/build-ffi.sh` | 7275 checks pass |
 | Unproved, MemBackend only | `scripts/build-unproved.sh` | 6811 checks pass |
-| rustc proxy | `scripts/rustc-check.sh` | 7257 checks pass |
+| rustc proxy | `scripts/rustc-check.sh` | 7275 checks pass |
 | C side, adversarial | `scripts/shim-test.sh` | 2004 checks pass under ASan + UBSan and under TSan |
+
+The self-check rows were rerun on 2026-12-21, after the WAL backup and restore regression added
+18 checks (7257 before).
 
 All Bazel targets need `vendor/sqlite3.c` (`scripts/fetch-sqlite.sh`).
 
