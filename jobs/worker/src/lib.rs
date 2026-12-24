@@ -25,8 +25,9 @@ mod worker;
 
 pub use cascabel_jobs as pure;
 pub use cascabel_jobs::{
-    Backoff, Claim, Cron, FailReason, Field, JobDecl, JobError, Payload, Schedule, ScheduleEntry, Settled, Unique,
-    MAX_KEY_BYTES, MAX_PARCEL_BYTES, MIN_KEY_BYTES,
+    scoped_key_bytes, valid_local_key, Backoff, Claim, Cron, FailReason, Field, JobDecl, JobError, Payload, Schedule,
+    ScheduleEntry, ScopedKeyError, Settled, Unique, MAX_KEY_BYTES, MAX_PARCEL_BYTES, MIN_KEY_BYTES, SCOPED_KEY_PREFIX,
+    SCOPED_KEY_SEP,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use describe::{describe_json, describe_markdown};

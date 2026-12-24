@@ -1,7 +1,7 @@
 # db_runtime
 
 The concurrent runtime of cascabel-db (DESIGN.md section 7). It runs one writer thread and N reader
-threads, and each thread owns one backend connection for its whole life. Bounded queues give
+threads, and each thread owns one backend connection, which it replaces if it breaks. Bounded queues give
 back-pressure, and tickets act as join handles. A write transaction is retried on `Busy` with
 exponential backoff, checked against the store rules before commit, and rolled back on any error.
 The crate is written in the Rust dialect (only `.rs` files). It uses only `std::sync::{Arc, Mutex,
@@ -40,6 +40,31 @@ let w: Db<_> = db.split();                                       // another writ
   unchanged. A failed rollback is ignored.
 - Reads: `Busy` is retried only at `begin`. `work` runs at most once, and the read transaction is
   always rolled back.
+- **Lost connections.** After each job the worker asks `Connection::is_broken()`. A broken
+  connection is dropped, and the next job opens a new one through the backend, which the pool keeps.
+  - A job is never rerun because its connection died. The caller gets the error.
+  - **An error from a commit whose reply was lost does not mean the commit failed.** The rows may
+    be there, or may still appear: after a reply timeout the old session can be finishing the
+    commit. Check inside the same `transaction` that would write them again, not with `read`: a
+    write transaction first takes the lock the old session holds.
+  - `transaction_reported` is `transaction_with` whose error also says whether COMMIT was tried and
+    whether the session was lost (`TxFailure`). Only `commit_tried == false` is certain to have
+    written nothing. It never reruns anything either.
+  - An idle session's loss is found by the next job on it, which fails. Later jobs reconnect.
+  - A worker without a connection fails its jobs with the last connect error, and their work never
+    starts. Attempts are spaced 10 ms to 1 s apart per worker, so recovery can lag the server by
+    up to a second, plus one attempt. A job that triggers an attempt waits for it.
+  - The PostgreSQL backend looks up its host name once. If a failover moves the name to another
+    address, restart the process.
+  - Readers share one queue. If some have reconnected and others cannot (the server is out of
+    connection slots, say), the ones without a connection still take jobs and fail them.
+  - Nothing sleeps between attempts. Once `shutdown` starts, a worker without a connection makes
+    at most one failed attempt, then fails the rest of its queue. If the attempt succeeds, the
+    queue runs normally. An attempt cannot be cut short: it lasts as long as the backend's
+    timeouts allow (PostgreSQL by default: 5 s per address to connect, 30 s for each reply).
+  - Opening the PostgreSQL writer creates the schema if it is missing, on a reconnect too.
+  - `is_broken` defaults to `false`. A backend that does not implement it, such as SQLite, is
+    never reconnected.
 - **Deadlock (documented, not detected):** calling `db.transaction` (or waiting on a write ticket)
   from inside a transaction closure on the same `Db` deadlocks, because the single writer is busy
   running the closure. The same holds for reads when every reader is busy.
@@ -112,7 +137,7 @@ These tokio ideas are not used:
 | `scripts/integration-unproved.sh [RATTLE] [CHECKOUT] [OUT]` | **Real Rattle**, unproved. It builds and runs `integration/src/main.rs` over `../sqlite`'s `MemBackend`, compiled from its source as it stands. |
 | `scripts/proxy_strip.py SRC OUT` | The section-8 stripper. This crate is all `.rs`, so for this crate it only copies the files. |
 
-The self-check (`src/selfcheck.rs`, 92 checks) uses a scripted fake backend. The fake can return
+The self-check (`src/selfcheck.rs`, 149 checks) uses a scripted fake backend. The fake can return
 `Busy` a set number of times at `begin(Write)`, at `begin(Read)` or at commit, or on every k-th
 write begin. It has WAL-like snapshots and a single-writer rule. The checks cover:
 - queue FIFO order, bounds, close and drain, with 4 producers and 3 consumers checked by sum and
@@ -128,6 +153,8 @@ write begin. It has WAL-like snapshots and a single-writer rule. The checks cove
   `wait_timeout`;
 - shutdown: queued jobs finish, every later submit gives `Closed`, shutdown is idempotent, dropping
   the last handle closes every connection, and shutdown can be called from inside a job;
+- lost sessions: after a commit whose reply is lost, mid-work, while idle, and with the server
+  unreachable; recovery, no reruns, no duplicate rows, spaced attempts and prompt shutdown;
 - a stress run: 8 threads × 60 mixed operations over 4 readers, with every 7th write begin `Busy`,
   checked by the final count, distinct names and the transaction counter.
 

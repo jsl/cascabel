@@ -181,7 +181,9 @@ cannot downcast to `Db<B>` for a generic `B`), so it is left for the jobs owners
 
 - One **writer** thread owns the single read-write connection; writes are strictly FIFO through
   a bounded queue. `N` **reader** threads (default: available parallelism) own read-only
-  connections and share one injector queue. Each connection lives on one thread for its life.
+  connections and share one injector queue. Each connection lives on one thread for its life. If
+  it breaks (a lost PostgreSQL session), that thread opens another between jobs and never reruns
+  the job that failed: see [runtime/README.md](runtime/README.md).
 - `transaction(f)`: `begin(Write)` (BEGIN IMMEDIATE, so contention shows at begin) → `f` →
   store rules → `commit`. On `Busy`: roll back, exponential backoff, rerun `f`. Any other error,
   including a failed store rule, rolls back and is returned.

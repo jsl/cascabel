@@ -5,7 +5,7 @@
 //!
 //! `self_check()` returns one line per FAILED check; empty means all passed.
 
-use crate::{backoff_ms, ticket, BoundedQueue, Db, PoolConfig, RetryPolicy, Ticket, TxError};
+use crate::{backoff_ms, ticket, BoundedQueue, Db, PoolConfig, RetryPolicy, Ticket, TxError, TxFailure};
 use db_query::{
     describe, Backend, Col, Connection, DbError, Filter, MigratePolicy, OpenMode, Outcome, Statement, StoreRule,
     TxMode,
@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------------------
 // Bookkeeping
@@ -115,6 +115,23 @@ struct FakeDb {
     commits: u64,
     rollbacks: u64,
     conns_dropped: u64,
+    // Lost sessions: a connection opened in an earlier epoch is dead for good.
+    epoch: u64,
+    down: bool,              // connect is refused
+    lose_commit_reply: bool, // the next write commit is applied, then every session is lost
+    refuse_commit: bool,     // the next write commit is refused and rolled back; the session stays
+    lose_at_begin: bool,     // every begin loses its session: connects succeed, no work does
+    connects: u64,
+    refused: u64,
+    most_open: u64,
+}
+
+impl FakeDb {
+    /// The server ends every session; an open write transaction is rolled back there.
+    fn lose_sessions(&mut self) {
+        self.epoch += 1;
+        self.writer_active = false;
+    }
 }
 
 #[derive(Clone)]
@@ -137,6 +154,14 @@ impl FakeBackend {
                 commits: 0,
                 rollbacks: 0,
                 conns_dropped: 0,
+                epoch: 0,
+                down: false,
+                lose_commit_reply: false,
+                refuse_commit: false,
+                lose_at_begin: false,
+                connects: 0,
+                refused: 0,
+                most_open: 0,
             })),
         }
     }
@@ -150,13 +175,29 @@ struct FakeConn {
     db: Arc<Mutex<FakeDb>>,
     mode: OpenMode,
     tx: Option<(TxMode, Tables)>,
+    epoch: u64,
+}
+
+impl FakeConn {
+    fn lost(&self) -> bool {
+        self.db.lock().unwrap().epoch != self.epoch
+    }
+    fn alive(&self) -> Result<(), DbError> {
+        if self.lost() { Err(session_lost()) } else { Ok(()) }
+    }
+}
+
+fn session_lost() -> DbError {
+    DbError::Io(String::from("the database connection is broken"))
 }
 
 impl Drop for FakeConn {
     fn drop(&mut self) {
         let mut db = self.db.lock().unwrap();
         if let Some((TxMode::Write, _)) = self.tx {
-            db.writer_active = false;
+            if db.epoch == self.epoch {
+                db.writer_active = false;
+            }
         }
         db.conns_dropped += 1;
     }
@@ -165,7 +206,17 @@ impl Drop for FakeConn {
 impl Backend for FakeBackend {
     type Conn = FakeConn;
     fn connect(&self, mode: OpenMode) -> Result<FakeConn, DbError> {
-        Ok(FakeConn { db: self.db.clone(), mode, tx: None })
+        let mut db = self.db.lock().unwrap();
+        if db.down {
+            db.refused += 1;
+            return Err(DbError::Io(String::from("cannot connect to the database server")));
+        }
+        db.connects += 1;
+        let open = db.connects - db.conns_dropped;
+        if open > db.most_open {
+            db.most_open = open;
+        }
+        Ok(FakeConn { db: self.db.clone(), mode, tx: None, epoch: db.epoch })
     }
 }
 
@@ -293,6 +344,7 @@ fn run_query(tables: &Tables, statement: &Statement) -> Result<Vec<Vec<Value>>, 
 
 impl Connection for FakeConn {
     fn execute(&mut self, _schema: &Schema, statement: &Statement) -> Result<Outcome, DbError> {
+        self.alive()?;
         if !is_write(statement) {
             return Err(DbError::Misuse(String::from("execute with a query")));
         }
@@ -313,6 +365,7 @@ impl Connection for FakeConn {
     }
 
     fn query(&mut self, _schema: &Schema, statement: &Statement) -> Result<Vec<Vec<Value>>, DbError> {
+        self.alive()?;
         if is_write(statement) {
             return Err(DbError::Misuse(String::from("query with a write")));
         }
@@ -329,7 +382,12 @@ impl Connection for FakeConn {
         if self.tx.is_some() {
             return Err(DbError::Misuse(String::from("begin inside a transaction")));
         }
+        self.alive()?;
         let mut db = self.db.lock().unwrap();
+        if db.lose_at_begin {
+            db.lose_sessions();
+            return Err(session_lost());
+        }
         match mode {
             TxMode::Read => {
                 db.read_begins += 1;
@@ -362,6 +420,10 @@ impl Connection for FakeConn {
     }
 
     fn commit(&mut self) -> Result<(), DbError> {
+        if self.lost() {
+            self.tx = None;
+            return Err(session_lost());
+        }
         let mut db = self.db.lock().unwrap();
         match self.tx.take() {
             None => Err(DbError::Misuse(String::from("commit outside a transaction"))),
@@ -370,6 +432,11 @@ impl Connection for FakeConn {
                 Ok(())
             }
             Some((TxMode::Write, tables)) => {
+                if db.refuse_commit {
+                    db.refuse_commit = false;
+                    db.writer_active = false;
+                    return Err(DbError::Io(String::from("disk full")));
+                }
                 if db.busy_commits > 0 {
                     db.busy_commits -= 1;
                     // As SQLite: a Busy commit leaves the transaction open.
@@ -379,12 +446,21 @@ impl Connection for FakeConn {
                 db.committed = tables;
                 db.writer_active = false;
                 db.commits += 1;
+                if db.lose_commit_reply {
+                    db.lose_commit_reply = false;
+                    db.lose_sessions();
+                    return Err(session_lost());
+                }
                 Ok(())
             }
         }
     }
 
     fn rollback(&mut self) -> Result<(), DbError> {
+        if self.lost() {
+            self.tx = None;
+            return Err(session_lost());
+        }
         let mut db = self.db.lock().unwrap();
         match self.tx.take() {
             None => Err(DbError::Misuse(String::from("rollback outside a transaction"))),
@@ -400,6 +476,10 @@ impl Connection for FakeConn {
 
     fn in_transaction(&self) -> bool {
         self.tx.is_some()
+    }
+
+    fn is_broken(&self) -> bool {
+        self.lost()
     }
 }
 
@@ -1034,6 +1114,308 @@ fn check_shutdown(c: &mut Checks) {
     }
 }
 
+fn item_names(db: &Db<FakeBackend>) -> Result<Vec<String>, DbError> {
+    db.read(|tx| {
+        let rows = tx.select(&db_query::Select { entity: ITEM, filter: Filter::All, order: Vec::new(), limit: None, offset: 0 })?;
+        Ok(rows.iter().map(|r| match r.values().first() {
+            Some(Value::Text(s)) => s.clone(),
+            _ => String::new(),
+        }).collect())
+    })
+}
+
+/// Repeats `attempt` for up to 5 s, which leaves room for a bounded backoff. Each repeat is a
+/// new job from the caller; the pool itself must never rerun one.
+fn within_5s<R>(mut attempt: impl FnMut() -> Result<R, DbError>) -> Result<R, DbError> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let result = attempt();
+        if result.is_ok() || Instant::now() >= deadline {
+            return result;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Lost sessions: the pool must open new ones between jobs, without rerunning any job.
+fn check_reconnect(c: &mut Checks) {
+    let backend = FakeBackend::new();
+    let mut db = match open(&backend, Vec::new(), config(1, 64, 4)) {
+        Some(db) => db,
+        None => {
+            c.check("reconnect: open", false);
+            return;
+        }
+    };
+    c.check("reconnect: write and read before the loss", insert_named(&mut db, "a").is_ok() && matches!(count_items(&db), Ok(1)));
+
+    // Ordinary errors, even an Io the work makes up, leave the session alone.
+    let _ = db.transaction(|_tx| Err::<(), DbError>(DbError::Io(String::from("the work's own"))));
+    let _ = db.read(|_tx| Err::<(), DbError>(DbError::Timeout));
+    c.check("reconnect: ordinary errors keep both sessions", count_items(&db).is_ok() && backend.with(|d| d.connects == 2 && d.conns_dropped == 0));
+
+    // COMMIT is applied, its reply is lost with every session: unknown to the caller, one run.
+    backend.with(|d| d.lose_commit_reply = true);
+    let runs = Arc::new(AtomicUsize::new(0));
+    let row = item_row(db.schema(), "b");
+    let seen = runs.clone();
+    let lost = db.transaction(move |tx| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        match &row {
+            Some(row) => tx.insert(row),
+            None => Err(DbError::Misuse(String::from("row"))),
+        }
+    });
+    c.check_detail("reconnect: a lost commit reply is the session's error", matches!(&lost, Err(DbError::Io(m)) if m == "the database connection is broken"), err_text(&lost));
+
+    // The reader's idle session died too. The read that finds out fails, and does not run.
+    let read_runs = Arc::new(AtomicUsize::new(0));
+    let seen = read_runs.clone();
+    let first = db.read(move |tx| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        tx.count(ITEM, Filter::All)
+    });
+    c.check("reconnect: the read that finds the loss fails unrun", first.is_err() && read_runs.load(Ordering::SeqCst) == 0);
+
+    // Control: the server is fine, so a new pool on the same backend works.
+    if let Some(fresh) = open(&backend, Vec::new(), config(1, 4, 4)) {
+        c.check("reconnect: control, a new pool reads", matches!(count_items(&fresh), Ok(2)));
+    } else {
+        c.check("reconnect: control, a new pool opens", false);
+    }
+
+    // The control pool is closed. From here only this pool's two workers hold sessions.
+    backend.with(|d| d.most_open = 0);
+    let n = within_5s(|| count_items(&db));
+    c.check_detail("reconnect: the same pool reads again", matches!(n, Ok(2)), err_text(&n));
+    let w = within_5s(|| insert_named(&mut db, "c"));
+    c.check_detail("reconnect: the same pool writes again", w.is_ok(), err_text(&w));
+    c.check("reconnect: the lost commit's work ran once", runs.load(Ordering::SeqCst) == 1);
+    let names = item_names(&db);
+    c.check_detail("reconnect: every row is there once", matches!(&names, Ok(v) if *v == vec!["a", "b", "c"]), err_text(&names));
+
+    // A session lost in the middle of the work: rolled back by the server, not rerun.
+    let runs = Arc::new(AtomicUsize::new(0));
+    let seen = runs.clone();
+    let row = item_row(db.schema(), "never");
+    let kill = backend.clone();
+    let cut = db.transaction(move |tx| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        if let Some(row) = &row {
+            tx.insert(row)?;
+        }
+        kill.with(|d| d.lose_sessions());
+        tx.count(ITEM, Filter::All)
+    });
+    c.check("reconnect: a session lost mid-work fails, work ran once", cut.is_err() && runs.load(Ordering::SeqCst) == 1);
+    let n = within_5s(|| count_items(&db));
+    c.check_detail("reconnect: its insert is gone", matches!(n, Ok(3)), err_text(&n));
+
+    // The server is unreachable: jobs fail promptly and unrun, attempts are spaced out.
+    backend.with(|d| {
+        d.down = true;
+        d.lose_sessions();
+    });
+    let runs = Arc::new(AtomicUsize::new(0));
+    let started = Instant::now();
+    let mut failed = 0;
+    for _ in 0..300 {
+        let seen = runs.clone();
+        let r = db.read(move |tx| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            tx.count(ITEM, Filter::All)
+        });
+        if r.is_err() {
+            failed += 1;
+        }
+    }
+    c.check("reconnect: every read fails while the server is down, none runs", failed == 300 && runs.load(Ordering::SeqCst) == 0);
+    c.check("reconnect: failing is prompt", started.elapsed() < Duration::from_secs(2));
+    let refused = backend.with(|d| d.refused);
+    c.check_detail("reconnect: attempts are spaced out", refused < 30, refused.to_string());
+    // All 300 reads can end within the first wait of 10 ms, so go on until an attempt is due.
+    let due = Instant::now();
+    while backend.with(|d| d.refused) == 0 && due.elapsed() < Duration::from_secs(5) {
+        let _ = count_items(&db);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    c.check("reconnect: an attempt is made while the server is down", backend.with(|d| d.refused) >= 1);
+    let w = insert_named(&mut db, "unsent");
+    c.check("reconnect: a write fails while the server is down", w.is_err());
+    backend.with(|d| d.down = false);
+    let w = within_5s(|| insert_named(&mut db, "d"));
+    let n = within_5s(|| count_items(&db));
+    c.check_detail("reconnect: recovers once the server is back", w.is_ok() && matches!(n, Ok(4)), err_text(&n));
+    let most = backend.with(|d| d.most_open);
+    c.check_detail("reconnect: never more sessions than workers", most == 2, most.to_string());
+
+    // Sessions that open but die at once must be spaced out too.
+    let before = backend.with(|d| {
+        d.lose_at_begin = true;
+        d.connects
+    });
+    for _ in 0..300 {
+        let _ = count_items(&db);
+    }
+    let opened = backend.with(|d| {
+        d.lose_at_begin = false;
+        d.connects - before
+    });
+    c.check_detail("reconnect: sessions that die at once are spaced out", opened >= 1 && opened < 30, opened.to_string());
+    let n = within_5s(|| count_items(&db));
+    c.check_detail("reconnect: and the pool recovers from them", matches!(n, Ok(4)), err_text(&n));
+    db.shutdown();
+    c.check("reconnect: shutdown closes every session", backend.with(|d| d.connects == d.conns_dropped));
+}
+
+/// Captured by a job so that dropping the job, run or refused, takes 1 ms.
+struct SlowDrop;
+
+impl Drop for SlowDrop {
+    fn drop(&mut self) {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn no_items(conn: &mut FakeConn, schema: &Schema) -> Result<bool, DbError> {
+    Ok(db_query::store::count(conn, schema, ITEM, Filter::All)? == 0)
+}
+
+/// `transaction_reported`: (commit_tried, session_lost) for each way to fail.
+fn check_reported(c: &mut Checks) {
+    let backend = FakeBackend::new();
+    let rules = vec![StoreRule { name: String::from("no_items"), holds: no_items }];
+    let mut db = match open(&backend, rules, config(1, 64, 2)) {
+        Some(db) => db,
+        None => {
+            c.check("reported: open", false);
+            return;
+        }
+    };
+    type Seen = Result<(), (bool, bool)>;
+    fn seen(r: Result<(), TxFailure<DbError>>) -> Seen {
+        r.map_err(|f| (f.commit_tried, f.session_lost))
+    }
+    let ok = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: success", ok == Ok(()));
+    let own = seen(db.transaction_reported(|_tx| Err::<(), DbError>(DbError::Io(String::from("the work's own")))));
+    c.check("reported: the work's own Io is a rollback on a working session", own == Err((false, false)));
+    let row = item_row(db.schema(), "x");
+    let rule = seen(db.transaction_reported(move |tx| match &row {
+        Some(row) => tx.insert(row).map(|_| ()),
+        None => Err(DbError::Misuse(String::from("row"))),
+    }));
+    c.check("reported: a broken store rule is a rollback before COMMIT", rule == Err((false, false)));
+    backend.with(|d| d.busy_commits = 2);
+    let busy = db.transaction_reported(|_tx| Ok::<(), DbError>(()));
+    c.check("reported: Busy at COMMIT did not commit", matches!(&busy, Err(f) if matches!(f.error, DbError::Busy)) && seen(busy) == Err((false, false)));
+    backend.with(|d| d.refuse_commit = true);
+    let refused = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: a COMMIT refused on a working session", refused == Err((true, false)));
+    let kill = backend.clone();
+    let body = seen(db.transaction_reported(move |tx| {
+        kill.with(|d| d.lose_sessions());
+        tx.count(ITEM, Filter::All).map(|_| ())
+    }));
+    c.check("reported: a session lost in the work never committed", body == Err((false, true)));
+    let _ = within_5s(|| db.transaction(|_tx| Ok(())));
+    backend.with(|d| d.lose_sessions());
+    let begin = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: a session lost before BEGIN never committed", begin == Err((false, true)));
+    let _ = within_5s(|| db.transaction(|_tx| Ok(())));
+    // The first attempt's own error is `Busy`; the second fails at BEGIN, without running the work.
+    let kill = backend.clone();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let ran = runs.clone();
+    let later = db.transaction_reported(move |_tx| {
+        ran.fetch_add(1, Ordering::SeqCst);
+        kill.with(|d| d.lose_sessions());
+        Err::<(), DbError>(DbError::Busy)
+    });
+    c.check("reported: the error is the last attempt's, not one kept from before",
+        matches!(&later, Err(f) if matches!(f.error, DbError::Io(_)) && !f.commit_tried && f.session_lost) && runs.load(Ordering::SeqCst) == 1);
+    let _ = within_5s(|| db.transaction(|_tx| Ok(())));
+    let own = db.transaction_reported(|_tx| Err::<(), DbError>(DbError::Busy));
+    c.check("reported: the work's own Busy in the last attempt", matches!(&own, Err(f) if matches!(f.error, DbError::Busy) && !f.commit_tried && !f.session_lost));
+    // The same when the second attempt fails in a store rule or at COMMIT, after the work succeeded.
+    for (rule, want) in [(true, (false, false)), (false, (true, false))] {
+        backend.with(|d| d.refuse_commit = !rule);
+        let row = item_row(db.schema(), "x");
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ran = runs.clone();
+        let later = db.transaction_reported(move |tx| {
+            if ran.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(DbError::Busy);
+            }
+            match &row {
+                Some(row) if rule => tx.insert(row).map(|_| ()),
+                _ => Ok(()),
+            }
+        });
+        c.check("reported: after a Busy attempt, the rule's or the commit's own error",
+            matches!(&later, Err(f) if !matches!(f.error, DbError::Busy)) && seen(later) == Err(want) && runs.load(Ordering::SeqCst) == 2);
+    }
+    backend.with(|d| d.lose_commit_reply = true);
+    let reply = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: a session lost at COMMIT is unknown", reply == Err((true, true)));
+    backend.with(|d| d.down = true);
+    let down = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: without a connection nothing committed", down == Err((false, true)));
+    db.shutdown();
+    let closed = seen(db.transaction_reported(|_tx| Ok::<(), DbError>(())));
+    c.check("reported: a closed pool claims nothing", closed == Err((true, true)));
+}
+
+/// Shutdown with queued jobs while the server is unreachable: prompt, and no ticket hangs.
+fn check_reconnect_shutdown(c: &mut Checks) {
+    let backend = FakeBackend::new();
+    let mut db = match open(&backend, Vec::new(), config(1, 64, 4)) {
+        Some(db) => db,
+        None => {
+            c.check("reconnect shutdown: open", false);
+            return;
+        }
+    };
+    let gate = Gate::new();
+    let held = gate.clone();
+    let first = db.submit_transaction(move |tx| {
+        held.enter_and_wait();
+        tx.count(ITEM, Filter::All)
+    });
+    gate.wait_started();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let mut queued = Vec::new();
+    // Draining these takes longer than the first waits (10, 20 ms), so a pool that went on
+    // reconnecting while it shuts down would make several attempts.
+    for _ in 0..60 {
+        let seen = runs.clone();
+        let slow = SlowDrop;
+        queued.push(db.submit_transaction(move |_tx| {
+            let _held = &slow;
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }));
+    }
+    backend.with(|d| {
+        d.down = true;
+        d.lose_sessions();
+    });
+    let started = Instant::now();
+    gate.open();
+    db.shutdown();
+    c.check("reconnect shutdown: prompt while the server is down", started.elapsed() < Duration::from_secs(2));
+    let mut resolved = first.is_ready();
+    let mut errors = first.wait().is_err();
+    for t in queued {
+        resolved &= t.is_ready();
+        errors &= t.wait().is_err();
+    }
+    c.check("reconnect shutdown: every ticket resolved to an error", resolved && errors);
+    c.check("reconnect shutdown: no queued work ran", runs.load(Ordering::SeqCst) == 0);
+    let refused = backend.with(|d| d.refused);
+    c.check_detail("reconnect shutdown: exactly one more attempt", refused == 1, refused.to_string());
+}
+
 fn check_stress(c: &mut Checks) {
     const THREADS: usize = 8;
     const OPS: usize = 60;
@@ -1140,6 +1522,9 @@ fn run() -> Checks {
     check_rollback_and_rules(&mut c);
     check_back_pressure(&mut c);
     check_shutdown(&mut c);
+    check_reconnect(&mut c);
+    check_reconnect_shutdown(&mut c);
+    check_reported(&mut c);
     check_stress(&mut c);
     c
 }

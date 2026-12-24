@@ -1,9 +1,10 @@
 //! The pool: one writer connection and N read-only connections, each owned by its own
-//! thread for its whole life (the sqlx-sqlite worker shape). A bounded FIFO queue feeds the
-//! writer; one shared injector queue feeds all readers. Callers get a `Ticket` per job.
+//! thread (the sqlx-sqlite worker shape). A bounded FIFO queue feeds the writer; one shared
+//! injector queue feeds all readers. Callers get a `Ticket` per job. A worker whose connection
+//! breaks opens a new one between jobs (`Session`); it never reruns a job because of that.
 
 use crate::queue::BoundedQueue;
-use crate::retry::{default_retry, RetryPolicy};
+use crate::retry::{backoff_ms, default_retry, RetryPolicy};
 use crate::ticket::{ticket, Reply, Ticket};
 use crate::tx::{run_read, run_write, ReadTx, WriteTx};
 use db_query::{Backend, Connection, DbError, MigratePolicy, OpenMode, Step, StoreRule};
@@ -12,6 +13,7 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// An error a transaction can abort with (`Db::transaction_with`): it can be made from a
 /// `DbError`, and says which `DbError` it is, if it is one, so `Busy` is still retried.
@@ -23,6 +25,28 @@ impl TxError for DbError {
     fn database(&self) -> Option<&DbError> {
         Some(self)
     }
+}
+
+/// How a write transaction failed (`Db::transaction_reported`): its error, and what is known
+/// about whether it committed.
+///
+/// | `commit_tried` | `session_lost` | |
+/// |---|---|---|
+/// | false | false | Rolled back, on a session that still works. |
+/// | false | true | Never committed: the session was lost, or could not be opened, before COMMIT. |
+/// | true | true | **Unknown**: the session was lost during COMMIT, which may have taken effect. |
+/// | true | false | COMMIT failed on a session that still works. What that means is the backend's to say: SQLite and PostgreSQL rolled back. |
+///
+/// `session_lost` is `Connection::is_broken`, so for a backend that does not implement it it is
+/// false even after a loss, and a failed COMMIT then says nothing about whether it applied.
+/// `Busy` is always reported with `commit_tried` false, also when COMMIT itself returned it: a
+/// backend must return it only when the transaction did not commit, as `transaction` has always
+/// relied on to rerun it. If the pool closes before it answers, both are true, also for work that
+/// never started. So read them as what can be excluded, not as a record of what happened.
+pub struct TxFailure<E> {
+    pub error: E,
+    pub commit_tried: bool,
+    pub session_lost: bool,
 }
 
 fn put<E>(slot: &Mutex<Option<E>>, value: Option<E>) {
@@ -71,8 +95,9 @@ pub struct PoolStats {
     pub write_queue: usize,
 }
 
-/// A unit of work for a worker thread. It also fills its ticket.
-type Job<C> = Box<dyn FnOnce(&mut C, &Schema, &[StoreRule<C>]) + Send>;
+/// A unit of work for a worker thread. It also fills its ticket. Given an error instead of a
+/// connection, it answers with that error and its work never starts.
+type Job<C> = Box<dyn FnOnce(Result<&mut C, DbError>, &Schema, &[StoreRule<C>]) + Send>;
 
 struct Counters {
     reads: AtomicU64,
@@ -176,34 +201,116 @@ impl<C: Connection> Drop for WorkerExit<C> {
     }
 }
 
-fn worker_loop<C: Connection>(mut conn: C, inner: Arc<Inner<C>>, writer: bool) {
+/// The wait after a failed reconnection: 10 ms, doubling to 1 s. `max_attempts` is unused: a
+/// worker keeps trying for as long as jobs arrive.
+const RECONNECT: RetryPolicy = RetryPolicy { max_attempts: 0, base_delay_ms: 10, max_delay_ms: 1000 };
+
+/// A worker's connection, and what it needs to replace it. Nothing here sleeps: a worker whose
+/// next attempt is not due yet answers its jobs with the last error and goes back to the queue,
+/// so a lost server neither fills the queues nor holds up `shutdown`.
+struct Session<B: Backend> {
+    backend: Arc<B>,
+    mode: OpenMode,
+    /// None after a loss. The broken connection is dropped before the next one is opened, so a
+    /// worker never holds two.
+    conn: Option<B::Conn>,
+    /// A job has left the current connection working. A loss then starts the backoff afresh.
+    proven: bool,
+    /// Reconnections in a row that failed, or whose connection broke in its first job.
+    failures: u32,
+    retry_at: Option<Instant>,
+    error: DbError,
+}
+
+impl<B: Backend> Session<B> {
+    fn new(backend: Arc<B>, mode: OpenMode, conn: B::Conn) -> Session<B> {
+        Session { backend, mode, conn: Some(conn), proven: true, failures: 0, retry_at: None, error: DbError::Closed }
+    }
+
+    fn postpone(&mut self, error: DbError) {
+        let wait = Duration::from_millis(backoff_ms(&RECONNECT, self.failures));
+        self.failures = self.failures.saturating_add(1);
+        self.retry_at = Instant::now().checked_add(wait);
+        self.error = error;
+    }
+
+    /// The connection for the next job, opened now if the last one broke and an attempt is due.
+    /// Once the queue is closed, a failed attempt is the last: the rest of the queue drains.
+    fn ready(&mut self, closing: bool) -> Result<&mut B::Conn, DbError> {
+        if self.conn.is_none() {
+            let early = match self.retry_at {
+                Some(at) => closing || Instant::now() < at,
+                None => false,
+            };
+            if early {
+                return Err(self.error.clone());
+            }
+            match self.backend.connect(self.mode) {
+                Ok(conn) => {
+                    self.conn = Some(conn);
+                    self.proven = false;
+                }
+                Err(error) => self.postpone(error),
+            }
+        }
+        match &mut self.conn {
+            Some(conn) => Ok(conn),
+            None => Err(self.error.clone()),
+        }
+    }
+
+    /// After a job: ends a transaction it left open, and drops a connection that broke.
+    fn settle(&mut self) {
+        let broken = match &mut self.conn {
+            Some(conn) => {
+                if conn.in_transaction() {
+                    let _ = conn.rollback();
+                }
+                conn.is_broken()
+            }
+            None => return,
+        };
+        if broken {
+            self.conn = None;
+            if self.proven {
+                self.failures = 0;
+                self.retry_at = None;
+            } else {
+                self.postpone(DbError::Io(String::from("the database connection was lost; not reconnected yet")));
+            }
+        } else {
+            self.proven = true;
+        }
+    }
+}
+
+fn worker_loop<B: Backend>(mut session: Session<B>, inner: Arc<Inner<B::Conn>>, writer: bool) {
     let exit = WorkerExit { inner: inner.clone(), writer };
     loop {
-        let next = if writer { inner.write_queue.pop() } else { inner.read_queue.pop() };
-        let job = match next {
+        let queue = if writer { &inner.write_queue } else { &inner.read_queue };
+        let job = match queue.pop() {
             Some(job) => job,
             None => break,
         };
-        job(&mut conn, &inner.schema, &inner.rules);
-        if conn.in_transaction() {
-            let _ = conn.rollback();
-        }
+        let closing = session.conn.is_none() && queue.is_closed();
+        job(session.ready(closing), &inner.schema, &inner.rules);
+        session.settle();
     }
     drop(exit);
-    drop(conn);
+    drop(session);
 }
 
-fn spawn_worker<C: Connection>(
+fn spawn_worker<B: Backend>(
     name: String,
     stack_bytes: usize,
-    conn: C,
-    inner: Arc<Inner<C>>,
+    session: Session<B>,
+    inner: Arc<Inner<B::Conn>>,
     writer: bool,
 ) -> Result<JoinHandle<()>, DbError> {
     let spawned = thread::Builder::new()
         .name(name)
         .stack_size(stack_bytes)
-        .spawn(move || worker_loop(conn, inner, writer));
+        .spawn(move || worker_loop(session, inner, writer));
     match spawned {
         Ok(handle) => Ok(handle),
         Err(error) => Err(DbError::Io(error.to_string())),
@@ -220,11 +327,14 @@ where
     let (ticket, reply): (Ticket<R>, Reply<R>) = ticket();
     let retry = inner.retry;
     let counters = inner.counters.clone();
-    let job: Job<C> = Box::new(move |conn: &mut C, schema: &Schema, _rules: &[StoreRule<C>]| {
-        let result = run_read(conn, schema, &retry, &counters.retries, move |c: &mut C, s: &Schema| {
-            let mut tx = ReadTx::new(c, s);
-            work(&mut tx)
-        });
+    let job: Job<C> = Box::new(move |conn: Result<&mut C, DbError>, schema: &Schema, _rules: &[StoreRule<C>]| {
+        let result = match conn {
+            Ok(conn) => run_read(conn, schema, &retry, &counters.retries, move |c: &mut C, s: &Schema| {
+                let mut tx = ReadTx::new(c, s);
+                work(&mut tx)
+            }),
+            Err(error) => Err(error),
+        };
         counters.reads.fetch_add(1, Ordering::Relaxed);
         reply.send(result);
     });
@@ -274,10 +384,12 @@ fn stats_of<C: Connection>(inner: &Inner<C>) -> PoolStats {
 
 impl<B: Backend> Db<B> {
     /// Opens the writer connection first (it creates the database), then the readers, and starts
-    /// one thread per connection. Does not migrate. The returned `Db` is the pool's first write
+    /// one thread per connection. The pool keeps `backend` until its workers end, to replace a
+    /// connection that breaks (`Connection::is_broken`). Does not migrate. The returned `Db` is the pool's first write
     /// handle; start-up code keeps it (in the app state, for write handlers) and hands `split`
     /// copies to background workers and `reader` copies to code that only reads.
     pub fn open(backend: B, schema: Schema, rules: Vec<StoreRule<B::Conn>>, config: PoolConfig) -> Result<Db<B>, DbError> {
+        let backend = Arc::new(backend);
         let reader_count = if config.readers == 0 { 1 } else { config.readers };
         let writer = backend.connect(OpenMode::ReadWrite)?;
         let mut readers = Vec::new();
@@ -301,14 +413,14 @@ impl<B: Backend> Db<B> {
             handle: Arc::new(Handle { inner: inner.clone(), workers: Mutex::new(Vec::new()) }),
             backend: PhantomData,
         };
-        let writer_thread = spawn_worker(String::from("cascabel-db-writer"), config.stack_bytes, writer, inner.clone(), true);
+        let writer_thread = spawn_worker(String::from("cascabel-db-writer"), config.stack_bytes, Session::new(backend.clone(), OpenMode::ReadWrite, writer), inner.clone(), true);
         db.adopt(writer_thread)?;
         let mut index: usize = 0;
         for reader in readers {
             let mut name = String::from("cascabel-db-reader-");
             name.push_str(&index.to_string());
             index += 1;
-            let reader_thread = spawn_worker(name, config.stack_bytes, reader, inner.clone(), false);
+            let reader_thread = spawn_worker(name, config.stack_bytes, Session::new(backend.clone(), OpenMode::ReadOnly, reader), inner.clone(), false);
             db.adopt(reader_thread)?;
         }
         Ok(db)
@@ -354,9 +466,12 @@ impl<B: Backend> Db<B> {
         let (ticket, reply) = ticket();
         let retry = self.inner().retry;
         let counters = self.inner().counters.clone();
-        let job: Job<B::Conn> = Box::new(move |conn: &mut B::Conn, schema: &Schema, rules: &[StoreRule<B::Conn>]| {
+        let job: Job<B::Conn> = Box::new(move |conn: Result<&mut B::Conn, DbError>, schema: &Schema, rules: &[StoreRule<B::Conn>]| {
             let work = |c: &mut B::Conn, s: &Schema| db_query::store::migrate(c, s, policy);
-            let result = run_write(conn, schema, rules, &retry, &counters.retries, &work);
+            let result = match conn {
+                Ok(conn) => run_write(conn, schema, rules, &retry, &counters.retries, &|| (), &work).map_err(|(error, _)| error),
+                Err(error) => Err(error),
+            };
             counters.transactions.fetch_add(1, Ordering::Relaxed);
             reply.send(result);
         });
@@ -374,14 +489,45 @@ impl<B: Backend> Db<B> {
         let (ticket, reply): (Ticket<R>, Reply<R>) = ticket();
         let retry = self.inner().retry;
         let counters = self.inner().counters.clone();
-        let job: Job<B::Conn> = Box::new(move |conn: &mut B::Conn, schema: &Schema, rules: &[StoreRule<B::Conn>]| {
+        let job: Job<B::Conn> = Box::new(move |conn: Result<&mut B::Conn, DbError>, schema: &Schema, rules: &[StoreRule<B::Conn>]| {
             let attempt = |c: &mut B::Conn, s: &Schema| {
                 let mut tx = WriteTx::new(c, s);
                 work(&mut tx)
             };
-            let result = run_write(conn, schema, rules, &retry, &counters.retries, &attempt);
+            let result = match conn {
+                Ok(conn) => run_write(conn, schema, rules, &retry, &counters.retries, &|| (), &attempt).map_err(|(error, _)| error),
+                Err(error) => Err(error),
+            };
             counters.transactions.fetch_add(1, Ordering::Relaxed);
             reply.send(result);
+        });
+        (ticket, job)
+    }
+
+    /// As `write_job`, with the failure in full. `starting` runs before each attempt.
+    fn reported_job<R, S, F>(&self, starting: S, work: F) -> (Ticket<Result<R, TxFailure<DbError>>>, Job<B::Conn>)
+    where
+        R: Send + 'static,
+        S: Fn() + Send + 'static,
+        F: Fn(&mut WriteTx<B::Conn>) -> Result<R, DbError> + Send + 'static,
+    {
+        let (ticket, reply): (Ticket<Result<R, TxFailure<DbError>>>, Reply<Result<R, TxFailure<DbError>>>) = ticket();
+        let retry = self.inner().retry;
+        let counters = self.inner().counters.clone();
+        let job: Job<B::Conn> = Box::new(move |conn: Result<&mut B::Conn, DbError>, schema: &Schema, rules: &[StoreRule<B::Conn>]| {
+            let attempt = |c: &mut B::Conn, s: &Schema| {
+                let mut tx = WriteTx::new(c, s);
+                work(&mut tx)
+            };
+            let result = match conn {
+                Ok(conn) => match run_write(conn, schema, rules, &retry, &counters.retries, &starting, &attempt) {
+                    Ok(result) => Ok(result),
+                    Err((error, commit_tried)) => Err(TxFailure { error, commit_tried, session_lost: conn.is_broken() }),
+                },
+                Err(error) => Err(TxFailure { error, commit_tried: false, session_lost: true }),
+            };
+            counters.transactions.fetch_add(1, Ordering::Relaxed);
+            reply.send(Ok(result));
         });
         (ticket, job)
     }
@@ -397,6 +543,9 @@ impl<B: Backend> Db<B> {
 
     /// Runs `work` on the writer inside one Write transaction; commits on Ok once the store
     /// rules pass, rolls back on Err. Reruns `work` on Busy, so it must be re-runnable.
+    /// When the connection is lost during the commit, the error does not say whether the commit
+    /// took effect. The pool reconnects for later jobs but never reruns this one. To try again,
+    /// first check for the rows inside the new transaction (README, "Lost connections").
     /// Needs `&mut self`: the write capability (see the type's comment).
     ///
     /// Calling `transaction` (or `read` with a full reader pool) on the same `Db` from inside
@@ -419,14 +568,27 @@ impl<B: Backend> Db<B> {
         E: TxError,
         F: Fn(&mut WriteTx<B::Conn>) -> Result<R, E> + Send + 'static,
     {
+        self.transaction_reported(work).map_err(|failure| failure.error)
+    }
+
+    /// `transaction_with`, whose error also says whether the transaction can have committed
+    /// (`TxFailure`). For code that decides whether to run the work again: only a failure with
+    /// `commit_tried` false is certain to have written nothing. If the pool shuts down before
+    /// it answers, the error is `Closed` and the outcome is reported as unknown.
+    pub fn transaction_reported<R, E, F>(&mut self, work: F) -> Result<R, TxFailure<E>>
+    where
+        R: Send + 'static,
+        E: TxError,
+        F: Fn(&mut WriteTx<B::Conn>) -> Result<R, E> + Send + 'static,
+    {
         let held: Arc<Mutex<Option<E>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&held);
-        let result = self.transaction(move |tx| {
+        // An error kept from one attempt says nothing about the next, which can fail without
+        // running `work`: at `begin`, in the store rules or at the commit.
+        let stale = Arc::clone(&held);
+        let (ticket, job) = self.reported_job(move || put(&stale, None), move |tx| {
             match work(tx) {
-                Ok(r) => {
-                    put(&slot, None);
-                    Ok(r)
-                }
+                Ok(r) => Ok(r),
                 Err(e) => {
                     // The database error to roll back with: the error itself when it is one
                     // (so Busy is retried), else `Rule` with a fixed text; `e` is kept aside.
@@ -439,13 +601,19 @@ impl<B: Backend> Db<B> {
                 }
             }
         });
-        match result {
-            Ok(r) => Ok(r),
-            Err(db) => match take(&held) {
-                Some(e) => Err(e),
-                None => Err(E::from(db)),
-            },
+        if let Err(job) = self.inner().write_queue.push(job) {
+            drop(job);
         }
+        let failure = match ticket.wait() {
+            Ok(Ok(r)) => return Ok(r),
+            Ok(Err(failure)) => failure,
+            Err(error) => TxFailure { error, commit_tried: true, session_lost: true },
+        };
+        let error = match take(&held) {
+            Some(e) => e,
+            None => E::from(failure.error),
+        };
+        Err(TxFailure { error, commit_tried: failure.commit_tried, session_lost: failure.session_lost })
     }
 
     /// Queues a read; blocks only while the read queue is full (back-pressure).

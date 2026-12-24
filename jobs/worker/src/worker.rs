@@ -5,9 +5,9 @@ use crate::describe::{json_of, markdown_of};
 use crate::log::{JobEvent, JobLog};
 use crate::outbox::{Delivery, Key, OutboxDecl, Parcel, ParcelId};
 use crate::store::{db_error, from_db, Jobs, KindInfo};
-use cascabel_jobs::{Backoff, Claim, Cursor, Dispatch, FailReason, Job, JobDecl, JobError, Payload, ScheduleEntry, Settled};
+use cascabel_jobs::{after_failure, AfterFailure, Backoff, Claim, Cursor, Dispatch, FailReason, Failure, Job, JobDecl, JobError, Payload, ScheduleEntry, Settled};
 use db_query::{Backend, Connection, DbError};
-use db_runtime::{Db, DbReader, TxError, WriteTx};
+use db_runtime::{Db, DbReader, TxError, TxFailure, WriteTx};
 use db_schema::Schema;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -147,7 +147,9 @@ impl<B: Backend> WriteJobCx<B> {
     /// at all. `Ok((settled, r))`: committed; the handler returns `settled`. `Err((claim, e))`:
     /// nothing was written (the work failed, the transaction could not commit, or the lease
     /// was lost: `JobError::LeaseLost`), and the handler gets its claim back unused and decides
-    /// (`retry`, `fail`, ..). Refused, with the claim handed back and nothing run, for a claim
+    /// (`retry`, `fail`, ..). One exception: if the database session is lost during the commit
+    /// (`StoreFailed`), the commit may have taken effect; the job is then done and the handler's
+    /// decision is refused. Do not take it as proof that nothing was written. Refused, with the claim handed back and nothing run, for a claim
     /// that is not this job's, for a second call after a completion, and for
     /// `CommittedNotification` (all `StoreFailed`).
     ///
@@ -171,26 +173,44 @@ impl<B: Backend> WriteJobCx<B> {
         E: TxError,
         F: Fn(&mut WriteTx<B::Conn>) -> Result<R, E> + Send + 'static,
     {
+        self.complete_reported(claim, work).map_err(|(claim, why)| {
+            (claim, match why {
+                NotCompleted::Refused(e) => WriteJobError::Job(e),
+                NotCompleted::Tx(f) => match f.error {
+                    TxWrapError::Db(e) => WriteJobError::Job(from_db(e)),
+                    TxWrapError::App(e) => WriteJobError::App(e),
+                },
+            })
+        })
+    }
+
+    /// `complete_in_with`, with the transaction's failure in full.
+    fn complete_reported<R, E, F>(&mut self, claim: Claim, work: F) -> Result<(Settled, R), (Claim, NotCompleted<E>)>
+    where
+        R: Send + 'static,
+        E: TxError,
+        F: Fn(&mut WriteTx<B::Conn>) -> Result<R, E> + Send + 'static,
+    {
         if matches!(self.authority, JobAuthority::CommittedNotification) {
-            return Err((claim, WriteJobError::Job(JobError::StoreFailed)));
+            return Err((claim, NotCompleted::Refused(JobError::StoreFailed)));
         }
         if claim.id() != self.job_id || claim.attempt() != self.attempt || self.settled.is_some() {
-            return Err((claim, WriteJobError::Job(JobError::StoreFailed)));
+            return Err((claim, NotCompleted::Refused(JobError::StoreFailed)));
         }
         let now = match self.jobs.now() {
             Ok(n) => n,
-            Err(e) => return Err((claim, WriteJobError::Job(e))),
+            Err(e) => return Err((claim, NotCompleted::Refused(e))),
         };
         // The decision to store: a twin of the handler's claim, granted under the same token,
         // completed. The handler's own claim is completed only after the commit, so on
         // failure it gets it back unused.
         let decision = match Claim::granted(self.job_id, &self.leased, self.backoff) {
             Some(twin) => twin.complete(),
-            None => return Err((claim, WriteJobError::Job(JobError::LeaseLost))),
+            None => return Err((claim, NotCompleted::Refused(JobError::LeaseLost))),
         };
         let jobs = self.jobs.clone();
         let (id, attempt, parcel) = (self.job_id, self.attempt, self.parcel);
-        let res: Result<(R, u8), TxWrapError<E>> = self.db.transaction_with(move |tx| {
+        let res: Result<(R, u8), TxFailure<TxWrapError<E>>> = self.db.transaction_reported(move |tx| {
             jobs.ensure_lease(tx, id, attempt).map_err(db_error)?;
             let r = work(tx).map_err(TxWrapError::App)?;
             match jobs.settle_in(tx, &decision, parcel, now)? {
@@ -205,8 +225,7 @@ impl<B: Backend> WriteJobCx<B> {
                 self.settled = Some(state);
                 Ok((settled, r))
             }
-            Err(TxWrapError::Db(e)) => Err((claim, WriteJobError::Job(from_db(e)))),
-            Err(TxWrapError::App(e)) => Err((claim, WriteJobError::App(e))),
+            Err(failure) => Err((claim, NotCompleted::Tx(failure))),
         }
     }
 
@@ -235,6 +254,52 @@ impl<B: Backend> WriteJobCx<B> {
     }
 }
 
+/// Why `complete_reported` did not complete the job.
+enum NotCompleted<E> {
+    /// Before any transaction.
+    Refused(JobError),
+    Tx(TxFailure<TxWrapError<E>>),
+}
+
+/// What a failed `register_tx` transaction means for its job (`cascabel_jobs::after_failure`).
+fn judge(why: &NotCompleted<DbError>) -> AfterFailure {
+    let (error, commit_tried, session_lost) = match why {
+        NotCompleted::Refused(JobError::StoreBusy) | NotCompleted::Refused(JobError::LeaseLost) => return AfterFailure::Retry,
+        NotCompleted::Refused(_) => return AfterFailure::Fail,
+        NotCompleted::Tx(f) => match &f.error {
+            TxWrapError::Db(e) | TxWrapError::App(e) => (e, f.commit_tried, f.session_lost),
+        },
+    };
+    // The jobs API's own errors come through a transaction as their codes (`db_error`).
+    let is = |e: JobError| matches!(error, DbError::Rule(code) if code.as_str() == e.code());
+    after_failure(&Failure {
+        contended: matches!(error, DbError::Busy) || is(JobError::StoreBusy) || is(JobError::LeaseLost),
+        store_error: matches!(error, DbError::Io(_) | DbError::Timeout) || is(JobError::StoreFailed),
+        commit_tried,
+        session_lost,
+    })
+}
+
+/// What a writing handler's run already did about its job.
+#[derive(Clone, Copy)]
+enum Done {
+    /// Nothing: the worker stores the decision.
+    Nothing,
+    /// `complete_in` stored the completion: the job's new state.
+    Stored(u8),
+    /// Unknown: the session was lost during the commit. The worker stores nothing.
+    Unknown,
+}
+
+impl Done {
+    fn of(settled: Option<u8>) -> Done {
+        match settled {
+            Some(state) => Done::Stored(state),
+            None => Done::Nothing,
+        }
+    }
+}
+
 /// How a read-only kind's handler is run: on the job's payload, or (an outbox kind) on its parcel's
 /// id, key and stored body.
 enum Run<S> {
@@ -247,9 +312,9 @@ enum WriteRun<S, B: Backend> {
     ReadOnly(Run<S>),
     // A write-capable handler's runner makes the job's `WriteJobCx` itself (on a handle split
     // from the worker's), so the verified build sees the context's type made at `B`; it returns
-    // the decision and what `complete_in` stored, if anything.
-    WritePayload(Arc<dyn Fn(&S, &[u8], &mut Db<B>, &Jobs, Lease, Claim) -> (Settled, Option<u8>) + Send + Sync>),
-    WriteParcel(Arc<dyn Fn(&S, Key, &[u8], &mut Db<B>, &Jobs, Lease, Claim) -> (Settled, Option<u8>) + Send + Sync>),
+    // the decision and what became of the job in `complete_in`, if anything.
+    WritePayload(Arc<dyn Fn(&S, &[u8], &mut Db<B>, &Jobs, Lease, Claim) -> (Settled, Done) + Send + Sync>),
+    WriteParcel(Arc<dyn Fn(&S, Key, &[u8], &mut Db<B>, &Jobs, Lease, Claim) -> (Settled, Done) + Send + Sync>),
 }
 
 struct Handler<S> {
@@ -485,7 +550,7 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
         let mut info = KindInfo::of(decl);
         info.writes = true;
         let run = WriteRun::WritePayload(Arc::new(
-            move |state: &S, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Option<u8>) {
+            move |state: &S, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Done) {
                 match P::decode(bytes) {
                     Some(payload) => {
                         let mut cx = WriteJobCx {
@@ -501,9 +566,9 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
                             settled: None,
                         };
                         let decision = handler(state, payload, &mut cx, claim);
-                        (decision, cx.settled)
+                        (decision, Done::of(cx.settled))
                     }
-                    None => (claim.fail(FailReason::BadPayload), None),
+                    None => (claim.fail(FailReason::BadPayload), Done::Nothing),
                 }
             },
         ));
@@ -514,8 +579,14 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
     /// Registers a write-capable handler whose body runs inside one lease-verified `WriteTx`,
     /// the same transaction that completes the job (`WriteJobCx::complete_in`): `Ok(())`
     /// commits the rows and the job's `done` together. `Err(DbError::Busy)` or a lost lease
-    /// rolls back and retries (a lost lease's settle is then refused), other `Err(_)` rolls
-    /// back and fails permanently. `CommittedNotification` is refused.
+    /// rolls back and retries (a lost lease's settle is then refused). So does a database
+    /// session lost before the commit. If it is lost during the commit, whether that took
+    /// effect is unknown: nothing is stored and nothing is retried here. The job is done if it
+    /// did, and otherwise runs again when its lease expires. Every other `Err(_)`, an `Io` on a
+    /// session that still works included, rolls back and fails permanently. All of these keep
+    /// to the declared attempts. If the server is still down, so that the decision cannot be
+    /// stored either, the lease decides as after an unknown commit. `CommittedNotification` is
+    /// refused.
     pub fn register_tx<P: Payload + Any + Clone + Send + Sync + 'static>(
         mut self,
         decl: &JobDecl<P>,
@@ -526,7 +597,7 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
         let mut info = KindInfo::of(decl);
         info.writes = true;
         let run = WriteRun::WritePayload(Arc::new(
-            move |_state: &S, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Option<u8>) {
+            move |_state: &S, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Done) {
                 match P::decode(bytes) {
                     Some(payload) => {
                         let mut cx = WriteJobCx {
@@ -541,14 +612,17 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
                             parcel: lease.parcel,
                             settled: None,
                         };
-                        let decision = match cx.complete_in(claim, move |tx| handler(payload.clone(), tx)) {
-                            Ok((settled, ())) => settled,
-                            Err((claim, JobError::StoreBusy)) | Err((claim, JobError::LeaseLost)) => claim.retry(),
-                            Err((claim, _)) => claim.fail(FailReason::Permanent),
-                        };
-                        (decision, cx.settled)
+                        match cx.complete_reported(claim, move |tx| handler(payload.clone(), tx)) {
+                            Ok((settled, ())) => (settled, Done::of(cx.settled)),
+                            Err((claim, why)) => match judge(&why) {
+                                AfterFailure::Retry => (claim.retry(), Done::Nothing),
+                                AfterFailure::Fail => (claim.fail(FailReason::Permanent), Done::Nothing),
+                                // The claim must end in a decision; `Unknown` keeps it from being stored.
+                                AfterFailure::Leave => (claim.retry(), Done::Unknown),
+                            },
+                        }
                     }
-                    None => (claim.fail(FailReason::BadPayload), None),
+                    None => (claim.fail(FailReason::BadPayload), Done::Nothing),
                 }
             },
         ));
@@ -567,7 +641,7 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
         let mut info = decl.info();
         info.writes = true;
         let run = WriteRun::WriteParcel(Arc::new(
-            move |state: &S, key: Key, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Option<u8>) {
+            move |state: &S, key: Key, bytes: &[u8], db: &mut Db<B>, jobs: &Jobs, lease: Lease, claim: Claim| -> (Settled, Done) {
                 match (T::decode(bytes), lease.parcel) {
                     (Some(item), Some(parcel)) => {
                         let mut cx = WriteJobCx {
@@ -583,9 +657,9 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
                             settled: None,
                         };
                         let decision = sender(state, Delivery::new(parcel, key, item, lease.attempt), &mut cx, claim);
-                        (decision, cx.settled)
+                        (decision, Done::of(cx.settled))
                     }
-                    _ => (claim.fail(FailReason::BadPayload), None),
+                    _ => (claim.fail(FailReason::BadPayload), Done::Nothing),
                 }
             },
         ));
@@ -633,14 +707,14 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
         };
         let attempt = claim.attempt();
         let mut parcel: Option<i64> = None;
-        // What a writing handler's `complete_in` already stored.
-        let mut stored_in_job: Option<u8> = None;
+        // What a writing handler's `complete_in` already did.
+        let mut done = Done::Nothing;
         let decision = match self.handlers.iter().find(|h| h.info.name == leased.kind.name) {
             Some(h) => match &h.run {
                 WriteRun::ReadOnly(r) => run_readonly(r, db, jobs, state, leased.kind.name, leased.id, &leased.payload, &mut parcel, claim),
                 WriteRun::WritePayload(f) => {
                     let (decision, stored) = f(state, &leased.payload, db, jobs, Lease::of(&leased, attempt, None), claim);
-                    stored_in_job = stored;
+                    done = stored;
                     decision
                 }
                 WriteRun::WriteParcel(f) => match <ParcelId as Payload>::decode(&leased.payload) {
@@ -657,7 +731,7 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
                                 }
                                 Dispatch::Send => {
                                     let (decision, stored) = f(state, loaded.key, &loaded.body, db, jobs, Lease::of(&leased, attempt, Some(id)), claim);
-                                    stored_in_job = stored;
+                                    done = stored;
                                     decision
                                 }
                             },
@@ -667,9 +741,14 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
             },
             None => claim.retry(),
         };
-        let stored = match stored_in_job {
+        let stored = match done {
             // `complete_in` consumed the claim, so this decision is the completion it stored.
-            Some(state) if decision.id() == leased.id && decision.attempt() == attempt && decision.outcome() == 0 => Ok(state),
+            Done::Stored(state) if decision.id() == leased.id && decision.attempt() == attempt && decision.outcome() == 0 => Ok(state),
+            // Its lease decides: see `register_tx`.
+            Done::Unknown => {
+                jobs.log(JobEvent::StoreError { code: JobError::StoreFailed.code() });
+                Err(JobError::StoreFailed)
+            }
             _ => jobs.settle(db, leased.kind.name, decision, parcel),
         };
         Ok(Some(Ran { id: leased.id, kind: leased.kind.name, attempt, stored }))

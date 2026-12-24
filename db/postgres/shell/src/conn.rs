@@ -900,6 +900,13 @@ impl Connection for PgConn {
     fn in_transaction(&self) -> bool {
         self.tx.is_some()
     }
+
+    /// The wire failed, or the server is still in a transaction this side has given up (a
+    /// ROLLBACK that did not end it). `tainted` alone is not enough: a commit the server
+    /// refused, such as a constraint, leaves an idle session that works.
+    fn is_broken(&self) -> bool {
+        self.wire.is_broken() || (self.tx.is_none() && self.wire.status != b'I')
+    }
 }
 
 /// Binary result types in an explicitly typed projection.

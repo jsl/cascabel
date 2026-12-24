@@ -538,6 +538,7 @@ pub trait Connection: Send + 'static {
     fn commit(&mut self) -> Result<(), DbError>;
     fn rollback(&mut self) -> Result<(), DbError>;
     fn in_transaction(&self) -> bool;
+    fn is_broken(&self) -> bool { false }   // can never work again; the pool replaces it between jobs
 }
 ```
 
@@ -783,10 +784,10 @@ pub struct WriteTx<'a, C: Connection> { /* &'a mut C, &'a Schema */ }
 `schema(&self) -> &Schema`. Neither exposes the connection, a `Statement`, or `begin`/`commit`.
 
 ### 7.3 Behaviour
-- **Shape.** One writer connection and `readers` read-only connections, each owned by its own thread for its whole
-  life (the sqlx-sqlite worker shape), started with `thread::Builder::new().stack_size(config.stack_bytes)`.
+- **Shape.** One writer connection and `readers` read-only connections, each owned by its own thread (the
+  sqlx-sqlite worker shape), which replaces it between jobs if it breaks, started with `thread::Builder::new().stack_size(config.stack_bytes)`.
 - **Queues.** One `BoundedQueue<Job>` for the writer (FIFO write serialisation) and one shared by all readers (an
-  injector queue; no per-worker queues, no stealing). A job is a `Box<dyn FnOnce(&mut B::Conn, &Schema,
+  injector queue; no per-worker queues, no stealing). A job is a `Box<dyn FnOnce(Result<&mut B::Conn, DbError>, &Schema,
   &[StoreRule<B::Conn>]) + Send>` that also fills its ticket. `submit_*` blocks while the queue is full
   (back-pressure); `try_submit_*` fails fast. After `shutdown`, every submit resolves to `Closed`.
 - **Write transaction loop**, on the writer thread, for attempts `0..max_attempts`: `begin(Write)` → `work(&mut tx)` →

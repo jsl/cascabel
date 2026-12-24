@@ -14,7 +14,7 @@ use crate::outbox_suite::{notes, Note};
 use crate::suite::Checks;
 use cascabel_jobs::Job;
 use cascabel_jobs_worker::*;
-use db_query::{Backend, Col, DbError, Dir, Filter, MigratePolicy, Select};
+use db_query::{Backend, Col, Connection, DbError, Dir, Filter, MigratePolicy, OpenMode, Outcome, Select, Statement, StoreRule, TxMode};
 use db_runtime::{default_config, Db};
 use db_schema::{Changeset, EntityDef, FieldDef, FieldType, Schema, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -202,14 +202,49 @@ fn notice<B: Backend>(app: &Plain, p: u64, cx: &mut WriteJobCx<B>, claim: Claim)
     }
 }
 
+/// How often `atomic_body` was entered (the suite runs on one thread).
+static BODY_RUNS: AtomicU64 = AtomicU64::new(0);
+
 /// `register_tx`: the body only; the registry completes in the same transaction. Payload 13
-/// fails the body.
+/// fails the body, and so do 23 (its own `Io`) and 24 (after an insert that may lose the session).
+/// 25 returns its own `Io` on the first run only; 26, 27 and 28 then return a `Rule` of their own
+/// with a code of the jobs API.
 fn atomic_body<C: db_query::Connection>(p: u64, tx: &mut db_runtime::WriteTx<C>) -> Result<(), DbError> {
+    BODY_RUNS.fetch_add(1, Ordering::SeqCst);
     insert_mark(tx, p, 0)?;
     if p == 13 {
         return Err(DbError::Rule(String::from("app.refused")));
     }
+    if p == 23 {
+        return Err(DbError::Io(String::from("the body's own")));
+    }
+    if p == 25 && BODY_RUNS.load(Ordering::SeqCst) == 1 {
+        return Err(DbError::Io(String::from("the body's own")));
+    }
+    let own_code = match p {
+        26 => "jobs.store_failed",
+        27 => "jobs.store_busy",
+        28 => "jobs.lease_lost",
+        _ => "",
+    };
+    if own_code != "" && BODY_RUNS.load(Ordering::SeqCst) == 1 {
+        return Err(DbError::Rule(String::from(own_code)));
+    }
+    if p == 24 {
+        return Err(DbError::Rule(String::from("app.refused")));
+    }
+    if p == 21 {
+        tx.count(MARK, Filter::All)?;
+    }
+    if p == 22 {
+        // What `jobs.enqueue(tx, ..).map_err(db_error)?` returns when the store fails.
+        tx.count(MARK, Filter::All).map_err(|_| db_error(JobError::StoreFailed))?;
+    }
     Ok(())
+}
+
+fn no_marks<C: Connection>(conn: &mut C, schema: &Schema) -> Result<bool, DbError> {
+    Ok(db_query::store::count(conn, schema, MARK, Filter::All)? == 0)
 }
 
 /// The writing sender for `send_note`: records the note as a mark row in the same transaction
@@ -237,6 +272,93 @@ pub fn registry<B: Backend>() -> WriteRegistry<Plain, B> {
         .deliver_write(&notes(), note_authority, note_writer::<B>)
         .register_write(&notice_decl(), notification, notice::<B>)
         .register_tx(&atomic_decl(), delegated, atomic_body::<B::Conn>)
+}
+
+/// A backend that can lose the session of a transaction that writes a mark row.
+struct Flaky<B: Backend> {
+    inner: B,
+    /// 0: never; 1: lost before COMMIT is applied; 2: COMMIT applied, its reply lost;
+    /// 3: lost right after the insert, in the middle of the body; 4: lost at the next BEGIN of a
+    /// write; 5: at the one after it; 7: at the third. 11 and 13 are 1 and 3, every time.
+    lose: Arc<AtomicU64>,
+}
+
+struct FlakyConn<C: Connection> {
+    inner: C,
+    lose: Arc<AtomicU64>,
+    marked: bool,
+    broken: bool,
+}
+
+impl<C: Connection> FlakyConn<C> {
+    fn alive(&self) -> Result<(), DbError> {
+        if self.broken { Err(DbError::Io(String::from("the session is lost"))) } else { Ok(()) }
+    }
+}
+
+impl<B: Backend> Backend for Flaky<B> {
+    type Conn = FlakyConn<B::Conn>;
+    fn connect(&self, mode: OpenMode) -> Result<FlakyConn<B::Conn>, DbError> {
+        Ok(FlakyConn { inner: self.inner.connect(mode)?, lose: self.lose.clone(), marked: false, broken: false })
+    }
+}
+
+impl<C: Connection> Connection for FlakyConn<C> {
+    fn execute(&mut self, schema: &Schema, statement: &Statement) -> Result<Outcome, DbError> {
+        self.alive()?;
+        if matches!(statement, Statement::Insert { entity: MARK, .. }) {
+            self.marked = true;
+            if self.lose.compare_exchange(3, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() || self.lose.load(Ordering::SeqCst) == 13 {
+                let done = self.inner.execute(schema, statement);
+                self.broken = true;
+                return done;
+            }
+        }
+        self.inner.execute(schema, statement)
+    }
+    fn query(&mut self, schema: &Schema, statement: &Statement) -> Result<Vec<Vec<Value>>, DbError> {
+        self.alive()?;
+        self.inner.query(schema, statement)
+    }
+    fn begin(&mut self, mode: TxMode) -> Result<(), DbError> {
+        self.alive()?;
+        self.marked = false;
+        if mode == TxMode::Write {
+            if self.lose.compare_exchange(7, 5, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                return self.inner.begin(mode);
+            }
+            let _ = self.lose.compare_exchange(5, 6, Ordering::SeqCst, Ordering::SeqCst);
+            if self.lose.compare_exchange(4, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                self.broken = true;
+                return self.alive();
+            }
+            let _ = self.lose.compare_exchange(6, 4, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        self.inner.begin(mode)
+    }
+    fn commit(&mut self) -> Result<(), DbError> {
+        self.alive()?;
+        let armed = self.lose.load(Ordering::SeqCst);
+        let lose = if self.marked && (armed == 1 || armed == 2 || armed == 11) { armed } else { 0 };
+        if lose == 0 {
+            return self.inner.commit();
+        }
+        if lose != 11 {
+            self.lose.store(0, Ordering::SeqCst);
+        }
+        if lose != 2 { self.inner.rollback()? } else { self.inner.commit()? }
+        self.broken = true;
+        self.alive()
+    }
+    fn rollback(&mut self) -> Result<(), DbError> {
+        self.inner.rollback()
+    }
+    fn in_transaction(&self) -> bool {
+        self.inner.in_transaction()
+    }
+    fn is_broken(&self) -> bool {
+        self.broken
+    }
 }
 
 fn marks<B: Backend>(db: &Db<B>) -> Vec<(i64, i64)> {
@@ -402,6 +524,118 @@ pub fn run_all<B: Backend>(c: &mut Checks, fresh: &dyn Fn(&str) -> B) {
         let bad = enqueue(&mut db, &jobs, atomic_decl(), 13);
         let _ = reg.work_one(&mut db, &jobs, &app);
         c.check(marks(&db).len() == 1 && job_state(&jobs, &db, bad).0 == 3, "register_tx: a failing body rolls back its row and fails the job");
+        db.shutdown();
+    }
+
+    // ---- register_tx: the job's session is lost. `after` is the job's state after that run
+    // (0 ready, 1 still leased, 2 done, 3 dead), `runs` how often the body ran in all.
+    for (lose, payload, after, runs, what) in [
+        // COMMIT was not tried, so nothing was written: retried after the backoff.
+        (5u64, 5u64, 0u8, 1u64, "lost before the body"),
+        (3, 21, 0, 2, "lost in the body"),
+        (3, 22, 0, 2, "lost in the body, seen by the jobs API"),
+        // The outcome of COMMIT is unknown: no decision is stored, and the lease settles it.
+        (1, 5, 1, 2, "lost at a COMMIT that did not apply"),
+        (2, 5, 2, 1, "lost at a COMMIT that did apply"),
+        // The body refused the job; that the session is lost too changes nothing.
+        (3, 24, 3, 1, "refused by the body, session lost too"),
+        // Its own `Io` looks like that of the lost session, so the job is retried.
+        (3, 25, 0, 2, "the body's own Io, session lost too"),
+        // The codes of the jobs API are reserved: a body that makes one itself is judged as if the API had.
+        (3, 26, 0, 2, "the body's own jobs.store_failed, session lost too"),
+        (0, 26, 3, 1, "the body's own jobs.store_failed on a working session"),
+        (0, 27, 0, 2, "the body's own jobs.store_busy"),
+        (0, 28, 0, 2, "the body's own jobs.lease_lost"),
+        // The session is fine: an `Io` is the body's own, on any backend.
+        (0, 23, 3, 1, "an Io on a working session"),
+    ] {
+        let arm = Arc::new(AtomicU64::new(0));
+        let mut db = open(Flaky { inner: fresh(&format!("writing_lost_{lose}_{payload}")), lose: arm.clone() });
+        let clock = ManualClock::at(t0);
+        let reg = registry::<Flaky<B>>();
+        let jobs = reg.open(db.schema(), Arc::new(clock.clone()), Arc::new(MemoryLog::new())).ok().unwrap();
+        let app = Plain::new(clock.clone());
+        let id = enqueue(&mut db, &jobs, atomic_decl(), payload);
+        BODY_RUNS.store(0, Ordering::SeqCst);
+        arm.store(lose, Ordering::SeqCst);
+        let _ = reg.work_one(&mut db, &jobs, &app);
+        let state = job_state(&jobs, &db, id);
+        c.check(arm.load(Ordering::SeqCst) == 0 && state.0 == after && state.1 == 1, &format!("register_tx, {what}: state {after} after attempt 1 (is {}, attempt {})", state.0, state.1));
+        // Past the backoff (1 s) but inside the lease (30 s): only a ready job runs.
+        clock.advance(5_000);
+        let again = reg.work_one(&mut db, &jobs, &app);
+        c.check(matches!(&again, Ok(Some(_))) == (after == 0), &format!("register_tx, {what}: runs again within the lease only if it was made ready"));
+        clock.advance(60_000);
+        let _ = reg.work_one(&mut db, &jobs, &app);
+        let _ = reg.work_one(&mut db, &jobs, &app);
+        let (rows, end) = if after == 3 { (vec![], 3) } else { (vec![(payload as i64, 0)], 2) };
+        c.check(marks(&db) == rows && job_state(&jobs, &db, id).0 == end, &format!("register_tx, {what}: ends in state {end} with its row written {} time(s)", rows.len()));
+        let ran = BODY_RUNS.load(Ordering::SeqCst);
+        c.check(ran == runs, &format!("register_tx, {what}: the body ran {runs} time(s) (ran {ran})"));
+        db.shutdown();
+    }
+
+    // ---- register_tx: a session lost on every attempt uses up the declared attempts (3) and no more
+    for (lose, what) in [(13u64, "in the body"), (11, "at a COMMIT that did not apply")] {
+        let arm = Arc::new(AtomicU64::new(0));
+        let mut db = open(Flaky { inner: fresh(&format!("writing_limit_{lose}")), lose: arm.clone() });
+        let clock = ManualClock::at(t0);
+        let reg = registry::<Flaky<B>>();
+        let jobs = reg.open(db.schema(), Arc::new(clock.clone()), Arc::new(MemoryLog::new())).ok().unwrap();
+        let app = Plain::new(clock.clone());
+        let id = enqueue(&mut db, &jobs, atomic_decl(), 21);
+        BODY_RUNS.store(0, Ordering::SeqCst);
+        arm.store(lose, Ordering::SeqCst);
+        for _ in 0..8 {
+            let _ = reg.work_one(&mut db, &jobs, &app);
+            clock.advance(60_000);
+        }
+        let ran = BODY_RUNS.load(Ordering::SeqCst);
+        let state = job_state(&jobs, &db, id);
+        c.check(ran == 3 && state.0 == 3 && state.1 == 3 && marks(&db).is_empty(), &format!("register_tx, always lost {what}: dead after 3 attempts, nothing written (ran {ran}, state {}, attempts {})", state.0, state.1));
+        db.shutdown();
+    }
+
+    // ---- register_tx: the body refuses, but the session that has to store "dead" is lost as well.
+    // No decision is stored: the job stays leased, and runs again once its lease expires, at most 3 times.
+    {
+        let arm = Arc::new(AtomicU64::new(0));
+        let mut db = open(Flaky { inner: fresh("writing_unstored"), lose: arm.clone() });
+        let clock = ManualClock::at(t0);
+        let reg = registry::<Flaky<B>>();
+        let jobs = reg.open(db.schema(), Arc::new(clock.clone()), Arc::new(MemoryLog::new())).ok().unwrap();
+        let app = Plain::new(clock.clone());
+        let id = enqueue(&mut db, &jobs, atomic_decl(), 13);
+        BODY_RUNS.store(0, Ordering::SeqCst);
+        for attempt in 1..=3u64 {
+            // Claiming is the first write, the body the second, storing the decision the third.
+            arm.store(if attempt < 3 { 7 } else { 0 }, Ordering::SeqCst);
+            let _ = reg.work_one(&mut db, &jobs, &app);
+            let state = job_state(&jobs, &db, id);
+            let want = if attempt < 3 { 1 } else { 3 };
+            c.check(arm.load(Ordering::SeqCst) == 0 && state.0 == want && u64::from(state.1 as u32) == attempt && BODY_RUNS.load(Ordering::SeqCst) == attempt,
+                &format!("register_tx, refusal not stored: state {want} after attempt {attempt} (is {}, attempt {})", state.0, state.1));
+            clock.advance(5_000);
+            let early = reg.work_one(&mut db, &jobs, &app);
+            c.check(matches!(early, Ok(None)), &format!("register_tx, refusal not stored: nothing to run within the lease after attempt {attempt}"));
+            clock.advance(60_000);
+        }
+        c.check(marks(&db).is_empty(), "register_tx, refusal not stored: nothing written");
+        db.shutdown();
+    }
+
+    // ---- register_tx: a broken store rule is the job's own failure, not the store's
+    {
+        let rules = vec![StoreRule { name: String::from("no_marks"), holds: no_marks::<B::Conn> }];
+        let mut db = Db::open(fresh("writing_rule"), schema(), rules, default_config()).ok().unwrap();
+        let _ = db.migrate(MigratePolicy::Safe);
+        let clock = ManualClock::at(t0);
+        let reg = registry::<B>();
+        let jobs = reg.open(db.schema(), Arc::new(clock.clone()), Arc::new(MemoryLog::new())).ok().unwrap();
+        let app = Plain::new(clock.clone());
+        let id = enqueue(&mut db, &jobs, atomic_decl(), 5);
+        let _ = reg.work_one(&mut db, &jobs, &app);
+        c.check(marks(&db).is_empty() && job_state(&jobs, &db, id).0 == 3, "register_tx: a broken store rule fails the job at once");
         db.shutdown();
     }
 

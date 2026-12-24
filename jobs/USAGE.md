@@ -165,13 +165,18 @@ let workers = registry.start_workers(db.split(), jobs, state, WorkerConfig::new(
   | Failure | The job |
   |---|---|
   | `Busy`, or the lease was lost | retried after its backoff |
-  | The database session was lost before the commit, and the body returned the store's error | retried after its backoff: nothing was written |
+  | The database session was lost before the commit, and the body returned `Io` or `Timeout`, or the store failure of the jobs API | retried after its backoff: nothing was written. The body's own `Io` or `Timeout` cannot be told from the store's, so it counts here too |
   | The session was lost during the commit | unknown, so no decision is stored. Done if the commit took effect; otherwise it runs again once its lease expires |
-  | Anything else: the body's own error (its own `Io` too), a broken store rule, a constraint, any `Io` on a working session, such as a full disk | dead |
+  | Anything else: another error of the body, also when the session is lost at the same moment; on a working session its own `Io` too; a broken store rule, a constraint, any `Io` on a working session, such as a full disk | dead |
+
+  The codes `jobs.store_busy`, `jobs.lease_lost` and `jobs.store_failed` are reserved for the jobs API. The
+  worker sees only the code, so a `DbError::Rule` that the body makes with one of them counts as the API's:
+  the first two are retried like `Busy`, the third like the store failure above. Do not use them for a
+  refusal of your own.
 
   Storing the first, second or last of these takes a second transaction. If that fails too, because
-  the server is still down, the job stays leased and runs again once its lease expires, even one
-  that its body had refused.
+  the server is still down, no decision is stored: the job stays leased and, if it has attempts
+  left, runs again once its lease expires, even one that its body had refused.
 
   Every run counts against `max_attempts`. Only a backend that implements `Connection::is_broken`
   (PostgreSQL) reports a lost session, so on SQLite an `Io` is always the last row. The body can

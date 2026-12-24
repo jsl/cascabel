@@ -13,7 +13,7 @@ mod ticket;
 mod tx;
 pub mod selfcheck;
 
-pub use pool::{default_config, Db, DbReader, PoolConfig, PoolStats, TxError};
+pub use pool::{default_config, Db, DbReader, PoolConfig, PoolStats, TxError, TxFailure};
 pub use queue::BoundedQueue;
 pub use retry::{backoff_ms, default_retry, RetryPolicy};
 pub use selfcheck::self_check;

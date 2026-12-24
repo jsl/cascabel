@@ -80,30 +80,45 @@ fn abandon<C: Connection>(conn: &mut C) {
     }
 }
 
-/// One write attempt: begin(Write) -> work -> check_rules -> commit.
-fn write_attempt<C, R, W>(conn: &mut C, schema: &Schema, rules: &[StoreRule<C>], work: &W) -> Result<R, DbError>
+/// One write attempt: begin(Write) -> work -> check_rules -> commit. An error says whether
+/// COMMIT was tried.
+fn write_attempt<C, R, W>(conn: &mut C, schema: &Schema, rules: &[StoreRule<C>], work: &W) -> Result<R, (DbError, bool)>
 where
     C: Connection,
     W: Fn(&mut C, &Schema) -> Result<R, DbError>,
 {
-    conn.begin(TxMode::Write)?;
-    let result = work(conn, schema)?;
-    store::check_rules(conn, schema, rules)?;
-    conn.commit()?;
-    Ok(result)
+    let done = match conn.begin(TxMode::Write) {
+        Ok(()) => work(conn, schema),
+        Err(error) => Err(error),
+    };
+    let result = match done {
+        Ok(result) => result,
+        Err(error) => return Err((error, false)),
+    };
+    if let Err(error) = store::check_rules(conn, schema, rules) {
+        return Err((error, false));
+    }
+    match conn.commit() {
+        Ok(()) => Ok(result),
+        Err(error) => Err((error, true)),
+    }
 }
 
 /// The write-transaction loop of DESIGN 7.3. `Busy` from begin, work, the rules or commit
 /// rolls back, sleeps `backoff_ms`, and reruns `work`; after the last attempt it is `Busy`.
-/// Any other error (including `Rule`) rolls back and is returned as is.
+/// Any other error (including `Rule`) rolls back and is returned as is, with whether COMMIT was
+/// tried (false for `Busy`, which means it did not commit). `starting` runs before each attempt,
+/// so that a caller can forget what the attempt before left behind: `work` does not run when
+/// `begin` fails.
 pub(crate) fn run_write<C, R, W>(
     conn: &mut C,
     schema: &Schema,
     rules: &[StoreRule<C>],
     policy: &RetryPolicy,
     retries: &AtomicU64,
+    starting: &dyn Fn(),
     work: &W,
-) -> Result<R, DbError>
+) -> Result<R, (DbError, bool)>
 where
     C: Connection,
     W: Fn(&mut C, &Schema) -> Result<R, DbError>,
@@ -112,16 +127,17 @@ where
     let limit = attempts(policy);
     let mut attempt: u32 = 0;
     loop {
+        starting();
         match write_attempt(conn, schema, rules, work) {
             Ok(result) => return Ok(result),
-            Err(error) => {
+            Err((error, commit_tried)) => {
                 abandon(conn);
                 if !is_retryable(&error) {
-                    return Err(error);
+                    return Err((error, commit_tried));
                 }
                 attempt += 1;
                 if attempt >= limit {
-                    return Err(DbError::Busy);
+                    return Err((DbError::Busy, false));
                 }
                 retries.fetch_add(1, Ordering::Relaxed);
                 sleep_backoff(policy, attempt - 1);
