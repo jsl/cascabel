@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds pg_check (scripts/build-unproved.sh) and runs it against a PostgreSQL server: the
 # offline checks, then the shared suites (conformance, differential against MemBackend,
-# stress), each in a fresh schema that is dropped afterwards.
+# stress), each in a fresh schema that is dropped afterwards. pg_check refuses a server that was
+# not started with cluster_name=cascabel-disposable, because it also ends sessions.
 #
 #   CASCABEL_PG_HOST=127.0.0.1 CASCABEL_PG_PORT=55432 CASCABEL_PG_USER=cascabel \
 #   CASCABEL_PG_DATABASE=cascabel_test CASCABEL_PG_PASSWORD_FILE=/path/to/env \

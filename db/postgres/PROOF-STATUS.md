@@ -27,8 +27,8 @@ without overflow (`proofs/JsonbAppendLemmas.antt` has further lemmas about `appe
 - `append_allowed`: true exactly when `0 < added` and `before + added <= max_items`;
 - `append_fit`: `Fits` exactly when the new length is `before + added`, at most `max_items`, and the
   new size is at most `max_bytes`; `LengthMismatch` exactly when the length is another one;
-- `both_fit`, for a row with several appends: `Fits` exactly when both are, and a wrong length wins
-  over a limit. The shell folds it over the appends of the row; the fold itself is only tested.
+- `both_fit`, for a row with several appends: `Fits` exactly when both are, and `LengthMismatch` exactly when
+  at least one input has that result. All other pairs give `OverLimit`. The shell folds it over the appends of the row; the fold itself is only tested.
 
 Tested only (`tests/jsonb_append.rs`): the statement (`page::project_append_sql`), that the shell
 rolls back on every other answer, and equality with a full rewrite. Trusted: the length and the
@@ -79,6 +79,9 @@ AnTT specifications in `specs/Lib.antt` and accompanied by 32 checked AnTT lemma
 inside the mutex on every iteration (including iteration 1) and executes `acquire_disposition`
 for both the pre-drain shutdown/deadline check and the final dispatch; `Slot::NeedOpen`
 evaluates `is_idle_clean` and `post_open_disposition`, refusing any late or dirty handoff.
+The shell does not call `apply_counter_step`, `waiter_enter` or `waiter_leave`: it changes its
+counters itself, under the mutex. Their theorems say nothing about the running pool, whose
+bounds are tested, not proved.
 
 **Trusted observations (outside the theorem):** `Instant::now() >= deadline`, monotonicity
 of `std::time::Instant`, and the `sub.state` fields read under `sub.state`'s `Mutex`.

@@ -61,6 +61,11 @@ pub fn both_fit(a: AppendFit, b: AppendFit) -> AppendFit
     ensures second_mismatch {
         b ≡ types.jsonb_append-AppendFit.LengthMismatch → result ≡ types.jsonb_append-AppendFit.LengthMismatch
     }
+    ensures no_false_mismatch {
+        a ≢ types.jsonb_append-AppendFit.LengthMismatch →
+        b ≢ types.jsonb_append-AppendFit.LengthMismatch →
+        result ≢ types.jsonb_append-AppendFit.LengthMismatch
+    }
 {
     match (a, b) {
         (AppendFit::LengthMismatch, _) => AppendFit::LengthMismatch,

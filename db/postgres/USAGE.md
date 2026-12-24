@@ -295,7 +295,8 @@ store.
 - **Client certificates** (TLS client authentication) and the system root store.
 - `LISTEN/NOTIFY`, `COPY`, and cancellation of a running statement.
 - Pooling for generic `db_runtime` `Backend`/`Connection` operations remains one connection per
-  thread; for native operations (`snapshot`, `read_page`, `read_replay`, `lookup`, `insert_native`,
+  thread, replaced between jobs when it breaks (`db/runtime/README.md`, "Lost connections"); for
+  native operations (`snapshot`, `read_page`, `read_replay`, `lookup`, `insert_native`,
   `guard_append`, `stage_versioned`), use the opt-in bounded `PgPool` (§"Bounded lease pooling
   (`PgPool`)").
 - A general bound on a whole result. Use `Select.limit` to limit query rows.
@@ -360,9 +361,15 @@ scripts/check-pages.sh against a pinned PostgreSQL 16 image in a fresh
 container without external networking. No existing database is used for
 that fixture. The fast gate includes the offline page cases. To rerun the
 live fixture directly, pass the path of pg_check to scripts/check-pages.sh.
-For manual testing, run tests/page.sql once in a fresh disposable PostgreSQL database before
-running pg_check --page-fixture with the usual live variables. The fixture
-uses the cbt_pages schema and must never be loaded in a production database.
+Do not run pg_check --page-fixture by hand. It changes settings of the whole
+server, so it needs a superuser and a server of its own, on 127.0.0.1, and refuses
+one that has other databases, sessions or settings of its own.
+
+Every live run of pg_check ends sessions of the library, so it refuses a server
+that is not marked as disposable. Start the test server with
+`-c cluster_name=cascabel-disposable`, for example
+`docker run ... postgres:16 -c cluster_name=cascabel-disposable`. Never give that name
+to a server that anything else uses. scripts/check-pages.sh tests these refusals.
 
 ### Replaying a bounded prefix
 
@@ -767,11 +774,18 @@ PendingAppend::commit_with_cleanup removes rows from a separate ordinary
 two-column table. Declare a required UUID owner column and the other
 column with its type. The owner value always comes from the primary
 stream UUID. Pass the exact expected number of rows from zero through
-64. At most 65 matches are targeted. A mismatched count aborts the entire
-transaction. Use a dedicated relation without triggers, cascading effects
-or row security. Serialize ownership changes through the same guard and
-index the owner column. The row bound does not bound scan cost. An
-ambiguous commit still requires reconciliation by the application.
+64. Every row of the owner is matched, and a mismatched count aborts the
+entire transaction. Nothing bounds the work before that: an owner with many
+unexpected rows costs their deletion and its rollback. Use a dedicated
+relation without triggers, cascading effects or row security. Serialize
+ownership changes through the same guard and index the owner column. If a
+writer outside the guard is updating, removing or moving a row, the cleanup
+waits for it, at most for the busy timeout, and then counts what is left of
+the rows it found when the deletion started. A row that such a writer
+inserts, inserts again or moves in, and had not committed by then, is not
+counted and stays, even if that writer commits first and also with a unique
+key. An ambiguous commit
+still requires reconciliation by the application.
 
 ### Three related events with two projections
 

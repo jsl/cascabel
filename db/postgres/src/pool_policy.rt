@@ -3,7 +3,7 @@
 //!
 //! Safety-critical decisions shared with the compiled shell (`db/postgres/shell/src/{conn,pool}.rs`)
 //! so the real adapter path executes these proved total functions directly rather than duplicating
-//! hand-written boolean checks:
+//! hand-written boolean checks (except the three counter functions, see below):
 //!
 //! - `is_idle_clean`: true iff `!broken && !tainted && !in_tx && wire_status == b'I' (73)`.
 //! - `reuse_disposition`: returns `Discard` for any broken, tainted, closed-pool,
@@ -20,6 +20,8 @@
 //!   returns `Ok(conn)` (shutdown > deadline expiry > corrupt/dirty > handoff).
 //! - `apply_counter_step`, `waiter_enter`, `waiter_leave`: bounded occupancy and waiter-queue
 //!   transition functions proving cap preservation, conservation, and underflow freedom.
+//!   The shell does NOT call these three: it changes its counters itself, under its mutex, so
+//!   their theorems say nothing about the running pool. Only `tests/pool_checks.rs` runs them.
 //!
 //! What this module does NOT prove: socket I/O, `Mutex`/`Condvar` fairness or scheduling,
 //! `Instant` monotonicity, or PostgreSQL server semantics. Those stay in `db/postgres/shell`.

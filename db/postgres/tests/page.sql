@@ -76,6 +76,18 @@ CREATE TABLE cbt_pages.claims (subject uuid PRIMARY KEY, stream_id uuid NOT NULL
 -- COMMIT itself refuses the second row with the same data.
 CREATE TABLE cbt_pages.two_deferred (owner_id uuid PRIMARY KEY, revision integer NOT NULL, data jsonb NOT NULL,
     UNIQUE (data) DEFERRABLE INITIALLY DEFERRED);
+-- The identity column is one that the column comparison alone would pass over.
+CREATE TABLE cbt_pages.owned_wide (id bigint GENERATED ALWAYS AS IDENTITY, subject uuid NOT NULL, stream_id uuid NOT NULL);
+-- Deleting a row makes the server refuse the COMMIT, or wait in it for the advisory lock 193.
+CREATE TABLE cbt_pages.owned_refused (subject uuid NOT NULL, stream_id uuid NOT NULL);
+CREATE TABLE cbt_pages.owned_waiting (subject uuid NOT NULL, stream_id uuid NOT NULL);
+CREATE FUNCTION cbt_pages.at_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF TG_TABLE_NAME = 'owned_refused' THEN RAISE EXCEPTION USING errcode = 'check_violation'; END IF;
+    PERFORM pg_catalog.pg_advisory_xact_lock(193); RETURN NULL; END $$;
+CREATE CONSTRAINT TRIGGER at_commit AFTER DELETE ON cbt_pages.owned_refused DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION cbt_pages.at_commit();
+CREATE CONSTRAINT TRIGGER at_commit AFTER DELETE ON cbt_pages.owned_waiting DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION cbt_pages.at_commit();
 CREATE TABLE cbt_pages.listings (seq bigint PRIMARY KEY, item uuid UNIQUE NOT NULL, closed boolean NOT NULL, tags jsonb, refs jsonb);
 INSERT INTO cbt_pages.listings VALUES
  (3, UUID'00000000-0000-0000-0000-000000000001', false, NULL, '[2]'),

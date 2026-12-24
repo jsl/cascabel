@@ -1679,11 +1679,10 @@ pub(crate) fn prepare_cleanup<'a>(
     render::push_ident(&mut relation, table);
     let mut column = String::new();
     render::push_ident(&mut column, owner);
-    // A 65th match always forces rollback. ONLY excludes inherited rows.
-    let delete_sql = format!(
-        "DELETE FROM ONLY {} WHERE {} = $1 AND ctid IN (SELECT ctid FROM ONLY {} WHERE {} = $1 LIMIT 65)",
-        relation, column, relation, column,
-    );
+    // Every match counts, and a wrong count forces rollback. No ctid subquery with a limit: it would
+    // leave out a row that another writer is updating, and the rest could be the expected number.
+    // ONLY excludes inherited rows.
+    let delete_sql = format!("DELETE FROM ONLY {} WHERE {} = $1", relation, column);
     Ok(PreparedCleanup {
         table: table.to_string(),
         fields: [(owner, Column::Required(PageType::Uuid)), other],

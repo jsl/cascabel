@@ -2201,7 +2201,7 @@ pub fn live_checks(c: &mut Checks) {
         target_pids.len() == 2,
         &format!("live pool: found exactly 2 idle pool backend PIDs to terminate (got {:?})", target_pids),
     );
-    if !target_pids.is_empty() {
+    if target_pids.len() == 2 {
         match admin.terminate_pids_and_wait(&target_pids) {
             Ok(()) => c.ok(true, &format!("live pool: terminated PIDs {:?} and confirmed exit", target_pids)),
             Err(e) => c.fail(format!("live pool: terminate_pids_and_wait failed: {}", e)),

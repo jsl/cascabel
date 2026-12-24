@@ -39,6 +39,7 @@ mod commit_proxy;
 mod evolve_checks;
 mod jsonb_append;
 mod row_change;
+mod cleanup_race;
 mod page;
 mod pool_checks;
 mod render_drift;
@@ -443,6 +444,10 @@ enum Fake {
     /// the first (the session settings) with no data, later ones with one int8 column and one
     /// DataRow of `width` cells.
     Trust { width: usize },
+    /// As `Trust`, but refuses every later pipeline with a unique violation and stays usable.
+    Refuse,
+    /// As `Trust`, but closes the connection instead of answering a later pipeline.
+    Cut,
     /// Starts SCRAM, reads the client's first message, then says AuthenticationOk without ever
     /// sending the server signature.
     ScramThenOk,
@@ -514,7 +519,8 @@ fn serve(stream: &mut TcpStream, mode: Fake) {
     let ready = backend_msg(b'Z', b"I");
     let mut out: Vec<u8> = Vec::new();
     match mode {
-        Fake::Trust { width } => {
+        Fake::Trust { .. } | Fake::Refuse | Fake::Cut => {
+            let width = if let Fake::Trust { width } = mode { width } else { 1 };
             out.extend_from_slice(&ok);
             out.extend_from_slice(&encoding("UTF8"));
             out.extend_from_slice(&ready);
@@ -532,7 +538,14 @@ fn serve(stream: &mut TcpStream, mode: Fake) {
                         Some(_) => {}
                     }
                 }
+                if round > 0 && mode == Fake::Cut {
+                    return;
+                }
                 let mut reply: Vec<u8> = Vec::new();
+                if round > 0 && mode == Fake::Refuse {
+                    executes = 0;
+                    reply.extend_from_slice(&backend_msg(b'E', b"SERROR\0VERROR\0C23505\0Mduplicate key\0\0"));
+                }
                 for _ in 0..executes {
                     reply.extend_from_slice(&backend_msg(b'1', b""));
                     reply.extend_from_slice(&backend_msg(b'2', b""));
@@ -687,6 +700,7 @@ fn fake_server_checks(c: &mut Checks) {
         Ok(mut conn) => {
             let rows = conn.query(&schema, &count);
             c.ok(matches!(&rows, Ok(r) if r.len() == 1 && r[0].len() == 1 && matches!(r[0][0], Value::Int(7))), "fake server: trust without a password connects and reads (harness sanity)");
+            c.ok(!conn.is_broken(), "is_broken: a connection that works is not");
         }
         Err(e) => c.fail(format!("fake server: trust without a password: {}", e)),
     }
@@ -702,8 +716,24 @@ fn fake_server_checks(c: &mut Checks) {
         Ok(mut conn) => {
             let rows = conn.query(&schema, &count);
             c.ok(matches!(&rows, Err(DbError::Io(t)) if t.contains("DataRow width")), &format!("planted: a DataRow wider than its RowDescription is refused: {:?}", rows.map(|r| r.len()).map_err(|e| db_query::describe(&e))));
+            c.ok(conn.is_broken(), "is_broken: after a protocol error");
         }
         Err(e) => c.fail(format!("fake server: width: {}", e)),
+    }
+    match fake_connect(Fake::Refuse, false) {
+        Ok(mut conn) => {
+            let refused = conn.query(&schema, &count).is_err() && conn.query(&schema, &count).is_err();
+            c.ok(refused && !conn.is_broken(), "is_broken: not after statements the server refused");
+        }
+        Err(e) => c.fail(format!("fake server: refuse: {}", e)),
+    }
+    match fake_connect(Fake::Cut, false) {
+        Ok(mut conn) => {
+            let before = conn.is_broken();
+            let cut = conn.query(&schema, &count).is_err();
+            c.ok(!before && cut && conn.is_broken(), "is_broken: once the server closed the connection");
+        }
+        Err(e) => c.fail(format!("fake server: cut: {}", e)),
     }
     // The read timeout bounds a whole reply: a server trickling one byte every 300 ms (each
     // read well inside the 2 s timeout) is cut off at about 2 s, not after its 8 s.
@@ -862,6 +892,14 @@ fn live(c: &mut Checks) -> bool {
 
 fn main() {
     let offline_only = std::env::args().any(|a| a == "--offline");
+    let fixture = std::env::args().any(|a| a == "--page-fixture");
+    if !offline_only && (fixture || PgConfig::from_env("cbt_probe").is_some()) {
+        // Before anything is written.
+        if let Some(why) = cleanup_race::refused(fixture) {
+            println!("FAIL pg_check refuses this server: {}", why);
+            std::process::exit(1);
+        }
+    }
     let mut c = Checks::new("db_postgres");
     wire_checks(&mut c);
     row_change::offline_checks(&mut c);
@@ -881,12 +919,13 @@ fn main() {
     render_drift::offline_checks(&mut c);
     rollback::check(&mut c, MemBackend::new());
     let offline = c.count;
-    if std::env::args().any(|a| a == "--page-fixture") {
+    if fixture {
         if offline_only { c.fail(s("--page-fixture needs a live database")); }
         else {
             page::fixture(&mut c);
             row_change::fixture(&mut c);
             jsonb_append::fixture(&mut c);
+            cleanup_race::fixture(&mut c);
             println!("page fixture: {} checks", c.count - offline);
         }
     }
