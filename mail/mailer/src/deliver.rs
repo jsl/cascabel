@@ -15,9 +15,9 @@
 //! `describe` shows it in capitals.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::log::{MailEvent, MailLog, NoLog};
 use crate::testing::{MemSink, MemTransport};
@@ -43,6 +43,37 @@ pub trait Transport {
     }
 }
 
+/// How long connecting to a mail server may take when the caller names no limit.
+pub const CONNECT_LIMIT: Duration = Duration::from_secs(30);
+
+/// Opens a TCP connection to `address` (`host:port`) with `connect_any`. Looking the name up is
+/// not covered by `limit`.
+pub fn connect_within(address: &str, limit: Duration) -> Result<TcpStream, MailError> {
+    match address.to_socket_addrs() {
+        Ok(found) => connect_any(&found.collect::<Vec<SocketAddr>>(), limit),
+        Err(_) => Err(MailError::Io(Io::Connect)),
+    }
+}
+
+/// Opens a TCP connection to the first of `addrs` that answers, in order. `limit` covers all
+/// attempts: each address gets an equal share of the time that is left, so one that does not
+/// answer leaves time for the next.
+pub fn connect_any(addrs: &[SocketAddr], limit: Duration) -> Result<TcpStream, MailError> {
+    let start = Instant::now();
+    let mut untried = addrs.len() as u32;
+    for addr in addrs.iter() {
+        let share = limit.saturating_sub(start.elapsed()) / untried;
+        if share.is_zero() {
+            break;
+        }
+        if let Ok(stream) = TcpStream::connect_timeout(addr, share) {
+            return Ok(stream);
+        }
+        untried -= 1;
+    }
+    Err(MailError::Io(Io::Connect))
+}
+
 /// Plain TCP. It never encrypts.
 pub struct TcpTransport {
     stream: TcpStream,
@@ -50,13 +81,9 @@ pub struct TcpTransport {
 
 impl TcpTransport {
     fn connect_to(address: &str) -> Result<TcpTransport, MailError> {
-        match TcpStream::connect(address) {
-            Ok(stream) => {
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(600)));
-                Ok(TcpTransport { stream })
-            }
-            Err(_) => Err(MailError::Io(Io::Connect)),
-        }
+        let stream = connect_within(address, CONNECT_LIMIT)?;
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(600)));
+        Ok(TcpTransport { stream })
     }
 }
 

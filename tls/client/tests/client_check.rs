@@ -464,6 +464,40 @@ fn run_smtp_delivery(
     }
 }
 
+/// Connects to a server that never answers, through each mail route. Gives the seconds each took
+/// and whether it ended with `mail.io.connect`. The two routes without a limit of their own wait
+/// for the whole `CONNECT_LIMIT`, side by side.
+fn silent_mail_server(config: &Arc<TlsClientConfig>) -> Vec<(&'static str, f64, bool)> {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut held = Vec::new();
+    let mut full = false;
+    while !full && held.len() < 5000 {
+        match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)) {
+            Ok(s) => held.push(s),
+            Err(_) => full = true,
+        }
+    }
+    let mut runs = Vec::new();
+    for route in ["connect_starttls_timeout", "connect_starttls", "connect_smtps"] {
+        let config = config.clone();
+        let place = format!("{}", addr);
+        runs.push(std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let result = match route {
+                "connect_starttls_timeout" => {
+                    TlsMailTransport::connect_starttls_timeout(&place, config, std::time::Duration::from_millis(500))
+                }
+                "connect_starttls" => TlsMailTransport::connect_starttls(&place, config),
+                _ => TlsMailTransport::connect_smtps(&place, "localhost.test", config),
+            };
+            let refused = matches!(&result, Err(e) if e.code() == "mail.io.connect");
+            (route, start.elapsed().as_secs_f64(), full && refused)
+        }));
+    }
+    runs.into_iter().map(|r| r.join().unwrap()).collect()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 7 {
@@ -670,6 +704,16 @@ fn main() {
         "mail sent zero credentials on hostname mismatch",
         "credentials leaked",
     );
+
+    // 6. A mail server that never answers: every route gives up in time.
+    for (route, took, refused) in silent_mail_server(&ca_config) {
+        let (least, most) = if route == "connect_starttls_timeout" { (0.4, 10.0) } else { (28.0, 45.0) };
+        c.check(
+            refused && took > least && took < most,
+            &format!("{} to a silent server ends within its limit", route),
+            &format!("{} s, mail.io.connect: {}", took, refused),
+        );
+    }
 
     println!("tls client check: {} passed, {} failed", c.passed, c.failed);
     if c.failed > 0 {

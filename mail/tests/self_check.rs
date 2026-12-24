@@ -16,7 +16,7 @@ use cascabel_mail::reply::{ehlo_caps, parse_reply, Fault, Reply};
 use cascabel_mail::wire::{base64_decode, base64_encode, base64_lines, data_block, dot_stuff, dot_unstuff, wrap76};
 use cascabel_mail::text::{Folded, MAX_TEXT};
 use cascabel_mailer::{
-    deliver, describe, read, send_job, text, Address, DeliveryLog, Attachment, Body, Credentials, Domain, ExtName, MailArgs,
+    connect_any, connect_within, deliver, describe, read, send_job, text, Address, DeliveryLog, Attachment, Body, Credentials, Domain, ExtName, MailArgs,
     MailDecl, MailError, MailJob, MailKey, Mailbox, Mailer, Media, MemDeliveryLog, MemoryInbox, MemoryTransport, Message,
     Outcome, Param, ParamKind, PlainBody, Security, Session, Stamp, Step, Text, Transport,
 };
@@ -776,17 +776,79 @@ fn check_codes(c: &mut Checks) {
     println!("error codes: {}", seen.join(" "));
 }
 
+/// A listener that never accepts and whose queue is full drops the next SYN, so a connection to it
+/// hangs like one to a host that does not answer.
+/// Both parts have to be kept.
+fn silent_server() -> (std::net::TcpListener, Vec<std::net::TcpStream>, bool) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut held = Vec::new();
+    for _ in 0..5000 {
+        match std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(200)) {
+            Ok(s) => held.push(s),
+            Err(_) => return (listener, held, true),
+        }
+    }
+    (listener, held, false)
+}
+
+/// Waits for the whole `CONNECT_LIMIT` through the route that an app uses. It runs beside the
+/// other checks. Gives the seconds it took and whether it ended with `mail.io.connect`.
+fn relay_limit() -> std::thread::JoinHandle<(f64, bool)> {
+    std::thread::spawn(|| {
+        let (listener, _held, full) = silent_server();
+        let port = listener.local_addr().unwrap().port();
+        let mailer = Mailer::local_relay_plaintext(port, dom("app.example.com"), Mailbox::new(addr("noreply@example.com")));
+        let start = std::time::Instant::now();
+        let refused = matches!(mailer.connect_tcp(), Err(e) if e.code() == "mail.io.connect");
+        (start.elapsed().as_secs_f64(), full && refused)
+    })
+}
+
+/// Connecting gives up in time, and one silent address leaves time for the next.
+fn check_connect(c: &mut Checks) {
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+    c.section("connect limit");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let place = format!("{}", address);
+    let first = connect_within(&place, Duration::from_secs(5));
+    c.check(first.is_ok(), "connect: a listening server is reached");
+    let (silent, _held, full) = silent_server();
+    let place = format!("{}", silent.local_addr().unwrap());
+    c.check(full, "connect: the queue of the silent server is full");
+    let start = Instant::now();
+    let r = connect_within(&place, Duration::from_millis(300));
+    let took = start.elapsed();
+    c.check(matches!(&r, Err(e) if e.code() == "mail.io.connect"), "connect: a silent server is an error");
+    c.check(took >= Duration::from_millis(250) && took < Duration::from_secs(5), "connect: and it ends within the limit");
+    c.check(connect_within(&place, Duration::ZERO).is_err(), "connect: no time, no attempt");
+    let start = Instant::now();
+    let second = connect_any(&[silent.local_addr().unwrap(), address], Duration::from_secs(2));
+    let took = start.elapsed();
+    c.check(second.is_ok(), "connect: a silent address leaves time for the next one");
+    c.check(took >= Duration::from_millis(900) && took < Duration::from_millis(1900), "connect: and it gets its share only");
+    c.check(connect_any(&[], Duration::from_secs(1)).is_err(), "connect: no address is an error");
+}
+
 fn main() {
     let mut c = Checks { passed: 0, failed: 0, section: "", counts: Vec::new() };
+    let relay = relay_limit();
     check_wire(&mut c);
     check_reply(&mut c);
     check_values(&mut c);
     check_message(&mut c);
     check_session(&mut c);
     check_socket(&mut c);
+    check_connect(&mut c);
     check_memory_transport(&mut c);
     check_describe(&mut c);
     check_codes(&mut c);
+    c.section("connect limit of a relay");
+    let (took, refused) = relay.join().unwrap();
+    c.check(refused, "connect_tcp: a silent relay is mail.io.connect");
+    c.check(took > 28.0 && took < 45.0, "connect_tcp: after about 30 seconds");
     let parts: Vec<String> = c.counts.iter().map(|(k, v)| format!("\"{}\":{}", k, v)).collect();
     println!("STATUS-TESTED {{{}}}", parts.join(","));
     println!("mail self-check: {} passed, {} failed", c.passed, c.failed);

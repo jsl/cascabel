@@ -35,7 +35,7 @@ pub use cascabel_mail::{
     PlainBody, Security, Session, Stage, Stamp, Step, Text,
 };
 pub use decl::{describe, text, Catalog, Content, Described, MailArgs, MailDecl, Param, ParamKind};
-pub use deliver::{deliver, stamp, Clock, Connection, Entropy, FixedClock, Mailer, OsEntropy, SeqEntropy, SystemClock, TcpTransport, Transport};
+pub use deliver::{connect_any, connect_within, deliver, stamp, Clock, Connection, Entropy, FixedClock, Mailer, OsEntropy, SeqEntropy, SystemClock, TcpTransport, Transport, CONNECT_LIMIT};
 pub use log::{MailEvent, MailLog, MemoryLog, NoLog};
 pub use memory::{MemoryInbox, MemoryTransport, SentMail};
 pub use observe::ToLog;

@@ -7,14 +7,14 @@
 //! completes or after close/failure.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
 use cascabel_fetch::{CheckedAddr, FetchError};
 use cascabel_fetch_shell::{socket_addr, Conn, Connector, PlainTcp};
 use cascabel_mail::{Domain, Io, MailError};
-use cascabel_mailer::Transport;
+use cascabel_mailer::{connect_within, Transport, CONNECT_LIMIT};
 use cascabel_tls::{Limits, TlsClientConfig, TlsClientStream, TlsError};
 use cascabel_tls_pure as pure;
 
@@ -190,38 +190,21 @@ pub struct TlsMailTransport {
 }
 
 fn connect_tcp_address(address: &str, timeout: Option<Duration>) -> Result<TcpStream, MailError> {
-    let stream = match timeout {
-        Some(limit) => {
-            let mut addrs = match address.to_socket_addrs() {
-                Ok(it) => it,
-                Err(_) => return Err(MailError::Io(Io::Connect)),
-            };
-            let first = match addrs.next() {
-                Some(addr) => addr,
-                None => return Err(MailError::Io(Io::Connect)),
-            };
-            match TcpStream::connect_timeout(&first, limit) {
-                Ok(s) => s,
-                Err(_) => return Err(MailError::Io(Io::Connect)),
-            }
-        }
-        None => match TcpStream::connect(address) {
-            Ok(s) => s,
-            Err(_) => return Err(MailError::Io(Io::Connect)),
-        },
-    };
+    let stream = connect_within(address, timeout.unwrap_or(CONNECT_LIMIT))?;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(600)));
     Ok(stream)
 }
 
 impl TlsMailTransport {
     /// Connects plain TCP to `address` (`host:port`) ready for SMTP STARTTLS upgrade.
+    /// Gives up after `CONNECT_LIMIT`.
     pub fn connect_starttls(address: &str, config: Arc<TlsClientConfig>) -> Result<TlsMailTransport, MailError> {
         let tcp = connect_tcp_address(address, None)?;
         Ok(TlsMailTransport::from_tcp(tcp, config))
     }
 
     /// Connects plain TCP to `address` with an explicit connect timeout, ready for STARTTLS.
+    /// The timeout covers all addresses of the name; each gets an equal share of what is left.
     pub fn connect_starttls_timeout(
         address: &str,
         config: Arc<TlsClientConfig>,
@@ -243,6 +226,7 @@ impl TlsMailTransport {
 
     /// Connects TCP to `address` (`host:port`) and immediately completes implicit TLS (SMTPS)
     /// verifying the server's certificate against `config` and `server_name`.
+    /// Connecting gives up after `CONNECT_LIMIT`; the handshake has its own limit in `Limits`.
     pub fn connect_smtps(
         address: &str,
         server_name: &str,

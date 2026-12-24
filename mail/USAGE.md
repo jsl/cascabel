@@ -117,11 +117,23 @@ db.transaction(|tx| {
 ```
 
 - Rendered once, at post time: every retry sends the same bytes and the same Message-ID.
+- **Multi-tenant keys & dedupe:** `cascabel_outbox` is keyed by `UNIQUE(kind, key)` with
+  no `account` column and does **not** compare bodies on dedupe. In shared multi-tenant
+  databases, prefix keys canonically per tenant (e.g., `t<account>_<local_key>` via
+  `cascabel_jobs::scoped_key_bytes` or `cascabel_scoped_jobs::post` for `Envelope`s), or
+  two tenants posting `invite-user-42` on the same `OutboxDecl` will collide and drop the
+  second mail silently. Same-key reposts with a different body return
+  `Posted { deduped: true }` with the first parcel's IDs.
 - Accepted (2xx) completes; 4xx and IO errors retry on the kind's backoff; 5xx and TLS-policy
   failures fail at once. At least once: a crash after the server's 250 but before the commit
   sends it again, with the same Message-ID.
 - Stored: the envelope (addresses re-checked by `Address::parse` when read back) and the
   rendered message. Credentials are the `Mailer`'s and are never stored.
+
+- Connecting to a mail server gives up after `CONNECT_LIMIT` (30 seconds, `mail.io.connect`).
+  The limit covers all addresses of the name, each with an equal share of the time left, but
+  not the name lookup. A transport of your own can use `connect_within(address, limit)`, or
+  `connect_any(addrs, limit)` for addresses that are already known.
 
 ## Testing an app's mail: the in-memory test sink (`cascabel_mailer::testing`)
 

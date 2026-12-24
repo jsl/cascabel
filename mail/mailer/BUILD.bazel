@@ -6,6 +6,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 # whose verified build still has open goals).
 rattle_library(
     name = "cascabel_mailer",
+    # `CONNECT_LIMIT` calls `Duration::from_secs`.
+    const_eval = True,
     deps = [
         "//json:cascabel_json",
         "//mail:cascabel_mail",

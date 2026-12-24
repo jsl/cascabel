@@ -128,7 +128,10 @@ clamped to its buffer *inside the wrapper*. The opaque types are `ServerConfig`/
     upgrades the live `TcpStream` in-place via `TlsClientConfig::connect_stream_with_limits`,
     flipping `is_encrypted()` to `true` only after verified handshake completion and poisoning
     the channel (`Err(MailError::TlsFailed)`) on any failure; `connect_smtps` runs implicit TLS
-    immediately before the SMTP banner.
+    immediately before the SMTP banner. Connecting gives up after `CONNECT_LIMIT` (30 seconds)
+    or the limit given to `connect_starttls_timeout`. The limit covers all addresses of the
+    name, each with an equal share of the time left. It covers neither the name lookup nor the
+    TLS handshake, which has its own limit in `Limits`.
 
 The Rust dialect makes every declared type droppable. So `TlsStream` is affine (drop sends
 close_notify), not linear. A linear "must close" type would have to be declared in plain Rattle
