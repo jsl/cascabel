@@ -188,7 +188,7 @@ Details on per-crate contracts and libraries are in [core](../core/PROOF-STATUS.
 - **Process aborts on panic**: a panic in an application handler or `.rs` code
   aborts the process (`SIGILL`; `catch_unwind` is a no-op in Rattle). Worker
   supervision (`runtime/supervision`, `runtime/production`) restarts crashed
-  workers and drains in-flight work cleanly, but does not prevent the failing
+  workers, more slowly beyond the restart budget, and drains in-flight work cleanly, but does not prevent the failing
   request from aborting its worker.
 - **Rust-dialect semantics**: `.rs` modules prove memory safety and callee
   `requires`, not functional correctness, termination, or panic-freedom.

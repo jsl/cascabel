@@ -289,6 +289,12 @@ differs explicitly from Erlang/BEAM actor isolation:
   threads do **not** isolate panics. Fault recovery is strictly at the **OS process boundary**
   via `runtime/supervision/supervise.py` + `cascabel_worker::run` (keeping the listening
   socket open across worker restarts and bounding restart frequency via `RestartPolicy`).
+  A worker that fails more often than `--restarts` per `--window` before any worker was ready
+  makes the supervisor exit with status 1. Once a worker has been ready, the supervisor stays:
+  it prints `throttled` and waits longer before each restart, up to `--max-backoff`, until a worker
+  has stayed ready for `--window`. Alert on
+  `throttled`, or pass `--escalate` to make the supervisor exit then too. `supervise_args()`
+  sets neither option, so add them to the command if you want other than the defaults.
 - **Memory & backpressure isolation:** Instead of per-actor heaps and mailboxes, Cascabel
   isolates load through upfront **aggregate process budgets** (`ProductionPlan`,
   `listener::Budgets`, and `Dispatch` bounded capacity).

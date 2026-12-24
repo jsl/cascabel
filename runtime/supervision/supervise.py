@@ -17,12 +17,29 @@ class Budget:
         self.limit = limit
         self.window = window
         self.failures = deque()
+        self.excess = 0
 
-    def allow(self, now):
+    def allow(self, now, healthy=False):
+        """Counts a failure at `now`. False once the budget is spent, and from then on until a
+        worker was `healthy`, that is, ready for a whole window."""
+        if healthy:
+            self.excess = 0
         while self.failures and now - self.failures[0] >= self.window:
             self.failures.popleft()
         self.failures.append(now)
-        return len(self.failures) <= self.limit
+        if len(self.failures) <= self.limit and not self.excess:
+            return True
+        self.excess += 1
+        return False
+
+    def wait(self, base, most):
+        """Seconds before the next start: `base` within the budget, doubling per failure beyond it."""
+        wait = base
+        for _ in range(self.excess):
+            if wait >= most:
+                break
+            wait *= 2
+        return max(base, min(most, wait))
 
 
 def event(name, pid):
@@ -46,6 +63,7 @@ def launch(listener, command):
 def supervise(listener, command, options):
     budget = Budget(options.restarts, options.window)
     stopping = False
+    served = False
 
     def stop(signum, frame):
         nonlocal stopping
@@ -58,6 +76,7 @@ def supervise(listener, command, options):
         process, control = launch(listener, command)
         event("starting", process.pid)
         ready = False
+        since = math.inf
         deadline = time.monotonic() + options.startup
         try:
             with control:
@@ -72,7 +91,8 @@ def supervise(listener, command, options):
                             break
                         if message != b"R" or ready:
                             break
-                        ready = True
+                        ready = served = True
+                        since = time.monotonic()
                         event("ready", process.pid)
                 # EOF tells the worker to retire admission, including if the parent exits.
             if stopping:
@@ -88,10 +108,15 @@ def supervise(listener, command, options):
                 process.kill()
             process.wait()
         event("down", process.pid)
-        if not budget.allow(time.monotonic()):
-            event("escalated", process.pid)
-            return 1
-        until = time.monotonic() + options.backoff
+        now = time.monotonic()
+        if not budget.allow(now, now - since >= options.window):
+            # A service that never came up is misconfigured. One that did must not stay down
+            # because of what its clients send, so it goes on more slowly.
+            if options.escalate or not served:
+                event("escalated", process.pid)
+                return 1
+            event("throttled", process.pid)
+        until = time.monotonic() + budget.wait(options.backoff, options.max_backoff)
         while not stopping and time.monotonic() < until:
             time.sleep(.01)
     return 0
@@ -102,12 +127,15 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=3000)
     parser.add_argument("--restarts", type=int, default=3)
-    for name, default in [("window", 5), ("grace", 10), ("startup", 15), ("backoff", .2)]:
+    for name, default in [("window", 5), ("grace", 10), ("startup", 15), ("backoff", .2),
+                          ("max-backoff", 2)]:
         parser.add_argument("--" + name, type=float, default=default)
+    parser.add_argument("--escalate", action="store_true",
+                        help="exit when the restart budget is spent, even after the service was ready")
     parser.add_argument("command", nargs="+")
     args = parser.parse_args()
     if args.restarts < 0 or any(not math.isfinite(v) or v <= 0 for v in
-                               (args.window, args.grace, args.startup, args.backoff)):
+                               (args.window, args.grace, args.startup, args.backoff, args.max_backoff)):
         parser.error("invalid restart or timeout configuration")
     with socket.create_server((args.host, args.port)) as listener:
         return supervise(listener, args.command, args)

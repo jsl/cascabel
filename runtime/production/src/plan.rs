@@ -27,7 +27,8 @@ impl TransportMode {
     }
 }
 
-/// Worker restart budget for external supervision (`supervise.py`).
+/// Worker restart budget for external supervision (`supervise.py`). Beyond it, a service that
+/// was ready restarts more slowly, and one that never was ready stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestartPolicy {
     pub max_restarts: u32,
