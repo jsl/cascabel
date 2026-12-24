@@ -977,9 +977,13 @@ fn demo_and_public_admission_are_strictly_separated() {
     bad.packages[0].illustrative_review_level = Some(ReviewLevel::Tested);
     assert!(bad.validate().is_err());
 
-    let mut bad = valid_pub.clone();
-    bad.packages[0].attributes.maintainer.consent_recorded = false;
-    assert!(bad.validate().is_err());
+    // Consent is recorded but not required, and its absence stays visible.
+    let mut unasked = valid_pub.clone();
+    unasked.packages[0].attributes.maintainer.consent_recorded = false;
+    unasked.validate().unwrap();
+    let note = "maintainer_consent_not_recorded";
+    assert!(unasked.packages[0].to_public_inspect_json().to_json_compact().contains(note));
+    assert!(!valid_pub.packages[0].to_public_inspect_json().to_json_compact().contains(note));
 
     let mut bad = valid_pub.clone();
     bad.packages[0].review_level = None;

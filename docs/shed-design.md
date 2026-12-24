@@ -295,7 +295,7 @@ Deferred from M0 and M1: external Git dependencies, version ranges, open publish
 
 Once M1 local offline replay is proven:
 
-- Pilot an independent third-party library with explicit author permission.
+- Pilot an independent third-party library.
 - Pilot a curated, read-only static index at `index.shedpkg.dev` (subject to the hosting and origin-isolation boundaries above) serving immutable versioned archives.
 - Require AI review for every dependency and version, including transitive dependencies, and a maintainer decision before listing.
 - Publish review status separately from archives so a review can be withdrawn or updated without mutating any archive.

@@ -480,12 +480,31 @@ fn shadow_time_alone_grants_nothing_and_mandatory_holds_fire() {
     assert_eq!(d.proposal, ShadowProposal::Hold);
     assert!(d.reasons.contains(&"missing-external-static-review".to_string()));
 
-    // Missing maintainer consent at 100h -> Hold.
+    // Consent is not required: a missing record changes nothing.
+    let with_consent = evaluate_shadow_admission(&base_receipt, &base_receipt.inputs, &ledger, &cfg, 100);
     let mut r = base_receipt.clone();
     r.checks.maintainer_consent.status = ConsentRecordStatus::Missing;
+    r.checks.maintainer_consent.author_id = None;
+    let d = evaluate_shadow_admission(&r, &r.inputs, &ledger, &cfg, 100);
+    assert_eq!(d.proposal, with_consent.proposal);
+    assert_eq!(d.reasons, with_consent.reasons);
+
+    // A record that claims consent without naming its author -> Hold.
+    r.checks.maintainer_consent.status = ConsentRecordStatus::Verified;
     let d = evaluate_shadow_admission(&r, &r.inputs, &ledger, &cfg, 100);
     assert_eq!(d.proposal, ShadowProposal::Hold);
-    assert!(d.reasons.contains(&"missing-maintainer-consent".to_string()));
+    assert!(d.reasons.contains(&"consent-record-without-author".to_string()));
+
+    // An author's opt-out or withdrawal still rejects.
+    for (status, reason) in [
+        (ConsentRecordStatus::OptedOut, "author-opted-out"),
+        (ConsentRecordStatus::Withdrawn, "package-withdrawn"),
+    ] {
+        r.checks.maintainer_consent.status = status;
+        let d = evaluate_shadow_admission(&r, &r.inputs, &ledger, &cfg, 100);
+        assert_eq!(d.proposal, ShadowProposal::Reject);
+        assert!(d.reasons.contains(&reason.to_string()));
+    }
 
     // Missing consumer test at 100h -> Hold.
     let mut r = base_receipt.clone();

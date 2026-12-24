@@ -17,8 +17,8 @@ project for previews.
 
 [Send a public repository URL](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
 or open a PR directly. We can prepare the metadata. A suggestion starts a
-review. Listing requires maintainer consent, license and build checks, AI
-review and human approval.
+review. Listing requires license and build checks, AI review and human
+approval. It does not require the maintainer’s consent.
 
 For a simple library, add just one file at the repository root, `Shed.toml`.
 
@@ -132,8 +132,8 @@ Omit the root to check the workspace.
 
 Only a graph entirely eligible for standard review exits zero. Packaging errors
 stop the check. Reviewers still need to compare the declarations with the
-actual texts and confirm maintainer consent. This command never approves a
-package, changes a lock or restricts local use.
+actual texts. This command never approves a package, changes a lock or
+restricts local use.
 
 Use exact SPDX identifiers. Flat `AND` lists take the strictest result.
 Flat `OR` lists with the same review category keep it, including

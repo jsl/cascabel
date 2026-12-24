@@ -2578,12 +2578,6 @@ impl CatalogSnapshot {
                     pkg_label
                 ));
             }
-            if !pkg.attributes.maintainer.consent_recorded {
-                return Err(format!(
-                    "public-deployed snapshot package '{}' requires consent_recorded = true",
-                    pkg_label
-                ));
-            }
             let Some(review_level) = pkg.review_level else {
                 return Err(format!(
                     "public-deployed snapshot package '{}' requires an explicit review_level",

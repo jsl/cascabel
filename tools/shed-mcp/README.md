@@ -38,7 +38,7 @@ cargo run --locked --offline -- --demo --bind 127.0.0.1:39246
 `--mode public` is the default and **fails closed**:
 
 - Starting `shed-mcp` without `--demo` and without `--snapshot <path>` exits non-zero.
-- Passing a `fixture-demo` snapshot, a file with unknown or duplicate fields, or a snapshot containing synthetic, fixture, unadmitted, unlisted, unconsented, private-helper-leaking, or un-evidenced records exits non-zero.
+- Passing a `fixture-demo` snapshot, a file with unknown or duplicate fields, or a snapshot containing synthetic, fixture, unadmitted, unlisted, private-helper-leaking, or un-evidenced records exits non-zero.
 - Every public admission (`admission_evidence_ref`) and compatibility verdict (`evidence_refs`) must resolve to structured `evidence_records` matching exact package, version, source pin (`revision`, `tree_sha256`, `subdir`), `archive_sha256`, transitive `closure_sha256`, toolchain identity (`impl_id`, `revision`, `binary_sha256`, `flags`, `rules_digest`, `assumptions_digest`), and `target_triple`.
 - Public snapshots must form a closed dependency and export graph (no orphan, candidate, yanked/unavailable edge from an active release, ambiguous export, cyclic, or mismatched-platform edges).
 - Private helper crate names and internal paths are stripped from public projections, leaving only `private_helper_count`, opaque `private_helper_digest`, and `source_pin.closure_sha256`.
@@ -55,7 +55,7 @@ shed-mcp --mode public \
 In public mode:
 
 - Every response includes `"catalog_mode": "public-deployed"` and `"admission_authoritative": true`.
-- Every release must have `admitted: true`, `listed: true`, `demo_visible: false`, `fixture: false`, `synthetic: false`, `consent_recorded: true`, a non-null `review_level`, `illustrative_review_level: null`, explicit `admission_evidence_ref`, non-empty `evidence_refs`, and complete `source_pin` digests (`tree_sha256`, `archive_sha256`, `closure_sha256`).
+- Every release must have `admitted: true`, `listed: true`, `demo_visible: false`, `fixture: false`, `synthetic: false`, a non-null `review_level`, `illustrative_review_level: null`, explicit `admission_evidence_ref`, non-empty `evidence_refs`, and complete `source_pin` digests (`tree_sha256`, `archive_sha256`, `closure_sha256`).
 - Review levels are cross-checked against recorded evidence: `Listed` requires passing source/authorship/license and human admission; `Tested` requires passing build, tests, AI review, and human admission; `Proved` additionally requires a passing contract proof with non-empty `checker_id` and `checker_version`.
 - Availability (`active`, `yanked`, `unavailable`) is separate from historical evidence: historical releases remain inspectable while `available_for_new_locks` is `false` and default `search` omits them (opt in via `include_unavailable: true`).
 - Unknown JSON fields and duplicate object keys are rejected at every level using the shared `shed::catalog_io` parser.

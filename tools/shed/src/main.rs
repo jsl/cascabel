@@ -353,7 +353,7 @@ fn main() {
             if !dry_run {
                 eprintln!(
                     "error: shed publish is not available; only `shed publish --dry-run` (an offline preview) is supported. \
-Listing requires maintainer consent, license and build checks, review and human approval."
+Listing requires license and build checks, review and human approval."
                 );
                 process::exit(2);
             }

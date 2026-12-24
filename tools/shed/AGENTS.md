@@ -15,8 +15,10 @@ and revision**. Each level includes the previous one.
 | **Tested** | Shed independently built this release, ran behavioral tests and completed AI review of the shipped code and dependencies. Link the results and name the platforms tested. |
 | **Proved** | Shed also checked functional contracts against the implementation. Link the checked targets and state the properties, exclusions and assumptions. |
 
-A suggestion stays a candidate until admitted. The pilot requires maintainer
-consent, license and build checks, AI review and a human listing decision.
+A suggestion stays a candidate until admitted. The pilot requires
+license and build checks, AI review and a human listing decision. It does not
+require the maintainer’s consent. Do not list a package whose author opted out or
+withdrew it: the snapshot check cannot see that, so the reviewer has to.
 A review report can recommend a level. It cannot grant approval or publish.
 
 Record who maintains the package separately from its evidence level. Also

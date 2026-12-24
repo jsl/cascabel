@@ -1498,9 +1498,9 @@ fn push_unique(reasons: &mut Vec<String>, reason: impl Into<String>) {
 /// Invariants:
 /// - `shadow_mode == true`, `authorizes_publish == false`, `grants_admission == false`,
 ///   `actual_authorization == None` always.
-/// - Elapsed waiting time alone grants **nothing**: missing maintainer consent, missing external
-///   static review, missing checks, stale inputs, conflicting reviews, unclear licensing, new
-///   assumptions, or sensitive categories always `Hold` or `Reject`.
+/// - Elapsed waiting time alone grants **nothing**: missing external static review, missing
+///   checks, stale inputs, conflicting reviews, unclear licensing, new assumptions, or sensitive
+///   categories always `Hold` or `Reject`.
 pub fn evaluate_shadow_admission(
     receipt: &AdmissionReceipt,
     current_inputs: &ReceiptInputs,
@@ -1520,10 +1520,11 @@ pub fn evaluate_shadow_admission(
         StewardshipStatus::UnsolicitedLocalCuration | StewardshipStatus::AuthorAdopted => {}
     }
 
+    // Consent is recorded, not required. An author's opt-out or withdrawal still rejects.
     match receipt.checks.maintainer_consent.status {
         ConsentRecordStatus::OptedOut => push_unique(&mut reject_reasons, "author-opted-out"),
         ConsentRecordStatus::Withdrawn => push_unique(&mut reject_reasons, "package-withdrawn"),
-        ConsentRecordStatus::Missing => push_unique(&mut hold_reasons, "missing-maintainer-consent"),
+        ConsentRecordStatus::Missing => {}
         ConsentRecordStatus::Verified => {
             if receipt
                 .checks
@@ -1533,7 +1534,8 @@ pub fn evaluate_shadow_admission(
                 .map(|s| s.trim().is_empty())
                 .unwrap_or(true)
             {
-                push_unique(&mut hold_reasons, "missing-maintainer-consent");
+                // A record that claims consent has to name who gave it.
+                push_unique(&mut hold_reasons, "consent-record-without-author");
             }
         }
     }
