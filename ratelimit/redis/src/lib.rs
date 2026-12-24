@@ -1,7 +1,7 @@
 //! Optional synchronous Redis helpers for an isolated loopback sidecar.
 //! No implicit fallback or retry. A lost reply may have charged the request.
 use cascabel_ratelimit::Params;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -89,7 +89,7 @@ impl Endpoint {
             }
         };
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = match existing {
+        let mut stream = match existing.filter(is_quiet) {
             Some(stream) => stream,
             None => {
                 TcpStream::connect_timeout(&addr, remaining()?).map_err(|_| Error::Unavailable)?
@@ -114,6 +114,19 @@ impl Endpoint {
             timeout: self.timeout,
         })
     }
+}
+
+/// Whether a kept connection may carry another request: open, and with nothing to read. It does
+/// not wait, and leaves the socket blocking. A byte, an end of stream or an error says no.
+fn is_quiet(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let nothing = match stream.peek(&mut [0u8; 1]) {
+        Ok(_) => false,
+        Err(e) => e.kind() == ErrorKind::WouldBlock,
+    };
+    stream.set_nonblocking(false).is_ok() && nothing
 }
 
 struct Reply {
@@ -443,8 +456,13 @@ pub struct ScriptChannel<'a> {
 }
 
 impl ScriptChannel<'_> {
-    /// Retain a connection only after fully decoding a successful reply.
-    /// On transport or protocol failure, drop it without replaying the call.
+    /// Retain a connection only after fully decoding a successful reply, and use it
+    /// again only if it is still open with nothing to read. Otherwise drop it before
+    /// sending and connect afresh for this call. On transport or protocol failure
+    /// during a call, drop it without replaying the call.
+    ///
+    /// Bytes that arrive after that check cannot be told from this call's reply. The
+    /// server must be trusted to send one reply per request.
     pub fn run(&mut self, keys: &[&[u8]], args: &[&[u8]]) -> Result<Vec<Vec<u8>>, Error> {
         let wire = self.script.request(keys, args)?;
         let mut reply = self.script.endpoint.exchange(&wire, self.stream.take())?;

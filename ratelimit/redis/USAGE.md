@@ -89,6 +89,14 @@ For repeated operations on one dedicated worker, create a mutable
 ScriptChannel with script.channel(). It opens lazily on the first run
 and reuses a single socket for the same script. Each request gets its
 own timeout. A malformed or lost reply retires the socket immediately.
-Only the next explicit call opens another. Choose this mode when the
-application can tolerate failed calls after idle socket closure. Keep
-the default one-shot script.run for infrequent operations.
+Only the next explicit call opens another.
+
+Before a kept socket is used again, run checks without waiting that it is
+still open and has nothing to read. If not, it drops the socket before
+sending and opens a new one for the same call, within the same timeout.
+Nothing is sent twice. Two things remain. Bytes that arrive after the check
+cannot be detected and would be read as this call's reply, so the server must
+send exactly one reply per request. A socket that closes after the check
+fails the call with an ambiguous outcome. Choose this mode when the
+application can tolerate that. Keep the default one-shot script.run for
+infrequent operations.

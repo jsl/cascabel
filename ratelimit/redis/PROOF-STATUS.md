@@ -19,3 +19,10 @@ their own tests and review. No termination or latency guarantee is provided.
 A loopback peer verifies two serial operations share one connection,
 then returns a malformed reply and checks the next operation arrives on
 a fresh socket without a replay. Live timings are diagnostic only.
+
+A loopback peer also sends a second reply with the first or between two
+calls, ends its stream, or closes, all while the connection is kept. The next
+call must get its own answer on a new connection, and no request may arrive
+twice. The check script plants two faults (no check, and a socket left
+non-blocking) and requires these tests to fail. Bytes that arrive after the
+check are not detected, and no test covers them.

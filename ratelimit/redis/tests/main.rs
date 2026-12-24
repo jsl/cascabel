@@ -2,9 +2,9 @@ use cascabel_redis_bucket::RedisScript;
 use cascabel_redis_bucket::{Bucket, Decision, Error, RedisBuckets, RedisMarkers, RedisRecords};
 use cascabel_redis_bucket::{LeaseScope, RedisLeases};
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Barrier};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn bucket(id: u8, n: u32) -> Bucket {
     Bucket::new([id; 32], n, 60000).unwrap()
@@ -45,6 +45,7 @@ fn fake(answer: &'static [u8], expected: Result<Decision, Error>) {
 
 fn offline() {
     channel_checks();
+    kept_checks();
     script_checks();
     lease_checks();
     record_checks();
@@ -131,6 +132,8 @@ fn live() {
 fn main() {
     if std::env::args().any(|s| s == "--live") {
         live();
+    } else if std::env::args().any(|s| s == "--kept") {
+        kept_checks();
     } else {
         offline();
     }
@@ -427,6 +430,135 @@ fn channel_checks() {
     println!(
         "same socket reused, malformed reply retired without replay, next call connected afresh"
     );
+}
+
+/// What the fake server does with the first connection after a valid reply.
+#[derive(Clone, Copy, PartialEq)]
+enum Kept {
+    SamePacket,
+    BetweenCalls,
+    EndOfStream,
+    Closed,
+}
+
+/// One request that ends in a one-byte argument, or None when the client has gone.
+fn one_byte_request(sock: &mut TcpStream) -> Option<u8> {
+    sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut data = [0; 256];
+    let mut n = 0;
+    while !(data[..n].ends_with(b"\r\n") && data[..n - 3].ends_with(b"$1\r\n")) {
+        match sock.read(&mut data[n..]) {
+            Ok(got) if got > 0 => n += got,
+            _ => return None,
+        }
+    }
+    Some(data[n - 3])
+}
+
+/// Three calls on one channel, with a fault on the kept connection between the first and the
+/// second. Returns what went wrong. The server's log has each request with its connection.
+fn kept_case(fault: Kept, second_is_answered: bool) -> Vec<String> {
+    const STRAY: &[u8] = b"*1\r\n$5\r\nstray\r\n";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let (done, ready) = std::sync::mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let mut log = Vec::new();
+        let (mut first, _) = listener.accept().unwrap();
+        log.push((1, one_byte_request(&mut first).unwrap()));
+        let mut answer = b"*1\r\n$1\r\na\r\n".to_vec();
+        if fault == Kept::SamePacket {
+            answer.extend_from_slice(STRAY);
+        }
+        first.write_all(&answer).unwrap();
+        wait.recv().unwrap();
+        match fault {
+            Kept::SamePacket => {}
+            Kept::BetweenCalls => first.write_all(STRAY).unwrap(),
+            Kept::EndOfStream | Kept::Closed => first.shutdown(Shutdown::Write).unwrap(),
+        }
+        let mut first = Some(first);
+        if fault == Kept::Closed {
+            first = None;
+        }
+        done.send(()).unwrap();
+        // Whatever still comes on the first connection was sent on a connection that is not fit.
+        if let Some(sock) = first.as_mut() {
+            while let Some(id) = one_byte_request(sock) {
+                log.push((1, id));
+            }
+        }
+        listener.set_nonblocking(true).unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let Ok((mut next, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            next.set_nonblocking(false).unwrap();
+            while let Some(id) = one_byte_request(&mut next) {
+                log.push((2, id));
+                if second_is_answered {
+                    // Late, so that a socket left in non-blocking mode would fail.
+                    std::thread::sleep(Duration::from_millis(50));
+                    next.write_all(&[b"*1\r\n$1\r\n".as_slice(), &[id], b"\r\n"].concat()).unwrap();
+                }
+            }
+            break;
+        }
+        log
+    });
+    let limit = Duration::from_millis(if second_is_answered { 5000 } else { 1000 });
+    let db = RedisScript::loopback("return ARGV", port, limit).unwrap();
+    let mut channel = db.channel();
+    let mut wrong = Vec::new();
+    let mut expect = |ok: bool, what: String| {
+        if !ok {
+            wrong.push(what);
+        }
+    };
+    let one = channel.run(&[b"k"], &[b"a"]);
+    expect(one == Ok(vec![b"a".to_vec()]), format!("first run: {:?}", one));
+    go.send(()).unwrap();
+    ready.recv().unwrap();
+    // Let the bytes or the end of the stream cross the loopback.
+    std::thread::sleep(Duration::from_millis(50));
+    let start = Instant::now();
+    let two = channel.run(&[b"k"], &[b"b"]);
+    let mut requests = vec![(1, b'a'), (2, b'b')];
+    if second_is_answered {
+        expect(two == Ok(vec![b"b".to_vec()]), format!("second run: {:?}", two));
+        // The new connection is kept in its turn.
+        let three = channel.run(&[b"k"], &[b"c"]);
+        expect(three == Ok(vec![b"c".to_vec()]), format!("third run: {:?}", three));
+        requests.push((2, b'c'));
+    } else {
+        expect(two == Err(Error::Unavailable), format!("second run: {:?}", two));
+        expect(start.elapsed() < Duration::from_millis(3000), "the time limit".to_string());
+    }
+    drop(channel);
+    let log = server.join().unwrap();
+    expect(log == requests, format!("requests (connection, argument): {:?}", log));
+    wrong
+}
+
+fn kept_checks() {
+    let mut failed = 0;
+    for (fault, answered, name) in [
+        (Kept::SamePacket, true, "a second reply in the same packet"),
+        (Kept::BetweenCalls, true, "a reply between two calls"),
+        (Kept::EndOfStream, true, "the server's end of stream while idle"),
+        (Kept::Closed, true, "closed by the server while idle"),
+        (Kept::SamePacket, false, "a second reply, then no answer to the next call"),
+    ] {
+        for what in kept_case(fault, answered) {
+            println!("FAILED: {}: {}", name, what);
+            failed += 1;
+        }
+    }
+    assert_eq!(failed, 0);
+    println!("a kept connection with stray bytes or closed is replaced before sending, nothing sent twice");
 }
 
 fn channel_cost() {
