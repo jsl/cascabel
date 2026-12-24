@@ -1,67 +1,94 @@
 #!/usr/bin/env python3
-"""Planted bugs in cascabel_jobs: each must make `bazel build //jobs:cascabel_jobs` fail.
+"""Planted bugs in cascabel_jobs (planted.json): each must make the verified build fail, and in
+the proof that the entry names.
 
 Copies this crate's proved part (src/, specs/, proofs/, BUILD.bazel) into a second lane module
 (MOD, default $CASCABEL_SCRATCH/lanes/lib-jobs/proof/broken, which needs the lane's
-MODULE.bazel, .bazelrc and .bazelversion), applies one mutation, builds, and reports.
-Writes a JSON summary to OUT_JSON if set. Exit 0 only if every mutant is refused.
+MODULE.bazel, .bazelrc and .bazelversion, and no jobs/ yet: this script makes MOD/jobs, removes only
+what it made, and refuses a MOD that has one). First the copy must build unchanged: otherwise a
+failure says nothing about the planted bug. Then each bug is applied to a fresh copy and built. It
+is refused only if the proof step ran and failed at the proof in `refused_by`. Any other failure is reported as such and fails this check.
+Writes a JSON summary to OUT_JSON if set. Exit 0 only if every planted bug is refused.
 """
-import json, os, shutil, subprocess, sys
+import atexit, json, os, re, shutil, subprocess, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-jobs/proof/broken"))
 BAZEL = os.environ.get("BAZEL", "bazel")
-MUTANTS = [
-    ("claim takes over a claimed job (valid lease or not)",
-     "if self.state != READY || self.run_at > now || now >= MAX_TIME_MS || lease_ms == 0 {",
-     "if self.state > CLAIMED || self.run_at > now || now >= MAX_TIME_MS || lease_ms == 0 {"),
-    ("claim does not use up an attempt (the stale holder's token would still match)",
-     "            attempts: self.attempts + 1,\n            max_attempts: self.max_attempts,\n            run_at: self.run_at,",
-     "            attempts: self.attempts,\n            max_attempts: self.max_attempts,\n            run_at: self.run_at,"),
-    ("reap ignores the lease's end (reaps a job under a valid lease)",
-     "if self.state != CLAIMED || self.lease_until > now {\n            return *self;",
-     "if self.state != CLAIMED {\n            return *self;"),
-    ("settle ignores the lease token (a late decision overwrites the new holder's)",
-     "if self.state != CLAIMED || self.attempts != decision.attempt {",
-     "if self.state != CLAIMED {"),
-    ("settle retries a job that has no attempt left",
-     "if decision.outcome == 1 && a < m {", "if decision.outcome == 1 {"),
-    ("exponential backoff doubles past the cap",
-     "            if d > self.cap / 2 {\n                d = self.cap;\n            } else {\n                d = d * 2;\n            }",
-     "            d = d * 2;"),
-    ("retry_after may come sooner than the declared backoff",
-     "let delay = if asked > declared { asked } else { declared };", "let delay = asked;"),
-    ("cursor fires missed ticks in a burst (does not move past now)",
-     "        self.next = match schedule.next_after(now) {", "        self.next = match schedule.next_after(tick) {"),
-    ("an interval schedule lands one interval early (never fires)",
-     "let next = (after_ms / self.interval + 1) * self.interval;", "let next = (after_ms / self.interval) * self.interval;"),
-    ("step drops the jobs after the one it changes",
-     "    out.push(transition(&one[0], event));\n    push_jobs(&mut out, tail);", "    out.push(transition(&one[0], event));"),
-    ("census counts a dead job as done",
-     "        } else {\n            c.dead += 1;", "        } else {\n            c.done += 1;"),
-    ("restore accepts a ready job with no attempt left",
-     "        if state == READY && attempts >= max_attempts {\n            return None;\n        }\n", ""),
-]
 for f in (".bazelrc", ".bazelversion", "MODULE.bazel"):
     if not os.path.exists(os.path.join(MOD, f)):
         print("no lane module at", MOD, "(copy .bazelrc, .bazelversion, MODULE.bazel into it)"); sys.exit(2)
-results = []
-for name, old, new in MUTANTS:
-    shutil.rmtree(MOD + "/jobs", ignore_errors=True)
-    shutil.copytree(SRC, MOD + "/jobs", ignore=shutil.ignore_patterns("tests", "scripts", "worker", "broken", "examples"))
-    p = MOD + "/jobs/src/lib.rt"
-    s = open(p).read()
-    if s.count(old) != 1:
-        print("MUTANT DID NOT APPLY:", name); sys.exit(2)
-    open(p, "w").write(s.replace(old, new))
-    r = subprocess.run([BAZEL, "build", "//jobs:cascabel_jobs"], cwd=MOD, capture_output=True, text=True)
+
+
+COPY = os.path.join(os.path.realpath(MOD), "jobs")
+try:
+    os.mkdir(COPY)  # fails if anything is there, also a link: it is not ours
+except FileExistsError:
+    print(COPY, "exists. This script does not replace it; a killed run can leave one, which you can remove by hand"); sys.exit(2)
+atexit.register(shutil.rmtree, COPY, ignore_errors=True)
+
+
+def fresh():
+    shutil.rmtree(COPY)
+    shutil.copytree(SRC, COPY, ignore=shutil.ignore_patterns("tests", "scripts", "worker", "broken", "examples"))
+
+
+def build():
+    r = subprocess.run([BAZEL, "build", "--build", "--build_tag_filters=", "--nobuild_tests_only",
+                        "--run_validations", "--output_groups=default", "--show_result=1", "//jobs:cascabel_jobs"], cwd=MOD, capture_output=True, text=True)
     out = r.stdout + r.stderr
-    goals = [l.strip() for l in out.splitlines() if l.strip().startswith("goal ") or l.startswith("error: `")]
-    refused = r.returncode != 0
-    results.append({"mutant": name, "refused": refused, "first_goal": goals[0][:200] if goals else ""})
-    print(("REFUSED  " if refused else "ACCEPTED ") + name)
-    for g in goals[:2]:
-        print("    " + g[:240])
-shutil.rmtree(MOD + "/jobs", ignore_errors=True)
+    # Bazel can exit 0 without building the target (--nobuild in a bazelrc).
+    if r.returncode == 0 and "Target //jobs:cascabel_jobs up-to-date" not in out:
+        return None, out
+    return r.returncode, out
+
+
+def why(code, out):
+    """("refused", proofs) when the proof step failed; proofs are the theorems with an open goal,
+    and FILE: LINE of each proof in proofs/ that fails. Else what happened instead."""
+    if code is None:
+        return "not built", []
+    if code == 0:
+        return "accepted", []
+    lines = out.splitlines()
+    if "Checking the theorem of //jobs:cascabel_jobs failed" not in out:
+        return "failed for another reason", [l for l in lines if l.lower().startswith("error")]
+    found = []
+    for i, line in enumerate(lines):
+        m = re.match(r"error: `(\S+)` has goals that its tactic doesn't prove$", line)
+        if m:
+            found.append(m.group(1))
+        elif line.startswith("error") and ("found no proof" in line or "the goal does not follow" in line):
+            at = re.match(r"\s*--> (\S+?):\d+", lines[i + 1])
+            code_line = re.match(r"\s*\d+ \| (.*)", lines[i + 3])
+            if at and code_line:
+                found.append(at.group(1) + ": " + code_line.group(1).strip())
+    return "refused" if found else "failed for another reason", found
+
+
+fresh()
+code, out = build()
+if code != 0:
+    print(out[-3000:]); print("FAIL: the unchanged crate is not built and proved here"); sys.exit(1)
+print("CONTROL  the unchanged crate is proved")
+results = []
+for bug in json.load(open(os.path.join(SRC, "planted.json"))):
+    fresh()
+    p = os.path.join(COPY, bug["file"])
+    s = open(p).read()
+    if s.count(bug["old"]) != 1:
+        print("PLANTED BUG DOES NOT APPLY:", bug["name"]); sys.exit(2)
+    open(p, "w").write(s.replace(bug["old"], bug["new"]))
+    result, found = why(*build())
+    if result == "refused" and bug.get("refused_by") not in found:
+        result = "refused by another proof"
+    results.append({"mutant": bug["name"], "refused": result == "refused", "result": result, "refused_by": found})
+    print("%-8s %s\n    %s" % (result.upper(), bug["name"], ", ".join(found)[:300]))
+fresh()
+code, out = build()
+if code != 0:
+    print(out[-3000:]); print("FAIL: the unchanged crate no longer builds"); sys.exit(1)
 if os.environ.get("OUT_JSON"):
     json.dump(results, open(os.environ["OUT_JSON"], "w"), indent=1)
-sys.exit(0 if all(r["refused"] for r in results) else 1)
+refused = sum(r["refused"] for r in results)
+print("planted bugs: %d of %d refused by the expected proof" % (refused, len(results)))
+sys.exit(0 if results and refused == len(results) else 1)

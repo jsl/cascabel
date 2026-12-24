@@ -21,7 +21,10 @@ use std::marker::PhantomData;
 
 pub mod outbox;
 
-pub use outbox::{key_byte, valid_key, Dispatch, Parcel, MAX_KEY_BYTES, MAX_PARCEL_BYTES, MIN_KEY_BYTES};
+pub use outbox::{
+    key_byte, scoped_key_bytes, valid_key, valid_local_key, Dispatch, Parcel, ScopedKeyError, MAX_KEY_BYTES,
+    MAX_PARCEL_BYTES, MIN_KEY_BYTES, SCOPED_KEY_PREFIX, SCOPED_KEY_SEP,
+};
 
 // ---------------------------------------------------------------------------
 // Limits
@@ -902,6 +905,62 @@ impl Settled {
             "failed"
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A completing transaction that failed
+// ---------------------------------------------------------------------------
+
+/// What the worker saw of a transaction that did a job's work, completed the job, and failed.
+#[derive(Drop, Clone, Copy)]
+pub struct Failure {
+    /// The error is contention or a lost lease (`Busy`, `jobs.store_busy`, `jobs.lease_lost`). These
+    /// codes are reserved: the job's own code should not make them.
+    pub contended: bool,
+    /// The error is one a lost session gives (`Io`, `Timeout`, `jobs.store_failed`). The job's own
+    /// code can return it too.
+    pub store_error: bool,
+    /// COMMIT was sent, or may have been.
+    pub commit_tried: bool,
+    /// The database session was lost, or none could be opened.
+    pub session_lost: bool,
+}
+
+/// What to do about it.
+#[derive(Drop, Clone, Copy)]
+pub enum AfterFailure {
+    /// Nothing was committed: run again after the backoff, if an attempt is left.
+    Retry,
+    /// The job failed by itself: dead.
+    Fail,
+    /// Whether it committed is unknown: store no decision. If it did, the job is done and never
+    /// runs again; if not, its lease expires and `Job::reap` applies.
+    Leave,
+}
+
+/// Never `Retry` when a commit may have taken effect on a lost session; `Retry` only for
+/// contention, or for a session lost before COMMIT.
+#[total]
+pub fn after_failure(f: &Failure) -> AfterFailure
+    ensures unknown { result ≡ types.AfterFailure.Leave ↔ (f.now.commit_tried ≡ true) × (f.now.session_lost ≡ true) }
+    ensures retry {
+        result ≡ types.AfterFailure.Retry
+        → ((f.now.commit_tried ≡ true) × (f.now.session_lost ≡ true) → ⊥)
+          × (f.now.contended ≡ false → (f.now.store_error ≡ true) × (f.now.session_lost ≡ true) × (f.now.commit_tried ≡ false))
+    }
+{
+    if f.session_lost {
+        if f.commit_tried {
+            return AfterFailure::Leave;
+        }
+        if f.store_error {
+            return AfterFailure::Retry;
+        }
+    }
+    if f.contended {
+        return AfterFailure::Retry;
+    }
+    AfterFailure::Fail
 }
 
 // ---------------------------------------------------------------------------

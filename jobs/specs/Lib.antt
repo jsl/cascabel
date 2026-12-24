@@ -4,9 +4,9 @@
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, min, not, refl, true, ℕ, ⊤,
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, eqb, false, leb, length, ltb, min, not, refl, true, ℕ, ⊤,
     ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
-from Rattle.cascabel_jobs.types use Job
+from Rattle.cascabel_jobs.types use Job, outbox-ScopedKeyError
 
 -- The latest representable time, 2^62 - 1 ms.
 abbrev pub max_time : ℕ
@@ -46,3 +46,58 @@ all_key (b ∷ rest) = key_byte b && all_key rest
 -- An idempotency key: 8 to 64 key bytes.
 abbrev pub key_ok : List ℕ → Bool
 key_ok k = leb 8 (length k) && leb (length k) 64 && all_key k
+
+-- A non-empty local key containing only key bytes.
+abbrev pub local_key_ok : List ℕ → Bool
+local_key_ok k = not (eqb (length k) 0) && all_key k
+
+-- An ASCII decimal digit `'0'..'9'`.
+abbrev pub is_digit : ℕ → Bool
+is_digit b = leb 48 b && leb b 57
+
+abbrev pub all_digits : List ℕ → Bool
+all_digits [] = true
+all_digits (b ∷ rest) = is_digit b && all_digits rest
+
+-- Powers of 10.
+abbrev pub pow10 : ℕ → ℕ
+pow10 zero = 1
+pow10 (suc k) = 10 * pow10 k
+
+-- Canonical ASCII decimal digits of `n` from divisor `10^(k-1)` down to `10^0`.
+-- `started` is true once a non-zero digit has been emitted.
+abbrev pub dec_from : ℕ → ℕ → Bool → List ℕ
+dec_from zero _ _ = []
+dec_from (suc k) n started =
+    let d = (n / pow10 k) % 10 in
+    let emit = started || not (eqb d 0) in
+    cond emit ((48 + d) ∷ dec_from k n true) (dec_from k n false)
+
+abbrev pub encode_decimal : ℕ → List ℕ
+encode_decimal n = dec_from 20 n false
+
+-- Evaluate a decimal digit sequence with accumulator `acc`.
+abbrev pub eval_dec : ℕ → List ℕ → ℕ
+eval_dec acc [] = acc
+eval_dec acc (b ∷ rest) = eval_dec (acc * 10 + (b - 48)) rest
+
+-- Parse decimal digits up to the first non-digit (expected to be `'_'` = 95).
+abbrev pub parse_dec : ℕ → List ℕ → ℕ × List ℕ
+parse_dec acc [] = (acc, [])
+parse_dec acc (b ∷ rest) =
+    cond (is_digit b) (parse_dec (acc * 10 + (b - 48)) rest) (acc, b ∷ rest)
+
+-- Canonical scoped outbox key body: `t<decimal(account)>_<local_key>`.
+abbrev pub scoped_key_raw : ℕ → List ℕ → List ℕ
+scoped_key_raw account local_key = 116 ∷ (encode_decimal account ++ (95 ∷ local_key))
+
+-- Spec of `cascabel_jobs::outbox::scoped_key_bytes`.
+abbrev pub scoped_key_bytes : ℕ → List ℕ → Result (List ℕ) outbox-ScopedKeyError
+scoped_key_bytes account local_key =
+    cond (eqb account 0) (Err outbox-ScopedKeyError.InvalidAccount)
+      (cond (not (local_key_ok local_key)) (Err outbox-ScopedKeyError.InvalidLocalKey)
+        (cond (ltb 64 (length local_key)) (Err outbox-ScopedKeyError.KeyTooLong)
+          (let out = scoped_key_raw account local_key in
+           cond (ltb (length out) 8) (Err outbox-ScopedKeyError.KeyTooShort)
+             (cond (ltb 64 (length out)) (Err outbox-ScopedKeyError.KeyTooLong)
+               (Ok out)))))

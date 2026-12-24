@@ -2,17 +2,18 @@
 # Builds cascabel_jobs (pure, plain Rattle) and cascabel_jobs_worker (shell, Rust dialect)
 # with the real compiler, unproved; runs every self-check; checks that each demo in broken/
 # is refused with its expected error; builds the worker against the system SQLite and runs
-# the suite there plus a real crash (a process killed while holding a claim) and restart;
+# the suite there plus a process that ends without cleaning up while holding a claim (exit 9) and restart;
 # then (unless PROVE=0) runs the verified build of the pure crate, and (with MUTATE=1) the
 # planted bugs. Last, it writes jobs/status.json from what actually ran.
 #
 #   OUT=/some/scratch/dir jobs/check-with-rattle.sh
 #
 # RATTLE, RATTLE_CHECKOUT, RATTLE_LIBRARY as for ../build.sh (which builds the crates this
-# needs into $OUT/crates; root files are not edited). PROVE=0 skips Bazel. PROOF_MODULE is a
-# lane module whose `jobs` entry links to this folder (default
-# ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-jobs/proof/module, see PROOF-STATUS.md). MUTATE=1 also
-# runs scripts/mutate.py (about a minute). LIBSQLITE3 as for examples/board/build-sqlite.sh;
+# needs into $OUT/crates; root files are not edited). PROVE=0 skips Bazel; otherwise a proof
+# that does not run or does not succeed fails this check (scripts/test_proof_step.sh).
+# The proof is always that of this repository's //jobs:cascabel_jobs, with RATTLE_CHECKOUT's
+# compiler if it is built; PROOF_MODULE, which named another module, is refused. MUTATE=1 also runs scripts/mutate.py (about a minute; it
+# needs its own Bazel module, see PROOF-STATUS.md). LIBSQLITE3 as for examples/board/build-sqlite.sh;
 # SQLITE=0 skips the SQLite part.
 set -euo pipefail
 jobs=$(cd "$(dirname "$0")" && pwd)
@@ -26,8 +27,8 @@ fi
 lib=${RATTLE_LIBRARY:-$checkout/library}
 export OUT=$out RATTLE
 mkdir -p "$out/jobs"
-res=$out/jobs/results
-rm -rf "$res"; mkdir -p "$res"
+res=$(mktemp -d "$(cd "$out/jobs" && pwd)/results.XXXXXX")
+echo "results of this run: $res"
 
 echo "== prerequisite crates (../build.sh board observe_check: std, cascabel_json, cascabel_authz, cascabel_observe, db_*)"
 "$root/build.sh" board observe_check > "$res/build.log"
@@ -165,11 +166,10 @@ EOF
     "$RATTLE" link --unproved "${common[@]}" --foreign-stack 1048576 --crate-name jobs_sqlite \
         --output "$out/jobs_sqlite" --image "$ffi/jobs_sqlite.image" "${objects[@]}"
     chmod +x "$out/jobs_sqlite"
-    mkdir -p "$out/jobs/sqlite"
-    "$out/jobs_sqlite" suite "$out/jobs/sqlite" | tee "$res/jobs_sqlite.out"
+    mkdir "$res/sqlite"
+    "$out/jobs_sqlite" suite "$res/sqlite" | tee "$res/jobs_sqlite.out"
     echo "== real crash and restart on SQLite"
-    f=$out/jobs/sqlite/crash.sqlite3
-    rm -f "$f" "$f-wal" "$f-shm"
+    f=$res/crash.sqlite3
     t=1700000000000
     set +e; "$out/jobs_sqlite" crash "$f" $t > "$res/crash.out" 2>&1; code=$?; set -e
     [ "$code" = 9 ] && grep -q '^enqueued 1$' "$res/crash.out" ||
@@ -180,21 +180,48 @@ EOF
     "$out/jobs_sqlite" resume "$f" $((t + 30000)) > "$res/resume.out"
     grep -q '^ran id=1 attempt=2 stored=2$' "$res/resume.out" && grep -q 'row id=1 state=2 attempts=2 lease_until=0 code=ok' "$res/resume.out" ||
         { echo "FAIL: the restarted process did not recover the job" >&2; cat "$res/resume.out" >&2; exit 1; }
-    echo "killed while holding a claim (exit 9); restart 1 ms before expiry: job left alone; at expiry: reaped and done as attempt 2" | tee "$res/crash.summary"
+    echo "ended (exit 9) while holding a claim; restart 1 ms before expiry: job left alone; at expiry: reaped and done as attempt 2" | tee "$res/crash.summary"
 fi
 
-if [ "${PROVE:-1}" = 1 ]; then
+# The proof was asked for unless PROVE=0, so without a proved result the check fails. The status
+# file is still written first: it then lists every contract as open.
+proof="proofs not checked (PROVE=0)"
+failed=""
+if [ "${PROVE:-1}" = 0 ] && [ "${MUTATE:-0}" = 1 ]; then
+    failed="the planted bugs did not run: MUTATE=1 needs the proof, but PROVE=0"
+fi
+if [ "${PROVE:-1}" != 0 ]; then
     echo "== verified build of cascabel_jobs (Bazel)"
-    module=${PROOF_MODULE:-${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-jobs/proof/module}
-    bazel=${BAZEL:-$(command -v bazel || true)}
-    set +e; (cd "$module" && "$bazel" build //jobs:cascabel_jobs) > "$res/prove.log" 2>&1; code=$?; set -e
-    echo "$code" > "$res/prove.exit"
-    if [ "$code" = 0 ]; then echo "bazel build //jobs:cascabel_jobs: exit 0 (proved)"; else echo "bazel build //jobs:cascabel_jobs: exit $code (see $res/prove.log)"; fi
-    if [ "${MUTATE:-0}" = 1 ]; then
+    bazel=$(command -v "${BAZEL:-bazel}" || true)
+    override=()
+    if [ -x "$checkout/build/rattle" ]; then override=(--override_module=rattle="$checkout"); fi
+    if [ -n "${PROOF_MODULE:-}" ]; then
+        failed="the proof did not run: PROOF_MODULE is no longer supported, because a proof in another module says nothing about this checkout"
+    elif [ -z "$bazel" ]; then
+        failed="the proof did not run: no Bazel at ${BAZEL:-bazel} (set BAZEL, or PROVE=0 to skip the proof)"
+    elif [ ! -f "$root/MODULE.bazel" ]; then
+        failed="the proof did not run: no Bazel module at $root (set PROVE=0 to skip the proof)"
+    else
+        # A user's or the system's bazelrc can ask for less than the proof (--output_groups=code) or for
+        # nothing at all (--nobuild, a tag filter), and Bazel still exits 0. So the output group is named
+        # here, and Bazel must say that this very target was built.
+        set +e; (cd "$root" && "$bazel" build "${override[@]}" --build --build_tag_filters= --nobuild_tests_only --run_validations --output_groups=default --show_result=1 //jobs:cascabel_jobs) > "$res/prove.log" 2>&1; code=$?; set -e
+        if [ "$code" = 0 ] && ! grep -q '^Target //jobs:cascabel_jobs up-to-date' "$res/prove.log"; then
+            failed="the proof did not run: Bazel exits 0 without building //jobs:cascabel_jobs (see $res/prove.log and your bazelrc files)"
+        elif echo "$code" > "$res/prove.exit"; [ "$code" = 0 ]; then
+            echo "bazel build //jobs:cascabel_jobs: exit 0 (proved)"
+            proof="proof included"
+        else
+            failed="bazel build //jobs:cascabel_jobs: exit $code (see $res/prove.log)"
+        fi
+    fi
+    if [ "${MUTATE:-0}" = 1 ] && [ -z "$failed" ]; then
         OUT_JSON=$res/mutants.json python3 "$jobs/scripts/mutate.py" | tee "$res/mutate.out"
     fi
 fi
 
-python3 "$jobs/scripts/status.py" "$jobs" "$res" > "$jobs/status.json"
+python3 "$jobs/scripts/status.py" "$jobs" "$res" > "$res/status.json"
+cat "$res/status.json" > "$jobs/status.json"
 echo "wrote jobs/status.json"
-echo "jobs check: all passed"
+if [ -n "$failed" ]; then echo "jobs check: FAIL: $failed" >&2; exit 1; fi
+echo "jobs check: all passed, $proof"

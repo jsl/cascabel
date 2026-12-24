@@ -1,15 +1,23 @@
--- Answers to the goals that the default tactic leaves.
+-- Answers to the goals that the default tactic leaves, plus scoped outbox key theorems.
 
 from RattleGenerated.Prelude use ThisTarget
 mod Answers ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
-    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, refl, take, true, ℕ, ⊤,
+    Bool, Err, List, None, Ok, Option, Result, Some, [], cond, drop, eqb, false, inl, inr, leb, length, ltb, not, refl,
+    take, true, ℕ, ⊤,
     ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from std.List use append_assoc, append-nil
 from native.List use drop_left, drop-drop, length-take_of_le, lengths
-from Rattle.cascabel_jobs.crate.needs use step-returns-clause-after-goal
+from native.Nat use div-add-mod', mod-lt
+from Rattle.cascabel_jobs.crate.needs use
+    step-returns-clause-after-goal,
+    outbox-push_account_decimal-nonzero_div-d-goal,
+    outbox-push_account_decimal-digits-preserved-goal
+from Rattle.cascabel_jobs.specs use
+    all_digits, all_key, dec_from, encode_decimal, eval_dec, is_digit, key_byte, key_ok, local_key_ok, parse_dec,
+    pow10, scoped_key_bytes, scoped_key_raw
 
 pub step-returns-clause-after {𝓁} : step-returns-clause-after-goal {𝓁}
 step-returns-clause-after known =
@@ -19,3 +27,192 @@ step-returns-clause-after known =
     grind (known.new-out.ensures.value, known.push_jobs-2.ensures.value, known.push.ensures.value,
         known.push_jobs-3.ensures.value, known.split_at-head.ensures.front, known.split_at-head.ensures.rest,
         known.split_at-one.ensures.rest, lt, drop_left, drop-drop, append_assoc, append-nil, lengths)
+
+pow10_pos : (k : ℕ) → 0 < pow10 k
+pow10_pos zero = omega
+pow10_pos (suc k) = let ih = pow10_pos k in omega only ih
+
+pow10_div10 : (k : ℕ) → pow10 (suc k) / 10 ≡ pow10 k
+pow10_div10 k =
+    let h10 : 0 < 10 = omega in
+    let e = div-add-mod' (10 * pow10 k) 10 in
+    let l = mod-lt (10 * pow10 k) h10 in
+    grind (e, l)
+
+pub outbox-push_account_decimal-nonzero_div-d {𝓁} : outbox-push_account_decimal-nonzero_div-d-goal {𝓁}
+outbox-push_account_decimal-nonzero_div-d known =
+    let hp = pow10_pos (known.digits.k - 1) in
+    grind (known.digits.invariant, known.digits-test.is, hp)
+
+pub outbox-push_account_decimal-digits-preserved {𝓁} : outbox-push_account_decimal-digits-preserved-goal {𝓁}
+outbox-push_account_decimal-digits-preserved known =
+    let k = known.digits.k in
+    let km = known.k.result in
+    let hk_pos : 0 < k = known.digits-test.is in
+    let hkm : k ≡ suc km = omega only (hk_pos, known.k.is) in
+    let km_cases : (km ≡ 0) ⊎ (0 < km) = omega in
+    let hdiv_next : (0 < km → known.div.result ≡ pow10 (km - 1)) =
+        elim km_cases [
+          inl z ↦ λ p. let bad : ⊥ = omega only (z, p) in elim bad [ ]
+        | inr p ↦ λ _.
+            let hkm1 : k - 1 ≡ suc (km - 1) = omega only (hkm, p) in
+            let d10 = pow10_div10 (km - 1) in
+            grind (known.digits.invariant, known.div.is, hk_pos, hkm1, d10) ] in
+    let hdiv_now : known.digits.div ≡ pow10 km = grind (known.digits.invariant, hk_pos, hkm, known.k.is) in
+    elim known.after-if-started.branch [
+      inl w ↦
+        grind (known.digits.invariant, known.k.is, hkm, hdiv_now, hdiv_next, known.d.is,
+            w.out-is, w.push.ensures.value, w.started-is, append_assoc, w.after-if-started-2.branch)
+    | inr w ↦
+        grind (known.digits.invariant, known.k.is, hkm, hdiv_now, hdiv_next, known.d.is,
+            w.out-is, w.started-is, w.if-started.is, w.if-d-ne0.is) ]
+
+-- ---------------------------------------------------------------------------
+-- Scoped outbox key proofs: validity, injectivity, and non-vacuous witnesses
+-- ---------------------------------------------------------------------------
+
+all_key_append : (xs ys : List ℕ) → all_key (xs ++ ys) ≡ (all_key xs && all_key ys)
+all_key_append [] ys = refl
+all_key_append (b ∷ xs) ys =
+    let ih = all_key_append xs ys in
+    grind (ih)
+
+is_digit_key_byte : (b : ℕ) → is_digit b ≡ true → key_byte b ≡ true
+is_digit_key_byte b h = grind (h)
+
+all_digits_all_key : (xs : List ℕ) → all_digits xs ≡ true → all_key xs ≡ true
+all_digits_all_key [] h = refl
+all_digits_all_key (b ∷ xs) h =
+    let hb : is_digit b ≡ true = grind (h) in
+    let hxs : all_digits xs ≡ true = grind (h) in
+    let hd = is_digit_key_byte b hb in
+    let ih = all_digits_all_key xs hxs in
+    grind (hd, ih)
+
+dec_from_all_digits : (k n : ℕ) (started : Bool) → all_digits (dec_from k n started) ≡ true
+dec_from_all_digits zero n started = refl
+dec_from_all_digits (suc k) n started =
+    let h10 : 0 < 10 = omega in
+    let hd = mod-lt (n / pow10 k) h10 in
+    let ih_t = dec_from_all_digits k n true in
+    let ih_f = dec_from_all_digits k n false in
+    grind (hd, ih_t, ih_f)
+
+-- Exact validity theorem: every `Ok` output of `scoped_key_bytes` satisfies `key_ok`.
+pub scoped_key_valid : (account : ℕ) (local_key out : List ℕ)
+    → scoped_key_bytes account local_key ≡ Ok out
+    → key_ok out ≡ true
+scoped_key_valid account local_key out h =
+    let raw_eq : out ≡ scoped_key_raw account local_key = grind (h) in
+    let lk_ok : all_key local_key ≡ true = grind (h) in
+    let dig_ok : all_key (encode_decimal account) ≡ true =
+        all_digits_all_key (encode_decimal account) (dec_from_all_digits 20 account false) in
+    let app_ok : all_key (encode_decimal account ++ (95 ∷ local_key)) ≡ true =
+        grind (all_key_append (encode_decimal account) (95 ∷ local_key), dig_ok, lk_ok) in
+    let all_ok : all_key out ≡ true = grind (raw_eq, app_ok) in
+    let lo : 8 ≤ length out = grind (h) in
+    let hi : length out ≤ 64 = grind (h) in
+    grind (all_ok, lo, hi)
+
+-- Parser stops cleanly at the first non-digit after consuming a digit prefix.
+parse_dec_append_digits : (xs ys : List ℕ) (acc : ℕ)
+    → all_digits xs ≡ true
+    → parse_dec acc (xs ++ ys) ≡ parse_dec (eval_dec acc xs) ys
+parse_dec_append_digits [] ys acc h = refl
+parse_dec_append_digits (b ∷ xs) ys acc h =
+    let hb : is_digit b ≡ true = grind (h) in
+    let hxs : all_digits xs ≡ true = grind (h) in
+    let ih = parse_dec_append_digits xs ys (acc * 10 + (b - 48)) hxs in
+    grind (hb, ih)
+
+-- Base-10 positional identity:
+--   ((n / p) % 10) * p + n % p ≡ n % (10 * p)   for all p > 0.
+digit_mod_step : (k n : ℕ) → (((n / pow10 k) % 10) * pow10 k) + (n % pow10 k) ≡ n % pow10 (suc k)
+digit_mod_step k n =
+    let p = pow10 k in
+    let hp : 0 < p = pow10_pos k in
+    let h10 : 0 < 10 = omega in
+    let h10p : 0 < 10 * p = omega only hp in
+    let e_p = div-add-mod' n p in
+    let l_p = mod-lt n hp in
+    let e_q = div-add-mod' (n / p) 10 in
+    let l_q = mod-lt (n / p) h10 in
+    let e_10p = div-add-mod' n (10 * p) in
+    let l_10p = mod-lt n h10p in
+    grind (e_p, l_p, e_q, l_q, e_10p, l_10p)
+
+eval_dec_from_started : (k n acc : ℕ)
+    → eval_dec acc (dec_from k n true) ≡ acc * pow10 k + (n % pow10 k)
+eval_dec_from_started zero n acc =
+    let h1 : 0 < 1 = omega in
+    let hm : n % 1 ≡ 0 = grind (mod-lt n h1) in
+    grind (hm)
+eval_dec_from_started (suc k) n acc =
+    let d = (n / pow10 k) % 10 in
+    let h10 : 0 < 10 = omega in
+    let hd = mod-lt (n / pow10 k) h10 in
+    let ih = eval_dec_from_started k n (acc * 10 + d) in
+    let step = digit_mod_step k n in
+    grind (hd, ih, step)
+
+eval_dec_from_false : (k n : ℕ)
+    → eval_dec 0 (dec_from k n false) ≡ n % pow10 k
+eval_dec_from_false zero n =
+    let h1 : 0 < 1 = omega in
+    let hm : n % 1 ≡ 0 = grind (mod-lt n h1) in
+    grind (hm)
+eval_dec_from_false (suc k) n =
+    let d = (n / pow10 k) % 10 in
+    let h10 : 0 < 10 = omega in
+    let hd = mod-lt (n / pow10 k) h10 in
+    let cases : (d ≡ 0) ⊎ (0 < d) = omega in
+    elim cases [
+      inl z ↦
+        let ih = eval_dec_from_false k n in
+        let step = digit_mod_step k n in
+        grind (z, hd, ih, step)
+    | inr pos ↦
+        let st = eval_dec_from_started k n (0 * 10 + d) in
+        let step = digit_mod_step k n in
+        grind (pos, hd, st, step) ]
+
+eval_encode_decimal : (n : ℕ) → n < pow10 20 → eval_dec 0 (encode_decimal n) ≡ n
+eval_encode_decimal n hn =
+    let ev = eval_dec_from_false 20 n in
+    let hm : n % pow10 20 ≡ n = grind (div-add-mod' n (pow10 20), mod-lt n (pow10_pos 20), hn) in
+    grind (ev, hm)
+
+parse_scoped_raw : (n : ℕ) (k : List ℕ)
+    → n < pow10 20
+    → parse_dec 0 (encode_decimal n ++ (95 ∷ k)) ≡ (n, 95 ∷ k)
+parse_scoped_raw n k hn =
+    let pa = parse_dec_append_digits (encode_decimal n) (95 ∷ k) 0 (dec_from_all_digits 20 n false) in
+    let ev = eval_encode_decimal n hn in
+    grind (pa, ev)
+
+-- Non-aliasing / Injectivity Theorem:
+-- Distinct `(account, local_key)` pairs (for all `u64` accounts `< 10^20`) never encode to the same key.
+pub scoped_key_injective : (a1 a2 : ℕ) (k1 k2 out : List ℕ)
+    → a1 < pow10 20
+    → a2 < pow10 20
+    → scoped_key_bytes a1 k1 ≡ Ok out
+    → scoped_key_bytes a2 k2 ≡ Ok out
+    → (a1 ≡ a2) × (k1 ≡ k2)
+scoped_key_injective a1 a2 k1 k2 out ha1 ha2 h1 h2 =
+    let eq1 : out ≡ 116 ∷ (encode_decimal a1 ++ (95 ∷ k1)) = grind (h1) in
+    let eq2 : out ≡ 116 ∷ (encode_decimal a2 ++ (95 ∷ k2)) = grind (h2) in
+    let tail_eq : encode_decimal a1 ++ (95 ∷ k1) ≡ encode_decimal a2 ++ (95 ∷ k2) = grind (eq1, eq2) in
+    let p1 = parse_scoped_raw a1 k1 ha1 in
+    let p2 = parse_scoped_raw a2 k2 ha2 in
+    grind (tail_eq, p1, p2)
+
+-- Non-vacuous concrete witnesses.
+pub witness_distinct_accounts :
+    scoped_key_bytes 101 (111 ∷ 114 ∷ 100 ∷ 101 ∷ 114 ∷ 45 ∷ 52 ∷ 50 ∷ [])
+    ≢ scoped_key_bytes 202 (111 ∷ 114 ∷ 100 ∷ 101 ∷ 114 ∷ 45 ∷ 52 ∷ 50 ∷ [])
+witness_distinct_accounts = grind_qf
+
+pub witness_separator_disambiguates :
+    scoped_key_bytes 1 (48 ∷ 95 ∷ 111 ∷ 114 ∷ 100 ∷ 101 ∷ 114 ∷ 52 ∷ 50 ∷ [])
+    ≢ scoped_key_bytes 10 (111 ∷ 114 ∷ 100 ∷ 101 ∷ 114 ∷ 52 ∷ 50 ∷ [])
+witness_separator_disambiguates = grind_qf

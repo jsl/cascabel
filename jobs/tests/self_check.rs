@@ -8,8 +8,9 @@
 //! The proved properties are re-checked too, as a guard against a stale verified build.
 
 use cascabel_jobs::{
-    census, later, month_day, step, transition, valid_name, Backoff, Claim, Cron, Cursor, Event, FailReason, Field, Job,
-    JobDecl, JobError, Payload, Schedule, State, Unique, MAX_TIME_MS,
+    census, later, month_day, scoped_key_bytes, step, transition, valid_key, valid_local_key, valid_name, Backoff,
+    Claim, Cron, Cursor, Event, FailReason, Field, Job, JobDecl, JobError, Payload, Schedule, ScopedKeyError, State,
+    Unique, MAX_TIME_MS,
 };
 
 struct Checks {
@@ -493,6 +494,37 @@ fn main() {
     let mut nc = Cursor::start(&Schedule::cron(nightly), 0);
     c.check(nc.poll(&Schedule::cron(nightly), 7200000) == Some(7200000) && nc.next() == 93600000, "cron cursor");
     c.check(nc.poll(&Schedule::cron(nightly), 7200000).is_none(), "the same tick never fires twice");
+
+    // ---- scoped_key_bytes and valid_local_key
+    c.check(!valid_local_key(b""), "empty local key refused");
+    c.check(valid_local_key(b"a"), "single valid byte local key accepted");
+    c.check(!valid_local_key(b"a b"), "space in local key refused");
+    c.check(!valid_local_key(b"a/b"), "slash in local key refused");
+    c.check(!valid_local_key(b"a\nb"), "newline in local key refused");
+    c.check(!valid_local_key(b"a:b"), "colon in local key refused");
+    c.check(!valid_local_key(b"a\0b"), "nul in local key refused");
+    c.check(matches!(scoped_key_bytes(0, b"order-42"), Err(ScopedKeyError::InvalidAccount)), "account 0 refused");
+    c.check(matches!(scoped_key_bytes(101, b""), Err(ScopedKeyError::InvalidLocalKey)), "empty local key refused by scoped_key_bytes");
+    c.check(matches!(scoped_key_bytes(101, b"ord 42"), Err(ScopedKeyError::InvalidLocalKey)), "bad byte refused by scoped_key_bytes");
+    c.check(matches!(scoped_key_bytes(1, b"ab"), Err(ScopedKeyError::KeyTooShort)), "t1_ab (5 bytes) refused as too short");
+    let lo = scoped_key_bytes(1, b"abcde").ok().unwrap();
+    c.check(lo == b"t1_abcde" && valid_key(&lo), "t1_abcde (8 bytes) accepted");
+    let k59 = vec![b'a'; 59];
+    let hi = scoped_key_bytes(101, &k59).ok().unwrap();
+    c.check(hi.len() == 64 && valid_key(&hi), "t101_ + 59 (64 bytes) accepted");
+    let k60 = vec![b'a'; 60];
+    c.check(matches!(scoped_key_bytes(101, &k60), Err(ScopedKeyError::KeyTooLong)), "t101_ + 60 (65 bytes) refused");
+    let k42 = vec![b'z'; 42];
+    let umax = scoped_key_bytes(u64::MAX, &k42).ok().unwrap();
+    c.check(umax.len() == 64 && valid_key(&umax) && umax.starts_with(b"t18446744073709551615_"), "u64::MAX + 42 accepted");
+    let k43 = vec![b'z'; 43];
+    c.check(matches!(scoped_key_bytes(u64::MAX, &k43), Err(ScopedKeyError::KeyTooLong)), "u64::MAX + 43 refused");
+    let w1 = scoped_key_bytes(101, b"order-42").ok().unwrap();
+    let w2 = scoped_key_bytes(202, b"order-42").ok().unwrap();
+    c.check(w1 == b"t101_order-42" && w2 == b"t202_order-42" && w1 != w2, "t101 vs t202 distinct");
+    let s1 = scoped_key_bytes(1, b"0_order42").ok().unwrap();
+    let s2 = scoped_key_bytes(10, b"order42").ok().unwrap();
+    c.check(s1 == b"t1_0_order42" && s2 == b"t10_order42" && s1 != s2, "t1_0_order42 vs t10_order42 distinct");
 
     println!("jobs self-check: {} passed, {} failed", c.passed, c.failed);
     if c.failed > 0 {

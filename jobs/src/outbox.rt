@@ -15,6 +15,25 @@ pub const MIN_KEY_BYTES: usize = 8;
 pub const MAX_KEY_BYTES: usize = 64;
 /// The largest parcel body: 1 MiB.
 pub const MAX_PARCEL_BYTES: usize = 1048576;
+/// The prefix byte of a tenant-scoped outbox key: `'t'`.
+pub const SCOPED_KEY_PREFIX: u8 = 116;
+/// The separator byte between the decimal account id and the local key: `'_'`.
+pub const SCOPED_KEY_SEP: u8 = 95;
+/// The maximum number of decimal digits in a `u64`.
+const MAX_ACCOUNT_DIGITS: usize = 20;
+
+/// Why `scoped_key_bytes` refused to encode `(account, local_key)`.
+#[derive(Drop, Clone, Copy, PartialEq)]
+pub enum ScopedKeyError {
+    /// `account` was 0; tenant accounts must be positive (`>= 1`).
+    InvalidAccount,
+    /// `local_key` was empty or contained a byte outside `A-Z a-z 0-9 - _`.
+    InvalidLocalKey,
+    /// The encoded key `t<account>_<local_key>` was shorter than `MIN_KEY_BYTES` (8).
+    KeyTooShort,
+    /// The encoded key `t<account>_<local_key>` was longer than `MAX_KEY_BYTES` (64).
+    KeyTooLong,
+}
 
 /// A byte of an idempotency key: `A-Z a-z 0-9 - _`. None of them is a space, a control byte,
 /// a quote or a separator, so a key is a valid HTTP header value and SMTP-safe as it is.
@@ -39,6 +58,73 @@ pub fn valid_key(key: &[u8]) -> bool
         }
     }
     true
+}
+
+/// Whether `local_key` is non-empty and contains only key bytes (`A-Z a-z 0-9 - _`).
+#[total]
+pub fn valid_local_key(local_key: &[u8]) -> bool
+    ensures { result ≡ specs.local_key_ok local_key.now }
+{
+    if local_key.len() == 0 {
+        return false;
+    }
+    'scan: for &b in local_key {
+        if !key_byte(b) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Appends the canonical ASCII decimal digits of `account` (no leading zeros; empty for 0).
+#[total]
+fn push_account_decimal(out: &mut Vec<u8>, account: u64)
+    ensures { out.new ≡ out.old ++ specs.encode_decimal account }
+{
+    let mut div: u64 = 10000000000000000000;
+    let mut started = false;
+    let mut k: usize = MAX_ACCOUNT_DIGITS;
+    'digits: while k > 0 {
+        let d = (account / div) % 10;
+        if started || d != 0 {
+            out.push((48 + d) as u8);
+            started = true;
+        }
+        div = div / 10;
+        k -= 1;
+    }
+}
+
+/// Encodes `(account, local_key)` as the canonical tenant-scoped idempotency key
+/// `t<decimal(account)>_<local_key>`. Fails closed on `account == 0`, empty or invalid
+/// `local_key`, or an encoded length outside `MIN_KEY_BYTES..=MAX_KEY_BYTES` (never truncates).
+#[total]
+pub fn scoped_key_bytes(account: u64, local_key: &[u8]) -> Result<Vec<u8>, ScopedKeyError>
+    ensures { result ≡ specs.scoped_key_bytes account local_key.now }
+{
+    if account == 0 {
+        return Err(ScopedKeyError::InvalidAccount);
+    }
+    if !valid_local_key(local_key) {
+        return Err(ScopedKeyError::InvalidLocalKey);
+    }
+    if local_key.len() > MAX_KEY_BYTES {
+        return Err(ScopedKeyError::KeyTooLong);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    out.push(SCOPED_KEY_PREFIX);
+    push_account_decimal(&mut out, account);
+    out.push(SCOPED_KEY_SEP);
+    'copy: for &b in local_key {
+        out.push(b);
+    }
+    if out.len() < MIN_KEY_BYTES {
+        return Err(ScopedKeyError::KeyTooShort);
+    }
+    if out.len() > MAX_KEY_BYTES {
+        return Err(ScopedKeyError::KeyTooLong);
+    }
+    Ok(out)
 }
 
 /// What a worker does with the parcel of a job it claimed.

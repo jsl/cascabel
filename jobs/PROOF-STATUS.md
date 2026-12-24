@@ -1,11 +1,52 @@
 # cascabel_jobs: proof status
 
 `jobs/src/lib.rt` is plain Rattle with every contract below. Its specs are in
-`jobs/specs/Lib.antt` (`later`, `grow`, `delay`, `count`); its answers in `jobs/proofs/`
-(`Invariants.antt`: eight loop invariants; `Answers.antt`: one hand-written answer, for
-`step`'s `after`). There are no axioms, no postulates, no holes, and nothing is marked
-unproved. The shell `jobs/worker/` (crate `cascabel_jobs_worker`, Rust dialect) has no
-contracts: its verified build checks typing, linearity and safety, and its behaviour is tested.
+`jobs/specs/Lib.antt` (`later`, `grow`, `delay`, `count`, `key_byte`, `all_key`, `key_ok`,
+`local_key_ok`, `is_digit`, `all_digits`, `pow10`, `dec_from`, `encode_decimal`, `eval_dec`,
+`parse_dec`, `scoped_key_raw`, `scoped_key_bytes`); its answers in `jobs/proofs/`
+(`Invariants.antt`: twelve loop invariants; `Answers.antt`: `step`'s `after`,
+`push_account_decimal`'s nonzero divisor and invariant preservation, and the scoped outbox
+key validity, injectivity, and non-vacuous witness theorems). There are no axioms, no
+postulates, no holes, and nothing is marked unproved. The shell `jobs/worker/` (crate
+`cascabel_jobs_worker`, Rust dialect) has no contracts: its verified build checks typing,
+linearity and safety, and its behaviour is tested.
+
+## Re-run 2026-12-21 with tenant-scoped outbox keys
+
+Added pure plain-Rattle scoped key helpers to `jobs/src/outbox.rt` (`SCOPED_KEY_PREFIX`,
+`SCOPED_KEY_SEP`, `ScopedKeyError`, `valid_local_key`, `push_account_decimal`,
+`scoped_key_bytes`, all `#[total]` with zero `requires`), re-exported from
+`cascabel_jobs` and `cascabel_jobs_worker`, plus backward-compatible
+`cascabel_scoped_jobs::{ScopedPostError, scoped_key, post}`.
+
+- `VERIFY_STRICT=1 ./verify.sh //jobs:cascabel_jobs //link/scoped_jobs:cascabel_scoped_jobs`:
+  **2 of 2 crates proved** (`Axioms: none`, `Unproved modules: none`; direct `bazel aquery`
+  confirms 0 `--axiom` and 0 `--unproved-module` flags on both targets).
+- `jobs/planted.json`: **25 of 25** planted bugs refused by the proof that the entry names:
+  12 core, 6 outbox, 3 for `scoped_key_bytes`, 2 for `after_failure`, and 2 that make a
+  standalone theorem of `proofs/Answers.antt` false (so that file is known to be checked).
+- `jobs_check`: **1,079,063** passed, 0 failed; `jobs_worker_check` (memory): **170** passed,
+  0 failed; `jobs_sqlite suite`: **163** passed, 0 failed; `jobs_scoped_check`: **7** passed,
+  0 failed; 11 of 11 `broken/` demos refused; SQLite crash/restart passed.
+- `link/scoped_jobs/check.sh` (SQLite) and `link/scoped_jobs/check-pg16.sh` (disposable
+  `postgres:16-alpine`): all 5 regression groups passed identically on both backends.
+- `tools/contracts/lint.py jobs`: 0 warnings (48 info).
+
+| Function or theorem | Proved |
+|---|---|
+| `valid_local_key` | `≡ specs.local_key_ok`: non-empty and every byte satisfies `key_byte`. |
+| `push_account_decimal` | `out.new ≡ out.old ++ specs.encode_decimal account` (most-significant-first, no leading zeros, divisor `10^19..10^0`). |
+| `scoped_key_bytes` | `≡ specs.scoped_key_bytes`: fail-closed on `account == 0` (`InvalidAccount`), empty/invalid `local_key` (`InvalidLocalKey`), total `< 8` (`KeyTooShort`), and total `> 64` (`KeyTooLong`); never truncates. |
+| `Answers.scoped_key_valid` | For all `account, local_key, out`: `scoped_key_bytes account local_key ≡ Ok out → key_ok out ≡ true`. |
+| `Answers.scoped_key_injective` | For all `a1, a2 < 10^20` (all `u64` accounts), `k1, k2, out`: `scoped_key_bytes a1 k1 ≡ Ok out → scoped_key_bytes a2 k2 ≡ Ok out → (a1 ≡ a2) × (k1 ≡ k2)`. |
+| `Answers.witness_distinct_accounts` | `scoped_key_bytes 101 "order-42" ≢ scoped_key_bytes 202 "order-42"`. |
+| `Answers.witness_separator_disambiguates` | `scoped_key_bytes 1 "0_order42" ≢ scoped_key_bytes 10 "order42"`. |
+
+| Planted (scoped key) | Refused at |
+|---|---|
+| `scoped_key_bytes` drops `account == 0` check | `outbox-scoped_key_bytes` |
+| `scoped_key_bytes` drops `MAX_KEY_BYTES` bound | `outbox-scoped_key_bytes` |
+| `scoped_key_bytes` drops separator byte | `outbox-scoped_key_bytes` |
 
 ## Re-run 2026-12-19 with the outbox (worktree `lane/seam-mail-fetch-jobs`)
 
@@ -132,8 +173,14 @@ bazel build //jobs:cascabel_jobs
   INFO: Build completed successfully        (exit 0)
 ```
 
-`jobs/check-with-rattle.sh` runs the same `bazel build` and records its exit status in
-`status.json` (`"verified_build": "exit 0"`).
+The committed `status.json` is written by `tools/agent/check jobs --planted --write-status`, which runs
+`verify.sh` and builds each bug of `planted.json`. Its `commit` is the commit of that run, the parent of the one that adds
+the file. `jobs/check-with-rattle.sh` runs the same `bazel build` and writes a `status.json` of its own, with
+the exit status (`"verified_build": "exit 0"`).
+It always builds in this repository, and fails if the proof does not run (`"not run"`: no Bazel,
+no module, or `PROOF_MODULE` set, which is refused since 0.2.2) or is refused. Until 2026-12-22 it printed `all
+passed` in those cases too, so an older log proves nothing without `exit 0`. With `PROVE=0` it
+passes and says that the proofs were not checked.
 
 | Function or type | Proved (checked by `bazel build`) |
 |---|---|
@@ -146,6 +193,7 @@ bazel build //jobs:cascabel_jobs
 | `census` | The four counts are `count 0..3` of the list and add up to its length. |
 | `Backoff::delay` | `≡ specs.delay kind base cap n`, and `base ≤ result ≤ cap`. `Backoff` (ghost): 0 < base ≤ cap ≤ 30 days. |
 | `Claim::retry`, `retry_after`, `complete`, `fail` | The decision carries the claim's attempt; `retry` waits exactly the declared delay, `retry_after` at least it. `Settled` (ghost): outcome ≤ 2, delay ≤ 30 days. |
+| `after_failure` | `Leave` exactly when the commit was tried and the session was lost. `Retry` only for contention, or for a store error on a session lost before the commit. That it does retry then is tested, not proved; so are the four facts it is given (`judge`, `TxFailure`). |
 | `later` | `≡ specs.later`; never earlier than `at` (when `at` fits); never past 2^62 − 1. |
 | `JobDecl::new`, accessors (ghost `ok`) | 1 ≤ max_attempts ≤ 1000, 0 < timeout ≤ one day. |
 | `Schedule::next_after` | Strictly after `after_ms`; for `every`: always `Some` below the horizon, a multiple of the interval, at most one interval later. |
@@ -156,8 +204,10 @@ bazel build //jobs:cascabel_jobs
 ## Planted bugs: the build must refuse each
 
 `jobs/scripts/mutate.py` copies `src/`, `specs/`, `proofs/` and `BUILD.bazel` into a second
-lane module (`$CASCABEL_SCRATCH/lanes/lib-jobs/proof/broken`), applies one change, runs
-`bazel build //jobs:cascabel_jobs`, and restores. Run by `MUTATE=1 jobs/check-with-rattle.sh`:
+lane module (`$CASCABEL_SCRATCH/lanes/lib-jobs/proof/broken`, which must have no `jobs/`), applies one change, runs
+`bazel build //jobs:cascabel_jobs`, and removes its copy. The unchanged crate must build before and
+after, and a bug counts as refused only if the proof named in its entry of `planted.json`
+fails; any other failure fails the check. Part of a run (all 25 are in `planted.json`), by `MUTATE=1 jobs/check-with-rattle.sh`:
 
 ```
 REFUSED  claim takes over a claimed job (valid lease or not)        Job ghost invariant (attempts + 1 may pass max)
@@ -174,7 +224,7 @@ REFUSED  census counts a dead job as done                            loop invari
 REFUSED  restore accepts a ready job with no attempt left            Job ghost invariant
 ```
 
-The exact goals of the last run are in `$OUT/jobs/results/mutate.out` and `mutants.json`.
+The exact goals of the last run are in `mutate.out` and `mutants.json` of the folder that the run names (`$OUT/jobs/results.XXXXXX`).
 Two mutants (backoff past the cap, census) fail at a loop invariant rather than at a named
 clause. In both the clause the invariant serves (`ceiling`, `each`) is exact, so no correct
 invariant could carry the broken body through; but by this file's own rule (HANDOFF §8) that

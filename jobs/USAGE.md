@@ -98,7 +98,21 @@ db.transaction(|tx| {
 - **Posted exactly when the transaction commits** (type): `post` takes the `WriteTx`;
   a `Posted` cannot be made otherwise (`broken/forge_posted.rs`).
 - **One parcel per key**: posting a key again returns the first parcel (`deduped()`), even
-  after it was delivered.
+  after it was delivered. **The body is not compared** on dedupe: a second post with the same
+  `(kind, key)` and a different body silently returns `Posted { deduped: true }` with the
+  first parcel's id and job id.
+- **Multi-tenant warning (`UNIQUE(kind, key)`, no `account` column)**: `cascabel_outbox` has
+  no `account` column and enforces uniqueness strictly on `(kind, key)`. Raw `Jobs::post`
+  preserves that behavior: if two tenants post the same unprefixed key (such as
+  `order-42-note`) on the same `OutboxDecl`, the second tenant's parcel is silently dropped
+  and receives the first tenant's `Posted { parcel, job, deduped: true }`. In shared
+  multi-tenant databases, post through `cascabel_scoped_jobs::post` (which binds `account`
+  and `principal` and formats keys as `t<decimal(account)>_<local_key>`, proved injective in
+  `cascabel_jobs::scoped_key_bytes`), or prefix every raw key with a canonical tenant
+  identifier. **Coexistence caveat:** if a raw `Jobs::post` caller shares an `OutboxDecl`
+  kind with `cascabel_scoped_jobs::post` and deliberately posts `t<account>_<local_key>`,
+  it can still collide with the scoped caller's key; use disjoint `OutboxDecl` kinds (or a
+  separate table/namespace) to isolate raw and scoped traffic.
 - **At least once**: the handler gets `Delivery { parcel, key, item, attempt }` and the
   claim; a crash before the decision runs it again with the same key. Send the key to
   the other side (`Idempotency-Key`, a Message-ID) so it can drop the repeat.
@@ -139,11 +153,29 @@ let workers = registry.start_workers(db.split(), jobs, state, WorkerConfig::new(
 
 - `cx.complete_in(claim, work)`: `work` runs in one write transaction with the lease check
   (state, attempt, expiry) and the job's completion. `Ok((settled, r))`: committed; return
-  `settled`. `Err((claim, e))`: nothing was written; the claim comes back unused. A claim that
+  `settled`. `Err((claim, e))`: nothing was written; the claim comes back unused. One exception:
+  after a session lost during the commit (`StoreFailed`) the commit may have taken effect, and a
+  decision about the claim is then refused, because the job is done. A claim that
   is not this job's, a second completion, and a `CommittedNotification` job are refused
   (`jobs.store_failed`). `work` may run more than once (`Busy`): make it re-runnable.
   `complete_in_with` is the same for work with its own `TxError`.
-- `register_tx` runs its body through `complete_in`: rows and completion commit together.
+- `register_tx` runs its body through `complete_in`: rows and completion commit together. When
+  that fails:
+
+  | Failure | The job |
+  |---|---|
+  | `Busy`, or the lease was lost | retried after its backoff |
+  | The database session was lost before the commit, and the body returned the store's error | retried after its backoff: nothing was written |
+  | The session was lost during the commit | unknown, so no decision is stored. Done if the commit took effect; otherwise it runs again once its lease expires |
+  | Anything else: the body's own error (its own `Io` too), a broken store rule, a constraint, any `Io` on a working session, such as a full disk | dead |
+
+  Storing the first, second or last of these takes a second transaction. If that fails too, because
+  the server is still down, the job stays leased and runs again once its lease expires, even one
+  that its body had refused.
+
+  Every run counts against `max_attempts`. Only a backend that implements `Connection::is_broken`
+  (PostgreSQL) reports a lost session, so on SQLite an `Io` is always the last row. The body can
+  run more than once. Its rows are written once, but anything else it does (mail, HTTP) can repeat.
 - `cx.transaction(work)` checks the lease inside the transaction and commits only the work;
   the completion is a second commit by the worker (at least once).
 - `cx.db_mut()` gives the `&mut Db<B>` that `cascabel_scope::scoped_transaction` needs for a

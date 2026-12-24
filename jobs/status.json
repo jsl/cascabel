@@ -3,6 +3,9 @@
   "proved": [
     "outbox::key_byte",
     "outbox::valid_key",
+    "outbox::valid_local_key",
+    "outbox::push_account_decimal",
+    "outbox::scoped_key_bytes",
     "outbox::Parcel",
     "outbox::Parcel::pending",
     "outbox::Parcel::restore",
@@ -63,6 +66,7 @@
     "Settled::outcome",
     "Settled::delay",
     "Settled::code",
+    "after_failure",
     "Field::any",
     "Field::at",
     "Field::between",
@@ -100,19 +104,20 @@
   "open": [],
   "tested": {
     "selfcheck_binaries": 3,
-    "selfcheck_checks": 86,
+    "selfcheck_checks": 159,
     "selfcheck_failed": 0,
-    "must_not_compile_refused": 7,
-    "must_not_compile_total": 7,
-    "planted_refused": 18,
-    "planted_total": 18
+    "must_not_compile_refused": 10,
+    "must_not_compile_total": 10,
+    "must_not_compile_unchecked": 0,
+    "planted_refused": 25,
+    "planted_total": 25
   },
   "axioms": [],
   "unproved_modules": [],
   "verdict": "proved",
-  "commit": "ee275e7",
+  "commit": "fbe9a83ca",
   "generated_by": "tools/agent/check --write-status",
-  "generated": "2026-12-19T01:02:38Z",
+  "generated": "2026-12-24T23:05:01Z",
   "other_crates": [
     {
       "crate": "cascabel_jobs_worker",

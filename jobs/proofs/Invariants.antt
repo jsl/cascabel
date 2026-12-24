@@ -10,8 +10,9 @@ from RattleGenerated.Prelude use
     ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌⊎◌
 from Rattle.cascabel_jobs.crate.given use
     impl-Backoff-delay-given, census-given, impl-Field-between-given, impl-Field-every-given, impl-Field-or-given,
-    field_ok-given, impl-Cron-next_after-given, push_jobs-given, outbox-valid_key-given
-from Rattle.cascabel_jobs.specs use grow, count, all_key
+    field_ok-given, impl-Cron-next_after-given, push_jobs-given, outbox-valid_key-given,
+    outbox-valid_local_key-given, outbox-push_account_decimal-given, outbox-scoped_key_bytes-given
+from Rattle.cascabel_jobs.specs use grow, count, all_key, pow10, dec_from, encode_decimal
 
 abbrev pub impl-Backoff-delay {𝓁} : impl-Backoff-delay-given {𝓁, _}
 impl-Backoff-delay = record {
@@ -66,4 +67,21 @@ push_jobs = record {
 abbrev pub outbox-valid_key {𝓁} : outbox-valid_key-given {𝓁, _}
 outbox-valid_key = record {
   loop-b = λ now. (8 ≤ length now.key.now) × (length now.key.now ≤ 64) × (all_key now.key.now ≡ all_key now.b-iterator);
+}
+
+abbrev pub outbox-valid_local_key {𝓁} : outbox-valid_local_key-given {𝓁, _}
+outbox-valid_local_key = record {
+  scan = λ now. (1 ≤ length now.local_key.now) × (all_key now.local_key.now ≡ all_key now.scan-iterator);
+}
+
+abbrev pub outbox-push_account_decimal {𝓁} : outbox-push_account_decimal-given {𝓁, _}
+outbox-push_account_decimal = record {
+  digits = λ now. (now.k ≤ 20) × (0 < now.k → now.div ≡ pow10 (now.k - 1))
+    × (now.out.old ++ dec_from now.k now.account now.started ≡ now.args.out.old ++ encode_decimal now.account);
+  digits-measure = λ now. now.k;
+}
+
+abbrev pub outbox-scoped_key_bytes {𝓁} : outbox-scoped_key_bytes-given {𝓁, _}
+outbox-scoped_key_bytes = record {
+  copy = λ now. now.out ++ now.copy-iterator ≡ (116 ∷ (encode_decimal now.account ++ (95 ∷ now.local_key.now)));
 }
