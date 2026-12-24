@@ -7,7 +7,7 @@ checkout=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}
 compiler=${RATTLE:-$checkout/build/rattle}
 lib=${RATTLE_LIBRARY:-$checkout/library}
 out=${OUT:-$root/build}/delivery
-case "$out" in /tmp/*|"$checkout"/*) exit 2;; esac
+case "$out" in /tmp/*|"$checkout"/*) echo "refusing OUT=$out (under /tmp or in the Rattle checkout)" >&2; exit 2;; esac
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/run.XXXXXXXX")
@@ -53,7 +53,7 @@ compile cascabel_observe "$root/observe/src/lib.rt" core std cascabel_json casca
 compile cascabel_jobs "$root/jobs/src/lib.rt" core std
 compile cascabel_jobs_worker "$root/jobs/worker/src/lib.rs" core std cascabel_jobs cascabel_json cascabel_observe db_schema db_query db_runtime
 if [ "${SCOPED_JOBS:-0}" = 1 ]; then
-compile cascabel_scoped_jobs "$root/link/scoped_jobs/src/lib.rs" core std cascabel_authz db_query cascabel_jobs_worker
+compile cascabel_scoped_jobs "$root/link/scoped_jobs/src/lib.rs" core std cascabel_authz db_query db_runtime cascabel_jobs_worker
 compile delivery_check "$root/link/scoped_jobs/tests/main.rs" core std cascabel_scoped_jobs cascabel_authz db_schema db_query db_runtime db_sqlite cascabel_jobs_worker
 else
 compile cascabel_delivery "$here/src/lib.rs" core std cascabel_authz db_schema db_query db_runtime cascabel_command

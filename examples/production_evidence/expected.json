@@ -64,7 +64,7 @@
     "fixture": {
       "adapter_sha256": "52823314a439f112cbdeeade2d967f01beda8d286951aa24c6946030999e3be1",
       "assurance": "tested only, no binary verdict",
-      "builder_sha256": "9bfa8ed9787e6370f05e17beead8f77fc6bab04f1a6f9ece991119fca3ac7510",
+      "builder_sha256": "d348b1a0c100e4a95635c80588fc93f2d5ade8563d93f9388cc426ee34db1dfe",
       "library": "system SQLite library, not the pinned amalgamation"
     },
     "foreign": {
@@ -132,7 +132,7 @@
     "verdicts": {
       "//db/sqlite/check:check": {
         "contract_locks": {
-          "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+          "db/query": "e4ed2292cb3cd3f4a56fd0b432b498c26e79250b8ec44e216c569d94896d8cef",
           "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9"
         },
         "exceptions": {
@@ -452,7 +452,7 @@
       },
       "//db/sqlite/verdict:sqlite_verdict": {
         "contract_locks": {
-          "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+          "db/query": "e4ed2292cb3cd3f4a56fd0b432b498c26e79250b8ec44e216c569d94896d8cef",
           "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9"
         },
         "exceptions": {
@@ -779,12 +779,12 @@
   "store": {
     "contract_locks": {
       "authz": "b815287ccfd9c54741218e202c18233b1ba9fc8bd7541d4d654140b11f123d48",
-      "db/query": "356cbfabf0f165731869dd71c9407426bcf9e07c77f387b5a6fa81f38fc2d376",
+      "db/query": "e4ed2292cb3cd3f4a56fd0b432b498c26e79250b8ec44e216c569d94896d8cef",
       "db/schema": "69f41591fc9709bcd4d6b25614b94d15291b915cef91a5bd5caae54053bedfc9",
       "json": "22d177e97076ffa523113a5956d2655ac7a39cb33048df607a92d49dad1a32f8",
       "link/commands": "4809ddbb48fa79dc0de5c270e3dd0890596918ee7fbe680957690986394822a0",
       "link/commands/jobs": "81ca5c6cbd34765af920a3e9bea8ee96b7436e4d2c9fd8e98ec3f20c9ba56e22",
-      "link/scoped_jobs": "309ea718d9b051189a5ee86e29a7927a5f421e2195e26804e069eb920d01015b",
+      "link/scoped_jobs": "cc4674b3e7b6b56e0d592af2a65fb1bfdaf2791ecde5c4598de4404124f290f0",
       "scope/command": "abdf5d9e4f5e759c7efbf0cec7691f1aadaab363c15acd7208e8ca01eb32e297",
       "scope/rule": "79ebb300bd509ac81199bfd9a8c3698bfc0f305625dfa953bbede1acf39a4212"
     },
@@ -1059,6 +1059,7 @@
         "requires": [
           "//authz:cascabel_authz",
           "//db/query:db_query",
+          "//db/runtime:db_runtime",
           "//jobs/worker:cascabel_jobs_worker",
           "//link/scoped_jobs:cascabel_scoped_jobs.tests",
           "@rattle//library/core:core",
@@ -1070,6 +1071,7 @@
         "requires": [
           "//authz:cascabel_authz",
           "//db/query:db_query",
+          "//db/runtime:db_runtime",
           "//jobs/worker:cascabel_jobs_worker",
           "@rattle//library/core:core",
           "@rattle//library/std:std"

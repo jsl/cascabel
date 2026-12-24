@@ -2,6 +2,6 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 
 rattle_library(
     name = "cascabel_scoped_jobs",
-    deps = ["//authz:cascabel_authz", "//db/query:db_query", "//jobs/worker:cascabel_jobs_worker", "@rattle//library/std"],
+    deps = ["//authz:cascabel_authz", "//db/query:db_query", "//db/runtime:db_runtime", "//jobs/worker:cascabel_jobs_worker", "@rattle//library/std"],
     visibility = ["//visibility:public"],
 )

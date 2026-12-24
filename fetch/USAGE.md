@@ -110,6 +110,13 @@ db.transaction(|tx| {
 ```
 
 - Posted exactly when the transaction commits (`WriteTx`); sent after it by a worker.
+- **Multi-tenant keys & dedupe:** `cascabel_outbox` is keyed by `UNIQUE(kind, key)` with
+  no `account` column and does **not** compare bodies on dedupe. In shared multi-tenant
+  databases, prefix keys canonically per tenant (e.g., `t<account>_<local_key>` via
+  `cascabel_jobs::scoped_key_bytes` or `cascabel_scoped_jobs::post` for `Envelope`s), or
+  two tenants posting `order-42-charge` on the same `OutboxDecl` will collide and drop
+  the second call silently. Same-key reposts with a different body return
+  `Posted { deduped: true }` with the first parcel's IDs.
 - The outbox key is the `Idempotency-Key` of every attempt (and a webhook's id), so the
   receiver can drop the repeat at-least-once delivery allows. A delivered call is never
   sent again (proved in `cascabel_jobs`).

@@ -47,7 +47,7 @@ compile cascabel_json "$root/json/src/lib.rt" core std
 compile cascabel_observe "$root/observe/src/lib.rt" core std cascabel_json cascabel_authz
 compile cascabel_jobs "$root/jobs/src/lib.rt" core std
 compile cascabel_jobs_worker "$root/jobs/worker/src/lib.rs" core std cascabel_jobs cascabel_json cascabel_observe db_schema db_query db_runtime
-compile cascabel_scoped_jobs "$root/link/scoped_jobs/src/lib.rs" core std cascabel_authz db_query cascabel_jobs_worker
+compile cascabel_scoped_jobs "$root/link/scoped_jobs/src/lib.rs" core std cascabel_authz db_query db_runtime cascabel_jobs_worker
 compile cascabel_delivery "$here/src/lib.rs" core std cascabel_authz db_schema db_query db_runtime cascabel_command
 compile cascabel_delivery_jobs "$here/jobs/src/lib.rs" core std cascabel_delivery cascabel_jobs_worker db_query db_runtime
 compile production_store "$app/store/src/lib.rs" core std cascabel_authz cascabel_command cascabel_delivery cascabel_delivery_jobs cascabel_jobs_worker cascabel_scoped_jobs db_schema db_query db_runtime

@@ -1,7 +1,11 @@
 //! Outbox data names a request. Only current application policy can issue evidence.
 use cascabel_authz::Allowed;
-use cascabel_jobs_worker::{Claim, Delivery, FailReason, JobAuthority, Key, Parcel, Settled, WriteJobCx};
-use db_query::Backend;
+use cascabel_jobs_worker::{
+    scoped_key_bytes, Claim, Delivery, FailReason, JobAuthority, JobError, Jobs, Key, OutboxDecl, Parcel, Posted,
+    ScopedKeyError, Settled, WriteJobCx,
+};
+use db_query::{Backend, Connection};
+use db_runtime::WriteTx;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind { Notification, Delegated, Scheduled }
@@ -156,4 +160,66 @@ pub fn deliver_write<B: Backend, W: WriteWorker<B>>(
         Outcome::Retry => claim.retry(),
         Outcome::Refused => claim.fail(FailReason::Permanent),
     }
+}
+
+/// Why `scoped_key` or `post` refused a tenant-scoped outbox posting.
+#[derive(Clone, Copy)]
+pub enum ScopedPostError {
+    /// `envelope.account()` did not match `grant.target().account`.
+    AccountMismatch { grant_account: u64, envelope_account: u64 },
+    /// `envelope.principal()` did not match `grant.subject().principal()`.
+    PrincipalMismatch { grant_principal: u64, envelope_principal: u64 },
+    /// The grant account was 0.
+    InvalidAccount,
+    /// `local_key` was empty or contained a byte outside `A-Z a-z 0-9 - _`.
+    InvalidLocalKey,
+    /// Encoded `t<account>_<local_key>` was shorter than `MIN_KEY_BYTES` (8).
+    KeyTooShort,
+    /// Encoded `t<account>_<local_key>` was longer than `MAX_KEY_BYTES` (64).
+    KeyTooLong,
+    /// Underlying `Jobs::post` failure.
+    Job(JobError),
+}
+
+fn map_key_error(err: ScopedKeyError) -> ScopedPostError {
+    match err {
+        ScopedKeyError::InvalidAccount => ScopedPostError::InvalidAccount,
+        ScopedKeyError::InvalidLocalKey => ScopedPostError::InvalidLocalKey,
+        ScopedKeyError::KeyTooShort => ScopedPostError::KeyTooShort,
+        ScopedKeyError::KeyTooLong => ScopedPostError::KeyTooLong,
+    }
+}
+
+/// Encodes `(grant.target().account, local_key)` as a validated canonical tenant-scoped key
+/// `t<decimal(account)>_<local_key>` using the proved `cascabel_jobs::scoped_key_bytes`.
+pub fn scoped_key(grant: &Allowed, local_key: &[u8]) -> Result<Key, ScopedPostError> {
+    let bytes = scoped_key_bytes(grant.target().account, local_key).map_err(map_key_error)?;
+    Key::new(&bytes).ok_or(ScopedPostError::InvalidLocalKey)
+}
+
+/// Posts `envelope` into `kind` under the canonical tenant-scoped key `t<account>_<local_key>`.
+/// Fails closed (zero DB writes) if `envelope`'s account or principal disagrees with `grant`, or
+/// if the scoped key is invalid or outside `8..=64` bytes. Delegates to `Jobs::post` without
+/// altering raw outbox schema or deduplication semantics (same-tenant same-key postings dedupe
+/// without comparing body bytes).
+pub fn post<C: Connection>(
+    tx: &mut WriteTx<C>,
+    jobs: &Jobs,
+    kind: &OutboxDecl<Envelope>,
+    grant: &Allowed,
+    local_key: &[u8],
+    envelope: &Envelope,
+) -> Result<Posted, ScopedPostError> {
+    let grant_account = grant.target().account;
+    let envelope_account = envelope.account();
+    if envelope_account != grant_account {
+        return Err(ScopedPostError::AccountMismatch { grant_account, envelope_account });
+    }
+    let grant_principal = grant.subject().principal();
+    let envelope_principal = envelope.principal();
+    if envelope_principal != grant_principal {
+        return Err(ScopedPostError::PrincipalMismatch { grant_principal, envelope_principal });
+    }
+    let key = scoped_key(grant, local_key)?;
+    jobs.post(tx, kind, &key, envelope).map_err(ScopedPostError::Job)
 }

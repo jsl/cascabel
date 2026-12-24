@@ -1,3 +1,5 @@
+mod scoped_outbox_suite;
+
 use cascabel_authz::{Hmac, Policy, Rule, authorize, issue_session, open_session, own_collection, Allowed};
 use cascabel_jobs_worker::{
     Backoff, Claim, Delivery, JobAuthority, Key, ManualClock, NoLog, OutboxDecl, Parcel, Registry, Settled,
@@ -80,6 +82,11 @@ fn main() {
     if phase == "resume" {
         assert!(count == 3 && state.hits.load(Ordering::SeqCst) == 1);
         test_write_workers();
+        scoped_outbox_suite::run_all("sqlite", &|name| {
+            let path = format!("scoped_outbox_{}.sqlite3", name);
+            let _ = std::fs::remove_file(&path);
+            SqliteBackend::file(&path)
+        });
     } else { assert!(count == 0 && state.hits.load(Ordering::SeqCst) == 0); }
     println!("{} passed", phase);
 }
