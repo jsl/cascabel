@@ -1468,7 +1468,7 @@ impl Column {
             (_, NativeValue::Null) if nullable => Ok(Value::Null),
             (PageType::Uuid, NativeValue::Uuid(id)) => Ok(Value::Blob(id.to_vec())),
             (PageType::Jsonb, NativeValue::Jsonb(doc)) =>
-                db_postgres_wire::page::jsonb(doc).ok_or_else(|| misuse("invalid JSONB size")),
+                db_postgres_wire::page::jsonb(doc).ok_or_else(|| misuse("a JSONB value must be 1 byte to 1 MiB of text")),
             (PageType::Bool, NativeValue::Bool(v)) => Ok(Value::Blob(vec![if *v { 1 } else { 0 }])),
             (PageType::TimestampTz, NativeValue::TimestampTz(t))
                 if *t != i64::MIN && *t != i64::MAX => Ok(Value::Int(*t)),
@@ -1477,6 +1477,8 @@ impl Column {
             (PageType::Int8, NativeValue::Int8(n)) => Ok(Value::Int(*n)),
             (PageType::Text, NativeValue::Text(s)) | (PageType::Varchar, NativeValue::Varchar(s))
                 if s.len() <= 1048576 => Ok(Value::Text(s.to_string())),
+            (PageType::Text, NativeValue::Text(_)) | (PageType::Varchar, NativeValue::Varchar(_)) =>
+                Err(misuse("a text value must be at most 1 MiB")),
             _ => Err(misuse("incompatible native parameter")),
         }
     }

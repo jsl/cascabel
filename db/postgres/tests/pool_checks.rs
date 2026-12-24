@@ -2157,6 +2157,16 @@ pub fn live_checks(c: &mut Checks) {
     );
     c.ok(pool_a.stats().opens == opens_w && pool_a.stats().discards == 0, "live pool: full versioned lifecycle reused connections with 0 discards");
 
+    // The largest text that one call may send is stored; a longer one is refused by a message that names the limit.
+    let most = "x".repeat(1048576);
+    c.ok(pool_a.insert_native("notes", &note_fields, &[NativeValue::Uuid(&[21u8; 16]), NativeValue::Text(&most)]).is_ok(), "live pool: 1 MiB of text is stored");
+    let over = pool_a.insert_native("notes", &note_fields, &[NativeValue::Uuid(&[22u8; 16]), NativeValue::Text(&format!("{}x", most))]);
+    c.ok(matches!(&over, Err(DbError::Misuse(m)) if m.contains("at most 1 MiB")), &format!("live pool: text over 1 MiB is refused by name: {:?}", over.err().map(|e| db_query::describe(&e))));
+    c.ok(matches!(pool_a.lookup("notes", "note_id", LookupKey::Uuid(&[22u8; 16]), &note_fields[1..]), Ok(None)), "live pool: refused text is not stored");
+    let list = format!("[\"{}\"]", most);
+    let over = pool_a.insert_native("journal", &ver_fields, &[NativeValue::Uuid(&[23u8; 16]), NativeValue::Int4(1), NativeValue::Jsonb(&list)]);
+    c.ok(matches!(&over, Err(DbError::Misuse(m)) if m.contains("1 byte to 1 MiB")), &format!("live pool: JSONB over 1 MiB is refused by name: {:?}", over.err().map(|e| db_query::describe(&e))));
+
     // 4. PooledSnapshot REPEATABLE READ isolation against concurrent RW commit.
     let k_iso = [20u8; 16];
     match pool_a.snapshot() {
