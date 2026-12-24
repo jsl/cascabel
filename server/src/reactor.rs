@@ -1017,7 +1017,7 @@ fn run_until_inner<S>(
     let wake_raw = sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC))?;
     let wake = std::sync::Arc::new(unsafe { OwnedFd::from_raw_fd(wake_raw as RawFd) });
 
-    app.router.hub().set_wake_fd(wake.as_raw_fd());
+    app.router.hub().set_wake_fd(wake.clone());
     let _wake_guard = WakeGuard { hub: app.router.hub().clone() };
 
     let wake_fd = wake.as_raw_fd() as u32;

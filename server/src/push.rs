@@ -9,8 +9,7 @@
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -322,16 +321,20 @@ struct Shared {
     private_max_event_bytes: Option<usize>,
     config: PushConfig,
     epoch: u64,
-    /// Optional reactor `eventfd` descriptor (`-1` when no reactor is attached).
-    wake_fd: AtomicI32,
+    /// The attached reactor's `eventfd`. A thread that wakes the reactor holds its own
+    /// reference while it writes, so the number cannot pass to another file in between.
+    wake: Mutex<Option<Arc<OwnedFd>>>,
 }
 
 impl Shared {
     fn notify_reactor(&self) {
-        let fd = self.wake_fd.load(Ordering::SeqCst);
-        if fd >= 0 {
+        let wake = match self.wake.lock() {
+            Ok(wake) => wake.clone(),
+            Err(_) => None,
+        };
+        if let Some(fd) = wake {
             let one = 1u64.to_le_bytes();
-            let _ = std::os::linux::write(fd as u32, &one);
+            let _ = std::os::linux::write(fd.as_raw_fd() as u32, &one);
         }
     }
 
@@ -469,7 +472,7 @@ impl Hub {
                 private_max_event_bytes,
                 config,
                 epoch,
-                wake_fd: AtomicI32::new(-1),
+                wake: Mutex::new(None),
             }),
         }
     }
@@ -487,13 +490,17 @@ impl Hub {
     }
 
     /// Registers the epoll reactor's `eventfd` so `publish_all` wakes it immediately.
-    pub(crate) fn set_wake_fd(&self, fd: RawFd) {
-        self.shared.wake_fd.store(fd, Ordering::SeqCst);
+    pub(crate) fn set_wake_fd(&self, fd: Arc<OwnedFd>) {
+        if let Ok(mut wake) = self.shared.wake.lock() {
+            *wake = Some(fd);
+        }
     }
 
     /// Unregisters the reactor's `eventfd`.
     pub(crate) fn clear_wake_fd(&self) {
-        self.shared.wake_fd.store(-1, Ordering::SeqCst);
+        if let Ok(mut wake) = self.shared.wake.lock() {
+            *wake = None;
+        }
     }
 
     pub fn epoch(&self) -> u64 {
