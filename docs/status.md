@@ -6,7 +6,7 @@ database adapters, optional libraries and a supervised listener. Start with
 
 ## Verification snapshot
 
-The release run of `./verify.sh` reported **108 of 120 targets proved**.
+The release run of `./verify.sh` reported **109 of 121 targets proved**.
 The count includes conditional binary verdicts. A target can establish memory
 safety while leaving application behaviour to tests. Read the assumptions and
 excluded modules alongside each result.

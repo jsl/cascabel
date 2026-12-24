@@ -25,8 +25,8 @@ Added pure plain-Rattle scoped key helpers to `jobs/src/outbox.rt` (`SCOPED_KEY_
 - `jobs/planted.json`: **25 of 25** planted bugs refused by the proof that the entry names:
   12 core, 6 outbox, 3 for `scoped_key_bytes`, 2 for `after_failure`, and 2 that make a
   standalone theorem of `proofs/Answers.antt` false (so that file is known to be checked).
-- `jobs_check`: **1,079,063** passed, 0 failed; `jobs_worker_check` (memory): **170** passed,
-  0 failed; `jobs_sqlite suite`: **163** passed, 0 failed; `jobs_scoped_check`: **7** passed,
+- `jobs_check`: **1,079,063** passed, 0 failed; `jobs_worker_check` (memory): **186** passed,
+  0 failed; `jobs_sqlite suite`: **179** passed, 0 failed; `jobs_scoped_check`: **7** passed,
   0 failed; 11 of 11 `broken/` demos refused; SQLite crash/restart passed.
 - `link/scoped_jobs/check.sh` (SQLite) and `link/scoped_jobs/check-pg16.sh` (disposable
   `postgres:16-alpine`): all 5 regression groups passed identically on both backends.

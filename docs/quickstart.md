@@ -1,4 +1,4 @@
-# Run Cascabel 0.2.0
+# Run Cascabel 0.2.2
 
 The starter is a small notes application with typed routes and an in-memory
 store. It runs on x86-64 Linux. You need Git, Bash, Python 3.11 or later and
@@ -6,13 +6,13 @@ a working Rattle compiler. You can try it without Bazel, a database server or Sh
 
 ## Get the release
 
-For a smaller example, try [Hello World](https://rattleshed.dev/build/). The optional [Shed CLI](https://github.com/jsl/cascabel/tree/v0.2.0/tools/shed) ships in the same checkout.
+For a smaller example, try [Hello World](https://rattleshed.dev/build/). The optional [Shed CLI](https://github.com/jsl/cascabel/tree/v0.2.2/tools/shed) ships in the same checkout.
 
 Run these commands from a directory where you keep source checkouts. Leave
 the terminal in the Cascabel checkout for the remaining steps.
 
 ```sh
-git clone --branch v0.2.0 --depth 1 https://github.com/jsl/cascabel.git
+git clone --branch v0.2.2 --depth 1 https://github.com/jsl/cascabel.git
 cd cascabel
 export CASCABEL_ROOT="$PWD"
 export CASCABEL_SCRATCH="$HOME/.cache/cascabel"

@@ -68,7 +68,7 @@ Rattle's `--unproved` path from `db/sqlite/c/cascabel_sqlite.c` and the
 **system** SQLite shared library (`LIBSQLITE3`). It has no binary verdict of its
 own and inherits none from any other executable.
 
-Two other executables in the verified build snapshot (**102 of 114 crates proved**
+Two other executables in the verified build snapshot (**109 of 121 Bazel targets proved**
 in `./verify.sh`) do have conditional SQLite verdicts, and the inventory pins
 them so the foreign boundary the helper crosses is the reviewed one:
 

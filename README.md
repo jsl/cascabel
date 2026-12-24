@@ -4,7 +4,7 @@
 
 Cascabel is an experimental web server and framework built with [Rattle](https://github.com/anthropics/rattle), an experimental programming language. Define typed routes, render pages, validate forms and push updates over WebSockets. Compile interactive components to WebAssembly.
 
-**New in 0.2.0** · Control how a busy WebSocket server handles the first frame, reuse PostgreSQL connections and distinguish an uncertain commit from a confirmed failure. [Browse Rattle libraries](https://rattleshed.dev/libraries/).
+**New in 0.2.2** · Database workers replace broken PostgreSQL connections, connecting to a mail server has a time limit, and a service that keeps crashing after it was ready restarts more slowly instead of stopping. [Browse Rattle libraries](https://rattleshed.dev/libraries/).
 
 **[Shed CLI](tools/shed/README.md) · [Hello World with Cascabel](https://rattleshed.dev/build/) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
 
@@ -14,7 +14,7 @@ Cascabel is an experimental web server and framework built with [Rattle](https:/
 
 <br clear="right">
 
-## Try Cascabel 0.2.0
+## Try Cascabel 0.2.2
 
 [Run the notes example](docs/quickstart.md) on x86-64 Linux. The guide covers
 the pinned Rattle compiler, a live request, the verified build and creating
@@ -96,7 +96,7 @@ More in [docs/contracts.md](docs/contracts.md).
 
 ## What is proved
 
-The recorded `./verify.sh` run proved **108 of 120** Bazel targets.
+The recorded `./verify.sh` run proved **109 of 121** Bazel targets.
 
 | Crate | Verified build |
 |---|---|

@@ -104,7 +104,7 @@ it passes the override itself. `VERIFY_STRICT=1` makes it exit 1 unless every
 crate is proved; missing evidence exits 2 in either mode. Go by exit status:
 an old executable stays in `bazel-bin` after a failed build.
 
-The latest recorded run proved **108 of 120** targets. Two of them,
+The latest recorded run proved **109 of 121** targets. Two of them,
 `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, are binaries
 with conditional verdicts on 26 named foreign assumptions about the C shim and
 SQLite. The twelve not proved are `client/js` and three targets blocked by it,

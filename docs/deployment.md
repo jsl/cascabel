@@ -291,7 +291,7 @@ differs explicitly from Erlang/BEAM actor isolation:
   socket open across worker restarts and bounding restart frequency via `RestartPolicy`).
   A worker that fails more often than `--restarts` per `--window` before any worker was ready
   makes the supervisor exit with status 1. Once a worker has been ready, the supervisor stays:
-  it prints `throttled` and waits longer before each restart, up to `--max-backoff`, until a worker
+  it prints `throttled` and waits longer before each restart, up to `--max-backoff` (or `--backoff`, if that is larger), until a worker
   has stayed ready for `--window`. Alert on
   `throttled`, or pass `--escalate` to make the supervisor exit then too. `supervise_args()`
   sets neither option, so add them to the command if you want other than the defaults.

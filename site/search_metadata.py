@@ -9,7 +9,7 @@ ORIGIN = "https://cascabel.dev/"
 DESCRIPTIONS = {
     "index": "Cascabel is an experimental web server and framework written in Rattle. Build typed routes, forms and interactive pages, and check the contracts behind them.",
     "quickstart": "Run the Cascabel notes app locally with Rattle, then follow a request from a typed route through the handler to a rendered page.",
-    "release-notes": "See what shipped in Cascabel 0.2.0, the experimental Rattle web framework, and which limitations apply to this release.",
+    "release-notes": "See what shipped in Cascabel 0.2.2, the experimental Rattle web framework, and which limitations apply to this release.",
     "philosophy": "Read the six design rules behind Cascabel, including how typed declarations keep server and client code in agreement.",
     "influences": "Explore the web frameworks and programming languages that informed Cascabel and where their approaches differ.",
     "api": "Learn the Cascabel API through Rattle examples of routes, handlers, HTML pages and forms.",
@@ -26,7 +26,7 @@ DESCRIPTIONS = {
     "contracts": "Write and check Rattle contracts for Cascabel code with worked examples of preconditions and postconditions.",
     "contract-tools": "Inspect contract changes and compare source with reviewed contract locks using Cascabel’s command-line tools.",
     "guarantees": "See which Cascabel guarantees are proved, which depend on assumptions and which are covered by tests.",
-    "status": "Read the Cascabel 0.2.0 verification report, including conditional verdicts and the targets that remain unproved.",
+    "status": "Read the Cascabel 0.2.2 verification report, including conditional verdicts and the targets that remain unproved.",
     "production-evidence": "Run Cascabel’s production example to check tenant access, durable writes, recovery, shutdown and release evidence.",
     "architecture-roadmap": "Track planned changes to Cascabel’s architecture and the evidence needed to support them.",
     "contributing": "Contribute to Cascabel on GitHub. Learn how to propose features, reproduce bugs and document human and AI contributions.",
