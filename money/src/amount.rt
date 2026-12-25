@@ -3,6 +3,8 @@
 use core::marker::PhantomData;
 use crate::{allocate_minor, money, pow10, scale_up, Currency, CurrencyInfo, Decimal, Error, Money, Percent, Rate, Rounding};
 
+ghost { from native.List use get_elem? };
+
 impl<C: Currency> Money<C> {
     #[total]
     pub fn zero() -> Money<C>
@@ -190,10 +192,21 @@ impl<C: Currency> Money<C> {
     }
 
     /// Splits self by `ratios` (see `allocate_minor`): the parts add up to self exactly, and
-    /// each carries self's sign.
+    /// every part that is not zero carries self's sign (a zero part is not negative). There is
+    /// one part per ratio, in order, less than one minor unit away from its exact share.
     #[total]
     pub fn allocate(self, ratios: &[u32]) -> Result<Vec<Money<C>>, Error>
         ensures conserves { (parts : List (types.Money C)) → result ≡ Ok parts → specs.sum_minor parts ≡ self.minor }
+        ensures exact {
+            (parts : List (types.Money C)) → result ≡ Ok parts →
+            specs.minors parts ≡ specs.shares self.minor (specs.sum ratios.now) 0 ratios.now }
+        ensures signs {
+            (parts : List (types.Money C)) → result ≡ Ok parts →
+            (i : ℕ) (p : types.Money C) → get_elem? parts i ≡ Some p → p.neg ≡ (self.neg && ltb 0 p.minor) }
+        ensures fair {
+            (parts : List (types.Money C)) → result ≡ Ok parts →
+            (i r : ℕ) (p : types.Money C) → get_elem? parts i ≡ Some p → get_elem? ratios.now i ≡ Some r →
+            specs.within_one self.minor (specs.sum ratios.now) r p.minor }
     {
         match allocate_minor(self.minor, ratios) {
             Ok(minors) => {

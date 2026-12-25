@@ -1,11 +1,20 @@
 -- Answers to the goals that the default tactic leaves: the canonical text reads back,
--- from the spec-level theorem in specs/RoundTrip.antt.
+-- from the spec-level theorem in specs/RoundTrip.antt; and the parts of an allocation are fair
+-- and signed, from the theorems on `shares` in specs/Facts.antt.
 
 from RattleGenerated.Prelude use ThisTarget
 mod Answers ⦃this_target : ThisTarget⦄ where
 
-from RattleGenerated.Prelude use ℕ, ◌<◌, ◌^◌, ◌≡◌
-from Rattle.cascabel_money.specs use format-reads-back
+from RattleGenerated.Prelude use Some, inl, inr, ltb, ℕ, ◌&&◌, ◌<◌, ◌^◌, ◌≡◌
+from native.List use get_elem?
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.cascabel_money.specs use format-reads-back, minors, shares, shares-fair, shares-zero, sum
+from Rattle.cascabel_money.crate.proofs.Lemmas use minors-append, minors-at, signs-push, sum_minor-append
+from Rattle.cascabel_money.crate.needs use
+    allocate-allocate_minor-returns-clause-fair-goal, allocate-allocate_minor-returns-clause-nothing-goal,
+    amount-impl-Money-C-allocate-loop-m-preserved-goal, amount-impl-Money-C-allocate-returns-clause-fair-goal
 from Rattle.cascabel_money.crate.needs use text-impl-Decimal-format-returns-clause-reads_back-goal
 
 pub text-impl-Decimal-format-returns-clause-reads_back {𝓁} : text-impl-Decimal-format-returns-clause-reads_back-goal {𝓁}
@@ -14,3 +23,43 @@ text-impl-Decimal-format-returns-clause-reads_back known =
     let small : d.mag < 10 ^ 18 = grind (known.ranges.self-invariant) in
     let r = format-reads-back d.neg d.mag d.scale small in
     grind (r, known.format_text.ensures.value)
+
+pub allocate-allocate_minor-returns-clause-fair {𝓁} : allocate-allocate_minor-returns-clause-fair-goal {𝓁}
+allocate-allocate_minor-returns-clause-fair known parts is i p r at_p at_r =
+    let t = known.args.total in
+    let rs = known.args.ratios.now in
+    let some_ratio : 0 < sum rs = grind (known.loop-r-2.invariant) in
+    let split : parts ≡ shares t (sum rs) 0 rs = grind (auto, append-nil) in
+    shares-fair t (sum rs) 0 rs i p r some_ratio (ap (λ l. get_elem? l i) (sym split) ∙ at_p) at_r
+
+pub allocate-allocate_minor-returns-clause-nothing {𝓁} : allocate-allocate_minor-returns-clause-nothing-goal {𝓁}
+allocate-allocate_minor-returns-clause-nothing known parts is i at_r =
+    let t = known.args.total in
+    let rs = known.args.ratios.now in
+    let split : parts ≡ shares t (sum rs) 0 rs = grind (auto, append-nil) in
+    ap (λ l. get_elem? l i) split ∙ shares-zero t (sum rs) 0 rs i at_r
+
+pub amount-impl-Money-C-allocate-loop-m-preserved {𝓁} : amount-impl-Money-C-allocate-loop-m-preserved-goal {𝓁}
+amount-impl-Money-C-allocate-loop-m-preserved generics known =
+    let before = known.loop-m.invariant in
+    let part = known.in-Ok-money.field-0 in
+    let neg = known.args.self.neg in
+    let made = known.money.ensures.value part known.in-Ok-money.is in
+    let sign : part.neg ≡ (neg && ltb 0 part.minor) = grind only (made) in
+    let pushed = known.push.ensures.value in
+    ( grind (auto, sum_minor-append)
+    , grind (auto, minors-append, append_assoc)
+    , subst (λ l. (i : ℕ) (p : _) → get_elem? l i ≡ Some p → p.neg ≡ (neg && ltb 0 p.minor)) (sym pushed)
+        (signs-push neg known.loop-m.parts part before.2 sign) )
+
+pub amount-impl-Money-C-allocate-returns-clause-fair {𝓁} : amount-impl-Money-C-allocate-returns-clause-fair-goal {𝓁}
+amount-impl-Money-C-allocate-returns-clause-fair generics known parts is i r p at_p at_r =
+    elim known.match-allocate_minor.branch [
+      inl way ↦
+        let given = way.in-Ok.field-0 in
+        let same : parts ≡ way.loop-m.parts = grind only (is, way.value-is) in
+        let all : minors way.loop-m.parts ≡ given = grind (auto, append-nil, way) in
+        let at_minor : get_elem? given i ≡ Some p.minor =
+            ap (λ l. get_elem? l i) (sym all) ∙ minors-at way.loop-m.parts i p (ap (λ l. get_elem? l i) (sym same) ∙ at_p) in
+        known.allocate_minor.ensures.fair given way.in-Ok.is i p.minor r at_minor at_r
+    | inr way ↦ absurd (grind only (is, way.value-is)) ]
