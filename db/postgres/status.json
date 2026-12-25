@@ -17,14 +17,14 @@
   "tables made before identity ids (the _cascabel_seq design) are refused by the evolve drift check; there is no migration from that design"
  ],
  "tested": {
-  "self_checks": 7361,
-  "offline_checks": 268,
+  "self_checks": 8770,
+  "offline_checks": 1467,
   "live_suites_ran": true,
   "tls_checks": 22,
   "must_not_compile": 7,
-  "planted_bugs_refused_by_self_check": 48,
+  "planted_bugs_refused_by_self_check": 49,
   "planted_bugs_skipped": 0,
-  "planted_bugs_total": 48
+  "planted_bugs_total": 49
  },
  "axioms": [],
  "unproved_modules": [],
@@ -39,7 +39,7 @@
   "TLS (TLS build only): SSLRequest, no downgrade, verified roots and server name (fake servers doing real handshakes, and live)",
   "evolve executor on identity columns: refusals, probes, drift and backup verdicts (pure, offline), the one-row backup count text, Integrity at the call site, rebuild SQL keeping ids and the sequence position (offline texts and live)"
  ],
- "tested_run": "2026-12-19: one check-with-rattle.sh run; live suites ran; TLS check ran (22 checks); planted bugs: 48 refused, 0 skipped, of 48",
+ "tested_run": "2026-12-25: one check-with-rattle.sh run; live suites ran; TLS check ran (22 checks); planted bugs: 49 refused, 0 skipped, of 49",
  "enforced_by_types": [
   "db_postgres: the TLS seam (PgTls, PgStream) is crate-private: the plain build has no TLS layer, the TLS build only PgTlsRoots (broken/foreign_tls_layer.rs)",
   "evolve: the plan's probes and statements run only through run_plan, which needs a BackupVerified; only verify_backup (which needs the drift verdict's NoDrift) makes one (broken/forge_backup_verified.rs)",

@@ -18,7 +18,7 @@ docker run --rm --init --network none --entrypoint bash \
     umask 077
     work=/work
     export HOME=$work PGDATA=$work/db
-    export CASCABEL_PG_PORT=5432 CASCABEL_PG_USER=probe CASCABEL_PG_DATABASE=postgres
+    export CASCABEL_PG_PORT=5432 CASCABEL_PG_USER=probe CASCABEL_PG_DATABASE=cascabel_disposable
     od -An -N32 -tx1 /dev/urandom | tr -d " \n" >$work/pw
     CASCABEL_PG_PASSWORD=$(cat $work/pw)
     export CASCABEL_PG_PASSWORD
@@ -26,7 +26,8 @@ docker run --rm --init --network none --entrypoint bash \
     printf "%s\n" "local all all trust" "hostssl all all 127.0.0.1/32 scram-sha-256" >$PGDATA/pg_hba.conf
     pg_ctl -l $work/server.log -o "-k $work -h 127.0.0.1 -c ssl=on -c ssl_cert_file=$work/chain.pem -c ssl_key_file=$work/key.pem -c log_connections=on" -w start >/dev/null
     trap "pg_ctl -m fast -w stop >/dev/null" EXIT
-    sql() { psql -X -h $work -U probe -d postgres -v ON_ERROR_STOP=1 "$@"; }
+    sql() { psql -X -h $work -U probe -d cascabel_disposable -v ON_ERROR_STOP=1 "$@"; }
+    createdb -h $work -U probe cascabel_disposable
     sql -qf /page.sql
     timeout 300 /pg_tls_check $work --outcomes | tee $work/result
     grep -q "^db_postgres TLS outcomes: [1-9][0-9]* checks, 0 failed" $work/result

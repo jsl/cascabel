@@ -513,7 +513,8 @@ fn transactions<B: Backend>(c: &mut Checks, backend: &B, a: &mut B::Conn, s: &Sc
     let r2 = a.execute(s, &insert(TAG, tag_row("kept")));
     c.ok(r1.is_ok() && is_constraint(&r2, ConstraintKind::Unique, "tag", "uq_tag_name"), &format!("duplicate in tx: {} / {}", show_outcome(&r1), show_outcome(&r2)));
     c.ok(a.in_transaction(), "the transaction survives a failed statement");
-    c.ok(a.commit().is_ok(), "commit");
+    let r = a.commit();
+    c.ok(r.is_ok(), &format!("commit after a failed statement: {}", match &r { Ok(_) => "ok".to_string(), Err(e) => describe(e) }));
     c.ok(count(a, s, TAG, Filter::All) == before + 1, "commit kept the good insert only");
 
     // Rolled-back ids: every committed insert gets a strictly larger id than every previously
@@ -549,7 +550,7 @@ fn transactions<B: Backend>(c: &mut Checks, backend: &B, a: &mut B::Conn, s: &Sc
     c.ok(is_busy(&r), "a second begin(Write) is Busy");
     c.ok(!b.in_transaction(), "a Busy begin leaves no transaction");
     let r = b.execute(s, &insert(TAG, tag_row("autocommit while locked")));
-    c.ok(is_busy(&r), &format!("an autocommit write while another writer holds the lock is Busy: {}", show_outcome(&r)));
+    c.ok(is_busy(&r), &format!("an autocommit write while another writer holds the lock is Busy (writer A in a transaction: {}): {}", a.in_transaction(), show_outcome(&r)));
     // Readers do not wait for the writer, and do not see its uncommitted rows.
     let seen = count(&mut b, s, TAG, Filter::All);
     let _ = a.execute(s, &insert(TAG, tag_row("uncommitted")));

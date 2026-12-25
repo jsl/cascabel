@@ -24,8 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use db_postgres::PgBackend;
-use db_postgres_wire::frame::{self, Auth, Split};
-use db_postgres_wire::scram::client_first;
+use db_postgres_wire::frame;
 use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{decode_value, encode_param, param_type, OID_TEXT};
 use db_query::{
@@ -37,6 +36,7 @@ use db_schema::{CmpOp, EntityDef, FieldDef, FieldType, Schema, Value};
 use db_sqlite::conformance::Checks;
 use db_sqlite::MemBackend;
 
+use crate::pool_checks::AdminClient;
 use super::{backend_msg, encoding, fake_config, finish, len_of, live_backend, port_range, read_frontend, read_n, s};
 
 fn kw_schema() -> Schema {
@@ -500,107 +500,11 @@ pub fn offline_checks(c: &mut Checks) {
 
 // Minimal test-only PG v3 client to run the translated old SQL (`translate(&render(...).sql)`)
 // directly against PostgreSQL 16 without adding any SQL-accepting API to `db_postgres`.
-struct OldSqlClient {
-    stream: TcpStream,
-    buf: Vec<u8>,
-}
+struct OldSqlClient(AdminClient);
 
 impl OldSqlClient {
     fn connect(schema_name: &str) -> Result<OldSqlClient, String> {
-        let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        let host = get("CASCABEL_PG_HOST").ok_or_else(|| s("missing CASCABEL_PG_HOST"))?;
-        let port: u16 = get("CASCABEL_PG_PORT")
-            .ok_or_else(|| s("missing CASCABEL_PG_PORT"))?
-            .parse()
-            .map_err(|_| s("invalid CASCABEL_PG_PORT"))?;
-        let user = get("CASCABEL_PG_USER").ok_or_else(|| s("missing CASCABEL_PG_USER"))?;
-        let database = get("CASCABEL_PG_DATABASE").ok_or_else(|| s("missing CASCABEL_PG_DATABASE"))?;
-        let password = get("CASCABEL_PG_PASSWORD");
-
-        let stream = TcpStream::connect((host.as_str(), port))
-            .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let mut client = OldSqlClient { stream, buf: Vec::new() };
-
-        let startup = frame::startup(&[
-            (s("user"), user),
-            (s("database"), database),
-            (s("client_encoding"), s("UTF8")),
-        ])
-        .map_err(|e| format!("startup frame: {}", e.code()))?;
-        client.send(&startup)?;
-
-        let mut scram_client = None;
-        let mut scram_verifier = None;
-        let mut verified = false;
-        let mut cleartext_sent = false;
-        let mut authed = false;
-        loop {
-            let (tag, body) = client.recv()?;
-            match tag {
-                b'R' => match frame::decode_auth(&body).ok_or_else(|| s("bad auth frame"))? {
-                    Auth::Ok => {
-                        if password.is_some() && !verified && !cleartext_sent {
-                            return Err(s("server accepted without verifying password"));
-                        }
-                        authed = true;
-                    }
-                    Auth::Cleartext => {
-                        let pw = password.as_deref().ok_or_else(|| s("cleartext requested without password"))?;
-                        let msg = frame::password(pw.as_bytes()).map_err(|e| format!("password frame: {}", e.code()))?;
-                        client.send(&msg)?;
-                        cleartext_sent = true;
-                    }
-                    Auth::Sasl(mechs) => {
-                        if !mechs.iter().any(|m| m.as_slice() == b"SCRAM-SHA-256") {
-                            return Err(s("server did not offer SCRAM-SHA-256"));
-                        }
-                        if password.is_none() {
-                            return Err(s("SASL requested without password"));
-                        }
-                        let mut raw = [0u8; 18];
-                        cascabel_crypto::random::fill(&mut raw).map_err(|_| s("no OS randomness"))?;
-                        let nonce = cascabel_crypto::base64_encode(&raw);
-                        let (sc, first) = client_first(b"", &nonce).map_err(|e| format!("scram first: {}", e.code()))?;
-                        scram_client = Some(sc);
-                        let msg = frame::sasl_initial(b"SCRAM-SHA-256", &first)
-                            .map_err(|e| format!("sasl_initial: {}", e.code()))?;
-                        client.send(&msg)?;
-                    }
-                    Auth::SaslContinue(data) => {
-                        let sc = scram_client.take().ok_or_else(|| s("unexpected SASL continue"))?;
-                        let pw = password.as_deref().ok_or_else(|| s("missing password"))?;
-                        let (ver, fin) = sc.client_final(&data, pw.as_bytes())
-                            .map_err(|e| format!("scram final: {}", e.code()))?;
-                        scram_verifier = Some(ver);
-                        let msg = frame::sasl_response(&fin).map_err(|e| format!("sasl_response: {}", e.code()))?;
-                        client.send(&msg)?;
-                    }
-                    Auth::SaslFinal(data) => {
-                        let ver = scram_verifier.take().ok_or_else(|| s("unexpected SASL final"))?;
-                        ver.verify(&data).map_err(|e| format!("scram verify: {}", e.code()))?;
-                        verified = true;
-                    }
-                    Auth::Md5 => return Err(s("unsupported MD5 auth")),
-                    Auth::Other(code) => return Err(format!("unsupported auth {}", code)),
-                },
-                b'E' => {
-                    let msg = frame::decode_error(&body)
-                        .map(|f| format!("{}: {}", f.code, f.message))
-                        .unwrap_or_else(|| s("malformed error"));
-                    return Err(format!("startup error: {}", msg));
-                }
-                b'Z' => {
-                    if !authed {
-                        return Err(s("ready before auth ok"));
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-
+        let mut client = OldSqlClient(AdminClient::connect()?);
         let quoted_schema = format!("\"{}\"", schema_name);
         client.query_sql(
             "SELECT pg_catalog.set_config('search_path', $1, false)",
@@ -608,31 +512,6 @@ impl OldSqlClient {
             &[OID_TEXT],
         )?;
         Ok(client)
-    }
-
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        self.stream.write_all(bytes).map_err(|e| format!("write: {}", e))
-    }
-
-    fn recv(&mut self) -> Result<(u8, Vec<u8>), String> {
-        loop {
-            match frame::split(&self.buf, 16 * 1024 * 1024) {
-                Split::Frame { tag, start, end } => {
-                    let body = self.buf[start..end].to_vec();
-                    self.buf.drain(..end);
-                    return Ok((tag, body));
-                }
-                Split::TooLarge => return Err(s("message too large")),
-                Split::Bad => return Err(s("bad message length")),
-                Split::Need => {}
-            }
-            let mut chunk = [0u8; 16384];
-            let n = self.stream.read(&mut chunk).map_err(|e| format!("read: {}", e))?;
-            if n == 0 {
-                return Err(s("unexpected EOF"));
-            }
-            self.buf.extend_from_slice(&chunk[..n]);
-        }
     }
 
     fn query_sql(&mut self, sql: &str, params: &[Value], types: &[u32]) -> Result<Vec<Vec<Value>>, String> {
@@ -643,13 +522,13 @@ impl OldSqlClient {
         out.extend_from_slice(&frame::describe_portal());
         out.extend_from_slice(&frame::execute());
         out.extend_from_slice(&frame::sync());
-        self.send(&out)?;
+        self.0.send(&out)?;
 
         let mut cols = Vec::new();
         let mut rows = Vec::new();
         let mut err: Option<String> = None;
         loop {
-            let (tag, body) = self.recv()?;
+            let (tag, body) = self.0.recv()?;
             match tag {
                 b'T' => {
                     cols = frame::decode_row_description(&body).ok_or_else(|| s("bad RowDescription"))?;
@@ -682,12 +561,6 @@ impl OldSqlClient {
             Some(e) => Err(e),
             None => Ok(rows),
         }
-    }
-}
-
-impl Drop for OldSqlClient {
-    fn drop(&mut self) {
-        let _ = self.stream.write_all(&frame::terminate());
     }
 }
 

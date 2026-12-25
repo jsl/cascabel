@@ -287,7 +287,9 @@ error), also part of `db/postgres/check-with-rattle.sh`.
 copy is built, and `pg_check` (or, for `"binary": "pg_tls_check"`, the TLS check) must fail.
 **A refusal counts only when the check caught the mutation**: the unmutated copy is first built
 and checked the same way (exit 2, nothing counted, if it does not build or pass); a mutation
-that does not build is invalid (exit 2), never a refusal; a refusal needs a `FAIL` line.
+that does not build is invalid (exit 2), never a refusal; a refusal needs exit 1 and the `FAIL`
+line that the mutation names in `refused_by`. Any other failure, such as a time limit on a busy
+machine, is an error (exit 2). `OUT/planted-results.json` keeps every `FAIL` line of each mutation.
 (Before the review round a build failure counted as "refused", so a missing Rust toolchain
 made every real-handshake TLS mutation, the two named ones included, read as refused; the
 published numbers then did come from real `FAIL` lines, but the harness could not tell.)

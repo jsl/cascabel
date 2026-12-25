@@ -358,13 +358,30 @@ fn live_config(roots: &[u8], schema: &str) -> Option<PgConfig> {
 fn live(c: &mut Checks, pki: &str) -> bool {
     let roots_path = match std::env::var("CASCABEL_PG_TLS_ROOTS") {
         Ok(p) if !p.is_empty() => p,
-        _ => return false,
+        _ => {
+            // Not asked for, unless one of the others is set.
+            for name in ["HOST", "PORT", "USER", "DATABASE", "PASSWORD"] {
+                if std::env::var(&format!("CASCABEL_PG_TLS_{}", name)).is_ok_and(|v| !v.is_empty()) {
+                    c.fail(format!("live TLS: CASCABEL_PG_TLS_{} is set, but not CASCABEL_PG_TLS_ROOTS", name));
+                    return true;
+                }
+            }
+            return false;
+        }
     };
     let roots = read_file(&roots_path);
     let schema_name = format!("cbt_tls_{}", std::process::id());
+    // A connection names its database when it opens, so no server without this one lets any of them in.
+    if std::env::var("CASCABEL_PG_TLS_DATABASE").as_deref() != Ok("cascabel_disposable") {
+        c.fail(s("live TLS needs CASCABEL_PG_TLS_DATABASE=cascabel_disposable"));
+        return true;
+    }
     let config = match live_config(&roots, &schema_name) {
         Some(c) => c,
-        None => return false,
+        None => {
+            c.fail(s("live TLS: a CASCABEL_PG_TLS_* setting is missing or not valid"));
+            return true;
+        }
     };
     let pg = match PgBackend::new(config) {
         Ok(p) => p,
@@ -397,7 +414,9 @@ fn live(c: &mut Checks, pki: &str) -> bool {
         c.fail(format!("live: drop schema: {}", describe(&e)));
     }
     let other_ca = read_file(&format!("{}/other-ca.pem", pki));
-    if let Some(config) = live_config(&other_ca, &schema_name) {
+    let untrusted = live_config(&other_ca, &schema_name);
+    c.ok(untrusted.is_some(), "live: other-ca.pem of PKI_DIR is a certificate");
+    if let Some(config) = untrusted {
         let r = PgBackend::new(config).and_then(|pg| pg.connect(OpenMode::ReadOnly)).map_err(|e| describe(&e));
         c.ok(refused(&r, "TLS handshake"), &format!("live: the real server with an untrusted root is refused: {}", show(&r)));
     }

@@ -457,7 +457,8 @@ enum Fake {
     Latin1,
     /// AuthenticationOk and ReadyForQuery, never reporting client_encoding.
     NoEncoding,
-    /// AuthenticationOk and then empty NoticeResponses, one byte every 300 ms, for 8 s.
+    /// AuthenticationOk and then empty NoticeResponses, one byte every 300 ms, for 8 s; then the
+    /// session opens.
     Drip,
 }
 
@@ -506,6 +507,56 @@ fn encoding(value: &str) -> Vec<u8> {
     backend_msg(b'S', &body)
 }
 
+/// Answers every pipeline of an open session, until the client ends it.
+fn answer(stream: &mut TcpStream, mode: Fake) {
+    let ready = backend_msg(b'Z', b"I");
+    let width = if let Fake::Trust { width } = mode { width } else { 1 };
+    let mut round = 0;
+    loop {
+        let mut executes = 0;
+        loop {
+            match read_frontend(stream) {
+                Some((b'E', _)) => executes += 1,
+                Some((b'S', _)) => break,
+                Some((b'X', _)) | None => return,
+                Some(_) => {}
+            }
+        }
+        if round > 0 && mode == Fake::Cut {
+            return;
+        }
+        let mut reply: Vec<u8> = Vec::new();
+        if round > 0 && mode == Fake::Refuse {
+            executes = 0;
+            reply.extend_from_slice(&backend_msg(b'E', b"SERROR\0VERROR\0C23505\0Mduplicate key\0\0"));
+        }
+        for _ in 0..executes {
+            reply.extend_from_slice(&backend_msg(b'1', b""));
+            reply.extend_from_slice(&backend_msg(b'2', b""));
+            if round == 0 {
+                reply.extend_from_slice(&backend_msg(b'n', b""));
+                reply.extend_from_slice(&backend_msg(b'C', b"SET\0"));
+            } else {
+                let mut rd = vec![0, 1];
+                rd.extend_from_slice(b"count\0");
+                rd.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 8, 255, 255, 255, 255, 0, 1]);
+                reply.extend_from_slice(&backend_msg(b'T', &rd));
+                let mut dr = vec![0, width as u8];
+                for _ in 0..width {
+                    dr.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 7]);
+                }
+                reply.extend_from_slice(&backend_msg(b'D', &dr));
+                reply.extend_from_slice(&backend_msg(b'C', b"SELECT 1\0"));
+            }
+        }
+        reply.extend_from_slice(&ready);
+        if stream.write_all(&reply).is_err() {
+            return;
+        }
+        round += 1;
+    }
+}
+
 fn serve(stream: &mut TcpStream, mode: Fake) {
     let head = match read_n(stream, 4) {
         Some(h) => h,
@@ -520,57 +571,10 @@ fn serve(stream: &mut TcpStream, mode: Fake) {
     let mut out: Vec<u8> = Vec::new();
     match mode {
         Fake::Trust { .. } | Fake::Refuse | Fake::Cut => {
-            let width = if let Fake::Trust { width } = mode { width } else { 1 };
             out.extend_from_slice(&ok);
             out.extend_from_slice(&encoding("UTF8"));
             out.extend_from_slice(&ready);
-            if stream.write_all(&out).is_err() {
-                return;
-            }
-            let mut round = 0;
-            loop {
-                let mut executes = 0;
-                loop {
-                    match read_frontend(stream) {
-                        Some((b'E', _)) => executes += 1,
-                        Some((b'S', _)) => break,
-                        Some((b'X', _)) | None => return,
-                        Some(_) => {}
-                    }
-                }
-                if round > 0 && mode == Fake::Cut {
-                    return;
-                }
-                let mut reply: Vec<u8> = Vec::new();
-                if round > 0 && mode == Fake::Refuse {
-                    executes = 0;
-                    reply.extend_from_slice(&backend_msg(b'E', b"SERROR\0VERROR\0C23505\0Mduplicate key\0\0"));
-                }
-                for _ in 0..executes {
-                    reply.extend_from_slice(&backend_msg(b'1', b""));
-                    reply.extend_from_slice(&backend_msg(b'2', b""));
-                    if round == 0 {
-                        reply.extend_from_slice(&backend_msg(b'n', b""));
-                        reply.extend_from_slice(&backend_msg(b'C', b"SET\0"));
-                    } else {
-                        let mut rd = vec![0, 1];
-                        rd.extend_from_slice(b"count\0");
-                        rd.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 20, 0, 8, 255, 255, 255, 255, 0, 1]);
-                        reply.extend_from_slice(&backend_msg(b'T', &rd));
-                        let mut dr = vec![0, width as u8];
-                        for _ in 0..width {
-                            dr.extend_from_slice(&[0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 7]);
-                        }
-                        reply.extend_from_slice(&backend_msg(b'D', &dr));
-                        reply.extend_from_slice(&backend_msg(b'C', b"SELECT 1\0"));
-                    }
-                }
-                reply.extend_from_slice(&ready);
-                if stream.write_all(&reply).is_err() {
-                    return;
-                }
-                round += 1;
-            }
+            let _ = stream.write_all(&out);
         }
         Fake::ScramThenOk => {
             let mut sasl = vec![0, 0, 0, 10];
@@ -604,20 +608,22 @@ fn serve(stream: &mut TcpStream, mode: Fake) {
         }
         Fake::Drip => {
             let mut data = ok.clone();
-            for _ in 0..30 {
+            for _ in 0..3 {
                 data.extend_from_slice(&backend_msg(b'N', b"\0"));
             }
-            let start = Instant::now();
             for b in data.iter() {
-                if start.elapsed() > Duration::from_secs(8) || stream.write_all(&[*b]).is_err() {
+                if stream.write_all(&[*b]).is_err() {
                     return;
                 }
                 std::thread::sleep(Duration::from_millis(300));
             }
+            out.extend_from_slice(&encoding("UTF8"));
+            out.extend_from_slice(&ready);
+            let _ = stream.write_all(&out);
         }
     }
-    // Hold the connection open briefly so the client sees our messages, not a close.
-    std::thread::sleep(Duration::from_millis(200));
+    // Go on like a good server: a client that lets the fault pass then connects, and the check says so.
+    answer(stream, mode);
 }
 
 /// The fake servers' ports: CASCABEL_PG_FAKE_PORTS (`LO-HI`), default 4850-4859.
@@ -674,10 +680,12 @@ fn fake_connect(mode: Fake, password: bool) -> Result<db_postgres::PgConn, Strin
     }
 }
 
-fn refused_with(r: Result<db_postgres::PgConn, String>, why: &str) -> bool {
+/// `what` holds if the connection was refused because of `why`. A failure prints what happened instead, so
+/// that scripts/planted.sh can tell a planted bug from a server that did not answer in time.
+fn refused_with(c: &mut Checks, r: Result<db_postgres::PgConn, String>, why: &str, what: &str) {
     match r {
-        Ok(_) => false,
-        Err(text) => text.starts_with("io") && text.contains(why),
+        Ok(_) => c.fail(format!("{}: connected", what)),
+        Err(text) => c.ok(text.starts_with("io") && text.contains(why), &format!("{}: {}", what, text)),
     }
 }
 
@@ -704,14 +712,11 @@ fn fake_server_checks(c: &mut Checks) {
         }
         Err(e) => c.fail(format!("fake server: trust without a password: {}", e)),
     }
-    c.ok(
-        refused_with(fake_connect(Fake::Trust { width: 1 }, true), "without SCRAM"),
-        "planted: AuthenticationOk without SCRAM is refused when a password is configured",
-    );
-    c.ok(refused_with(fake_connect(Fake::ScramThenOk, true), "skipped the SCRAM server signature"), "planted: AuthenticationOk before the SCRAM server signature is refused");
-    c.ok(refused_with(fake_connect(Fake::ReadyFirst, false), "ready before authentication"), "planted: ReadyForQuery before authentication is refused");
-    c.ok(refused_with(fake_connect(Fake::Latin1, false), "did not accept client_encoding UTF8"), "planted: a server encoding other than UTF8 is refused");
-    c.ok(refused_with(fake_connect(Fake::NoEncoding, false), "did not report client_encoding"), "a server that never reports client_encoding is refused");
+    refused_with(c, fake_connect(Fake::Trust { width: 1 }, true), "without SCRAM", "planted: AuthenticationOk without SCRAM is refused when a password is configured");
+    refused_with(c, fake_connect(Fake::ScramThenOk, true), "skipped the SCRAM server signature", "planted: AuthenticationOk before the SCRAM server signature is refused");
+    refused_with(c, fake_connect(Fake::ReadyFirst, false), "ready before authentication", "planted: ReadyForQuery before authentication is refused");
+    refused_with(c, fake_connect(Fake::Latin1, false), "did not accept client_encoding UTF8", "planted: a server encoding other than UTF8 is refused");
+    refused_with(c, fake_connect(Fake::NoEncoding, false), "did not report client_encoding", "a server that never reports client_encoding is refused");
     match fake_connect(Fake::Trust { width: 2 }, false) {
         Ok(mut conn) => {
             let rows = conn.query(&schema, &count);
@@ -740,7 +745,8 @@ fn fake_server_checks(c: &mut Checks) {
     let start = Instant::now();
     let dripped = fake_connect(Fake::Drip, false);
     let ms = start.elapsed().as_millis();
-    c.ok(refused_with(dripped, "timed out") && ms < 4000, &format!("planted: a trickling server is cut off by the read timeout per reply (took {} ms)", ms));
+    refused_with(c, dripped, "timed out", "planted: a trickling server is cut off by the read timeout per reply");
+    c.ok(ms < 4000, &format!("a trickling server is cut off within 4 s (took {} ms)", ms));
 }
 
 // ---- TLS: the pure SSLRequest frames ---------------------------------------------------------
@@ -868,7 +874,8 @@ fn live(c: &mut Checks) -> bool {
         Some(pg) => match pg.connect(OpenMode::ReadOnly) {
             Ok(mut ro) => {
                 let schema = db_schema::example::schema();
-                c.ok(matches!(ro.query(&schema, &Statement::MetaGet), Ok(rows) if rows.is_empty()), "live: MetaGet on a fresh schema is zero rows");
+                let meta = ro.query(&schema, &Statement::MetaGet).map(|rows| rows.len()).map_err(|e| db_query::describe(&e));
+                c.ok(matches!(meta, Ok(0)), &format!("live: MetaGet on a fresh schema is zero rows: {:?}", meta));
                 c.ok(matches!(ro.execute(&schema, &Statement::MetaInit), Err(DbError::Misuse(_))), "live: a ReadOnly connection refuses DDL");
                 let v = ro.query(&schema, &Statement::Count { entity: TAG, filter: Filter::Cmp { col: Col::Id, op: CmpOp::Eq, value: Value::Int(1) } });
                 c.ok(matches!(v, Err(DbError::Io(_))), "live: a missing table is Io");
@@ -893,11 +900,15 @@ fn live(c: &mut Checks) -> bool {
 fn main() {
     let offline_only = std::env::args().any(|a| a == "--offline");
     let fixture = std::env::args().any(|a| a == "--page-fixture");
+    let mut admitted = None;
     if !offline_only && (fixture || PgConfig::from_env("cbt_probe").is_some()) {
         // Before anything is written.
-        if let Some(why) = cleanup_race::refused(fixture) {
-            println!("FAIL pg_check refuses this server: {}", why);
-            std::process::exit(1);
+        match cleanup_race::admit(fixture) {
+            Ok(session) => admitted = Some(session),
+            Err(why) => {
+                println!("FAIL pg_check refuses this server: {}", why);
+                std::process::exit(1);
+            }
         }
     }
     let mut c = Checks::new("db_postgres");
@@ -920,13 +931,15 @@ fn main() {
     rollback::check(&mut c, MemBackend::new());
     let offline = c.count;
     if fixture {
-        if offline_only { c.fail(s("--page-fixture needs a live database")); }
-        else {
+        match admitted {
+            None => c.fail(s("--page-fixture needs a live database")),
+            Some(watch) => {
             page::fixture(&mut c);
             row_change::fixture(&mut c);
             jsonb_append::fixture(&mut c);
-            cleanup_race::fixture(&mut c);
+            cleanup_race::fixture(&mut c, watch);
             println!("page fixture: {} checks", c.count - offline);
+            }
         }
     }
     let ran_live = if offline_only { false } else { live(&mut c) };

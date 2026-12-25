@@ -5,7 +5,7 @@
 //! `CASCABEL_PG_POOL_FAKE_PORTS=LO-HI`). Never touches 4701-4705 or any external database.
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -992,8 +992,10 @@ fn cap_after_failed_probe_check(c: &mut Checks) {
         }
     };
     let (mut most, mut lost, mut failed) = (0, 0, 0);
-    for _ in 0..2000 {
-        if lost == 3 || failed > 0 {
+    // Who goes first is up to the scheduler; on one core it can take thousands of rounds.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(120) {
+        if lost == 3 || failed > 0 || most > 1 {
             break;
         }
         let pool = must(PgPool::new(
@@ -1029,9 +1031,7 @@ fn cap_after_failed_probe_check(c: &mut Checks) {
         failed += (!ok || held.is_err()) as usize;
         *srv.stats.restart_gate.lock().unwrap() = None;
     }
-    if lost == 0 {
-        println!("pool: the race of the failed probe test never went the way it needs, so the cap was not tested there");
-    }
+    c.ok(lost > 0 || most > 1, "pool: in the failed probe test, the prober lost its slot at least once in two minutes");
     c.ok(failed == 0, &format!("pool: both callers get a session after a failed probe ({} did not)", failed));
     c.ok(most == 1, &format!("pool: a caller out of probes keeps to the cap ({} sessions for 1; it lost its slot {} times)", most, lost));
 }
@@ -1731,13 +1731,33 @@ fn shutdown_with_mixed_outstanding_leases_check(c: &mut Checks) {
 // ---- Live PostgreSQL 16 checks -------------------------------------------------------------------
 
 /// Minimal test-only PG v3 client for DDL setup, backend termination, and schema alteration in
-/// `pool_checks::live_checks` (same pattern as `OldSqlClient` in `select_order.rs`).
+/// `pool_checks::live_checks` (and, through `OldSqlClient`, for `select_order.rs`).
 pub(crate) struct AdminClient {
     stream: TcpStream,
     buf: Vec<u8>,
 }
 
+/// The database of every live run. A connection names its database when it opens, so each one, also those
+/// that the library opens itself, is refused by a server that has no such database. Never create it on a
+/// server that anything else uses.
+pub(crate) const DATABASE: &str = "cascabel_disposable";
+/// The `cluster_name` of a server on which sessions may be ended and settings changed. It can only be
+/// set when a server starts, so one that others use does not have it by accident.
+const DISPOSABLE: &str = "cascabel-disposable";
+
+/// Where the live runs may connect: a loopback address, not a name that could mean several servers, and
+/// only the database made for them.
+pub(crate) fn endpoint(host: &str, database: &str) -> Result<IpAddr, String> {
+    let ip = host.parse::<IpAddr>().ok().filter(|ip| ip.is_loopback())
+        .ok_or_else(|| s("the host must be a loopback address such as 127.0.0.1"))?;
+    if database != DATABASE {
+        return Err(format!("the database must be {}", DATABASE));
+    }
+    Ok(ip)
+}
+
 impl AdminClient {
+    /// A session on a server that is marked as disposable. The mark is read in this very session.
     pub(crate) fn connect() -> Result<AdminClient, String> {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let host = get("CASCABEL_PG_HOST").ok_or_else(|| s("missing CASCABEL_PG_HOST"))?;
@@ -1747,10 +1767,13 @@ impl AdminClient {
             .map_err(|_| s("invalid CASCABEL_PG_PORT"))?;
         let user = get("CASCABEL_PG_USER").ok_or_else(|| s("missing CASCABEL_PG_USER"))?;
         let database = get("CASCABEL_PG_DATABASE").ok_or_else(|| s("missing CASCABEL_PG_DATABASE"))?;
-        let password = get("CASCABEL_PG_PASSWORD");
+        AdminClient::open(&host, port, user, database, get("CASCABEL_PG_PASSWORD"))
+    }
 
-        let stream = TcpStream::connect((host.as_str(), port))
-            .map_err(|e| format!("connect {}:{}: {}", host, port, e))?;
+    fn open(host: &str, port: u16, user: String, database: String, password: Option<String>) -> Result<AdminClient, String> {
+        let ip = endpoint(host, &database)?;
+        let stream = TcpStream::connect((ip, port))
+            .map_err(|e| format!("connect {}:{}: {}", ip, port, e))?;
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
         let mut client = AdminClient { stream, buf: Vec::new() };
@@ -1767,24 +1790,19 @@ impl AdminClient {
         let mut scram_client = None;
         let mut scram_verifier = None;
         let mut verified = false;
-        let mut cleartext_sent = false;
         let mut authed = false;
         loop {
             let (tag, body) = client.recv()?;
             match tag {
                 b'R' => match frame::decode_auth(&body).ok_or_else(|| s("bad auth frame"))? {
                     Auth::Ok => {
-                        if password.is_some() && !verified && !cleartext_sent {
+                        if password.is_some() && !verified {
                             return Err(s("server accepted without verifying password"));
                         }
                         authed = true;
                     }
-                    Auth::Cleartext => {
-                        let pw = password.as_deref().ok_or_else(|| s("cleartext requested without password"))?;
-                        let msg = frame::password(pw.as_bytes()).map_err(|e| format!("password frame: {}", e.code()))?;
-                        client.send(&msg)?;
-                        cleartext_sent = true;
-                    }
+                    // The password never goes to a server that has not proved that it knows it.
+                    Auth::Cleartext => return Err(s("the server asks for the password in clear text")),
                     Auth::Sasl(mechs) => {
                         if !mechs.iter().any(|m| m.as_slice() == b"SCRAM-SHA-256") {
                             return Err(s("server did not offer SCRAM-SHA-256"));
@@ -1833,14 +1851,18 @@ impl AdminClient {
                 _ => {}
             }
         }
-        Ok(client)
+        match client.query_text_rows("SELECT current_setting('cluster_name')") {
+            Ok(rows) if rows.len() == 1 && rows[0] == DISPOSABLE => Ok(client),
+            Ok(rows) => Err(format!("it is not marked as disposable (start it with cluster_name={}) ({:?})", DISPOSABLE, rows)),
+            Err(e) => Err(format!("it does not say whether it is disposable: {}", e)),
+        }
     }
 
-    fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
         self.stream.write_all(bytes).map_err(|e| format!("write: {}", e))
     }
 
-    fn recv(&mut self) -> Result<(u8, Vec<u8>), String> {
+    pub(crate) fn recv(&mut self) -> Result<(u8, Vec<u8>), String> {
         loop {
             match frame::split(&self.buf, 16 * 1024 * 1024) {
                 Split::Frame { tag, start, end } => {
@@ -3391,7 +3413,7 @@ fn pool_metrics_offline_checks(c: &mut Checks) {
     let ts1 = thread::spawn(move || ps1.snapshot().map(|_| ()));
     thread::sleep(Duration::from_millis(25));
     let ps2 = pool_sp.clone();
-    let ts2 = thread::spawn(move || must(ps2.snapshot(), "spurious w2").finish());
+    let ts2 = thread::spawn(move || ps2.snapshot().and_then(|sn| sn.finish()));
     // Wait until ts1 times out (~80ms) and notifies ts2 while slot is still held.
     let r_ts1 = ts1.join().unwrap();
     c.ok(matches!(r_ts1, Err(DbError::Timeout)), "pool metrics: spurious helper waiter timed out");
@@ -3680,7 +3702,7 @@ fn acquire_deadline_checks(c: &mut Checks) {
     c.ok(mt2.read.timeouts_open == 1 && mt2.read.timeouts_queue == 0 && mt2.read.wake_timed_out == 1 && mt2.read.open_ns > 0 && mt2.read.queue_wait_ns == 0, "pool deadline: 20ms set_config stall attributed strictly to timeouts_open");
     setup_gate.release();
     srv2.stats.set_setup_gate(None);
-    c.ok(must(pool2.snapshot(), "post-setup-stall acquire").finish().is_ok(), "pool deadline: recovers after set_config stall");
+    c.ok(pool2.snapshot().and_then(|sn| sn.finish()).is_ok(), "pool deadline: recovers after set_config stall");
     drop(pool2);
     drop(srv2);
 
@@ -3770,7 +3792,67 @@ fn acquire_deadline_checks(c: &mut Checks) {
     assert_stats_metrics_parity(c, &pool6, "pool deadline shutdown open");
 }
 
+/// A server that sends `replies` one by one, each after a message of the client, and then only reads.
+/// Returns what `AdminClient::open` said and everything that the client sent.
+fn admission(password: Option<&str>, replies: Vec<Vec<u8>>) -> (Result<(), String>, Vec<u8>) {
+    let bound = TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr().map(|a| (l, a.port())));
+    let (listener, port) = match bound {
+        Ok(b) => b,
+        Err(e) => return (Err(format!("no listener: {}", e)), Vec::new()),
+    };
+    let server = thread::spawn(move || {
+        let (mut stream, mut seen) = match listener.accept() { Ok((st, _)) => (st, Vec::new()), Err(_) => return Vec::new() };
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut buf = [0u8; 4096];
+        for reply in replies {
+            match stream.read(&mut buf) { Ok(n) if n > 0 => seen.extend_from_slice(&buf[..n]), _ => return seen }
+            if stream.write_all(&reply).is_err() { return seen; }
+        }
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 { break; }
+            seen.extend_from_slice(&buf[..n]);
+        }
+        seen
+    });
+    let r = AdminClient::open("127.0.0.1", port, s("probe"), s(DATABASE), password.map(s)).map(|_| ());
+    (r, server.join().unwrap_or_default())
+}
+
+/// The live checks end sessions. What they may connect to is decided before a connection is opened and,
+/// for the mark of the server, in the very session that is then used.
+fn admission_checks(c: &mut Checks) {
+    for (host, database, fit) in [("127.0.0.1", DATABASE, true), ("::1", DATABASE, true), ("localhost", DATABASE, false), ("192.0.2.10", DATABASE, false),
+        ("0.0.0.0", DATABASE, false), ("", DATABASE, false), ("127.0.0.1", "postgres", false), ("127.0.0.1", "", false)] {
+        c.ok(endpoint(host, database).is_ok() == fit, &format!("live runs: host {:?} and database {:?} are {}", host, database, if fit { "accepted" } else { "refused" }));
+    }
+    let auth = |kind: u8| backend_msg(b'R', &[0, 0, 0, kind]);
+    let ready = backend_msg(b'Z', b"I");
+    let let_in = [auth(0), ready.clone()].concat();
+    let named = |name: &str| {
+        let row = [&[0u8, 1][..], &be32(name.len()), name.as_bytes()].concat();
+        [backend_msg(b'D', &row), backend_msg(b'C', b"SELECT 1\0"), ready.clone()].concat()
+    };
+    let has = |seen: &[u8], text: &str| seen.windows(text.len()).any(|w| w == text.as_bytes());
+    let says = |r: &Result<(), String>, why: &str| matches!(r, Err(e) if e.contains(why));
+
+    let (r, seen) = admission(Some("secret-word"), vec![auth(3)]);
+    c.ok(says(&r, "clear text") && has(&seen, DATABASE) && !has(&seen, "secret-word"), &format!("live runs: no password in clear text: {:?}", r));
+    let (r, seen) = admission(Some("secret-word"), vec![let_in.clone()]);
+    c.ok(says(&r, "without verifying") && !has(&seen, "cluster_name"), &format!("live runs: a server that ignores the password is refused: {:?}", r));
+    for name in ["", "main", "cascabel-disposable-2"] {
+        let (r, seen) = admission(None, vec![let_in.clone(), named(name)]);
+        // The session asks for the mark and says goodbye, nothing else.
+        c.ok(says(&r, "not marked as disposable") && seen.iter().filter(|b| **b == b'Q').count() == 1 && seen.ends_with(&frame::terminate()),
+            &format!("live runs: cluster_name {:?} is refused: {:?}", name, r));
+    }
+    let (r, _) = admission(None, vec![let_in.clone(), backend_msg(b'E', b"SERROR\0C42501\0Mno\0\0").into_iter().chain(ready.clone()).collect()]);
+    c.ok(says(&r, "does not say"), &format!("live runs: no answer about the mark is refused: {:?}", r));
+    let (r, _) = admission(None, vec![let_in, named(DISPOSABLE)]);
+    c.ok(r.is_ok(), &format!("live runs: the marked server is accepted: {:?}", r));
+}
+
 pub fn offline_checks(c: &mut Checks) {
+    admission_checks(c);
     pool_policy_checks(c);
     config_checks(c);
     reuse_and_discard_checks(c);

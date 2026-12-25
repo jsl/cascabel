@@ -212,6 +212,9 @@ pub fn run(c: &mut Checks, pki: &str) {
     let read = |name: &str| std::fs::read(format!("{}/{}", pki, name)).unwrap_or_default();
     let (roots, stranger) = (read("ca.pem"), read("other-ca.pem"));
     let port: u16 = var("CASCABEL_PG_PORT").parse().unwrap_or(0);
+    if var("CASCABEL_PG_DATABASE") != "cascabel_disposable" {
+        return c.fail("outcomes: needs CASCABEL_PG_DATABASE=cascabel_disposable".to_string());
+    }
     let (Some(proxy), Some(direct)) = (Proxy::start(port), config(port, Some(&roots)).and_then(|x| PgBackend::new(x).ok())) else {
         return c.fail("outcomes: no proxy or configuration".to_string());
     };

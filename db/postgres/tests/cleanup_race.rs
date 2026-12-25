@@ -211,35 +211,29 @@ fn waits(server: &mut Server, c: &mut Checks, n: u8, case: Case) {
         &format!("{}: got {:?}, {} rows left, {:?} written", what, got, left, written));
 }
 
-/// The cluster_name that marks a server as disposable. It can only be set when a server starts, so a
-/// server that others use does not have it by accident.
-const DISPOSABLE: &str = "cascabel-disposable";
-
-/// Why this server must not be used, or nothing. The live checks end sessions, so every one of them
-/// needs a server that was started for them. The fixture also changes settings of the whole server:
-/// nobody else may use that one. This only reads.
-pub fn refused(fixture: bool) -> Option<String> {
+/// A session that proves the server fit for the live checks, or why it is not. This only reads. Every
+/// live check ends sessions, through sessions of its own that check the mark again. The fixture also
+/// changes settings of the whole server, so nobody else may use that one; it makes those changes in
+/// the session returned here, which therefore must stay open.
+pub fn admit(fixture: bool) -> Result<AdminClient, String> {
     // The fixture's proxy always connects to 127.0.0.1, so no other server may be meant.
     if fixture && std::env::var("CASCABEL_PG_HOST").as_deref() != Ok("127.0.0.1") {
-        return Some(String::from("the fixture needs CASCABEL_PG_HOST=127.0.0.1"));
+        return Err(String::from("the fixture needs CASCABEL_PG_HOST=127.0.0.1"));
     }
-    let mut admin = match AdminClient::connect() {
-        Ok(a) => a,
-        Err(e) => return Some(e),
-    };
+    let mut admin = AdminClient::connect()?;
+    if !fixture {
+        return Ok(admin);
+    }
     let rules = [
-        ("SELECT current_setting('cluster_name')", DISPOSABLE, "it is not marked as disposable (start it with cluster_name=cascabel-disposable)"),
         // Others can see neither all sessions nor what they are.
         ("SELECT current_setting('is_superuser')", "on", "the fixture needs a superuser"),
-        ("SELECT current_database()", "postgres", "the fixture database is not \"postgres\""),
-        ("SELECT count(*) FROM pg_database WHERE datname NOT IN ('postgres', 'template0', 'template1')", "0", "it has other databases"),
-        ("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()", "0", "it has other sessions"),
+        ("SELECT count(*) FROM pg_database WHERE datname NOT IN ('cascabel_disposable', 'postgres', 'template0', 'template1')", "0", "it has other databases"),
         ("SELECT count(*) FROM pg_db_role_setting", "0", "a database or role has settings of its own"),
         ("SELECT count(*) FROM pg_settings WHERE name IN ('synchronous_standby_names', 'default_transaction_isolation') AND source <> 'default'",
             "0", "a setting that the fixture changes is already set"),
+        ("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid()", "0", "it has other sessions"),
     ];
-    let needed = if fixture { rules.len() } else { 1 };
-    for (sql, want, why) in rules.into_iter().take(needed) {
+    for (sql, want, why) in rules {
         // A session that has just been closed can be listed for a moment longer.
         let until = Instant::now() + Duration::from_secs(2);
         let mut found = admin.query_text_rows(sql);
@@ -249,15 +243,16 @@ pub fn refused(fixture: bool) -> Option<String> {
         }
         match found {
             Ok(rows) if rows.len() == 1 && rows[0] == want => {}
-            Ok(rows) => return Some(format!("{} ({:?})", why, rows)),
-            Err(e) => return Some(e),
+            Ok(rows) => return Err(format!("{} ({:?})", why, rows)),
+            Err(e) => return Err(e),
         }
     }
-    None
+    Ok(admin)
 }
 
-pub fn fixture(c: &mut Checks) {
-    let (Ok(writer), Ok(watch)) = (AdminClient::connect(), AdminClient::connect()) else {
+/// `watch` is the session that `admit(true)` returned: all changes to the server are made in it.
+pub fn fixture(c: &mut Checks, watch: AdminClient) {
+    let Ok(writer) = AdminClient::connect() else {
         c.fail("cleanup race: no server".to_string());
         return;
     };
@@ -320,10 +315,10 @@ pub fn fixture(c: &mut Checks) {
     c.ok(ready && first && ended && r == Got::Committed, &format!("cleanup: the table is locked first: {:?}", r));
 
     // A server with a stricter default: the call names its own isolation level.
-    let strict = server.watch.exec_sql("ALTER DATABASE postgres SET default_transaction_isolation = 'serializable'").is_ok();
+    let strict = server.watch.exec_sql("ALTER DATABASE cascabel_disposable SET default_transaction_isolation = 'serializable'").is_ok();
     waits(&mut server, c, 65, case("serializable default, one of 2 updated", Call::Direct, "owned", 2, TOUCH, 2, Got::Committed, 0));
     waits(&mut server, c, 66, case("serializable default, 3 rows, 2 expected", Call::Pooled, "owned", 3, TOUCH, 2, Got::WrongCount, 3));
-    let plain = server.watch.exec_sql("ALTER DATABASE postgres RESET default_transaction_isolation").is_ok();
+    let plain = server.watch.exec_sql("ALTER DATABASE cascabel_disposable RESET default_transaction_isolation").is_ok();
     c.ok(strict && plain, "cleanup race: server default isolation changed and restored");
 
     unseen(&mut server, c);

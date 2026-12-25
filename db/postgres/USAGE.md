@@ -308,7 +308,7 @@ store.
 db/postgres/check-with-rattle.sh                 # build, self-check, example, demos, planted harness self-test, planted bugs, status.json counts
 FAST=1 db/postgres/check-with-rattle.sh          # build, self-check, example, demos only
 CASCABEL_PG_HOST=127.0.0.1 CASCABEL_PG_PORT=5432 CASCABEL_PG_USER=app \
-CASCABEL_PG_DATABASE=app_test CASCABEL_PG_PASSWORD=... db/postgres/check-with-rattle.sh   # + the live suites
+CASCABEL_PG_DATABASE=cascabel_disposable CASCABEL_PG_PASSWORD=... db/postgres/check-with-rattle.sh   # + the live suites
 OUT=... db/postgres/scripts/build-tls.sh && $OUT/pg_tls_check PKI_DIR   # TLS against fake servers (PKI: tls/scripts/make-certs.sh)
 db/postgres/scripts/check-tls-outcomes.sh $OUT/pg_tls_check PKI_DIR   # lost COMMITs and pool reuse over TLS, with a disposable PostgreSQL (needs docker)
 RUSTC=... CARGO=... PG_TLS_BASE=... PG_TLS_PKI=... db/postgres/check-with-rattle.sh   # + pg_tls_check (the TLS build, lib_tls.rs) and the TLS planted bugs
@@ -365,11 +365,20 @@ Do not run pg_check --page-fixture by hand. It changes settings of the whole
 server, so it needs a superuser and a server of its own, on 127.0.0.1, and refuses
 one that has other databases, sessions or settings of its own.
 
-Every live run of pg_check ends sessions of the library, so it refuses a server
-that is not marked as disposable. Start the test server with
-`-c cluster_name=cascabel-disposable`, for example
-`docker run ... postgres:16 -c cluster_name=cascabel-disposable`. Never give that name
-to a server that anything else uses. scripts/check-pages.sh tests these refusals.
+Every live run of pg_check ends sessions of the library, so it only uses a server made
+for it:
+
+- The host is a loopback address (`127.0.0.1` or `::1`), not a name.
+- The database is `cascabel_disposable`. A connection names its database when it opens, so
+  a server without that database lets none of them in, also if the address leads to another
+  server later.
+- The server was started with `-c cluster_name=cascabel-disposable`. Each session that ends
+  other sessions or changes settings reads this itself, before it does anything else.
+
+For example `docker run ... -e POSTGRES_DB=cascabel_disposable postgres:16 -c cluster_name=cascabel-disposable`.
+Never use these two names on a server that anything else uses. scripts/check-pages.sh
+tests the refusals, also while another session is open and when the address changes to
+another server during the run. pg_tls_check needs the same database name.
 
 ### Replaying a bounded prefix
 
