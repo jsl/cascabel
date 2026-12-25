@@ -86,8 +86,14 @@ def build(target):
         raise ValueError("missing Rattle compiler")
     bazel = os.environ.get("BAZEL", "bazel")
     override = f"--override_module=rattle={checkout}"
-    subprocess.run([bazel, "build", override, "--output_groups=default", "--show_result=0", target],
-                   cwd=ROOT, stdout=sys.stderr, check=True)
+    # A bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.
+    done = subprocess.run([bazel, "build", override, "--build", "--build_tag_filters=", "--nobuild_tests_only",
+                           "--run_validations", "--output_groups=default", "--show_result=1", target],
+                          cwd=ROOT, stdout=sys.stderr, stderr=subprocess.PIPE, text=True)
+    sys.stderr.write(done.stderr)
+    done.check_returncode()
+    if f"Target {target} up-to-date" not in done.stderr:
+        raise ValueError(f"Bazel exits 0 without building {target}; see your bazelrc files")
     return bazel, override, revision
 
 

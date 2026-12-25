@@ -32,7 +32,7 @@ Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the d
 | `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, or a `#! expect` text missing |
 | `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`) |
 | `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
-| `planted` | With `--planted`: each bug of `planted.json` on a copy inside the module, then `bazel build` | a bug is `accepted`, `invalid` (failed without a goal or checker error) or `did-not-apply` |
+| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` |
 | `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
 
 Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line

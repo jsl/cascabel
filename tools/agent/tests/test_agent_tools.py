@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -405,6 +406,91 @@ class BrokenStepNeverSkipsADemo(unittest.TestCase):
                              rep["next_actions"])
         finally:
             shutil.rmtree(mod, ignore_errors=True)
+
+
+class PlantedBuild(unittest.TestCase):
+    """What `--planted` counts as built, refused and accepted, with a stand-in for Bazel."""
+
+    GOAL = ("ERROR: /m/{pkg}/BUILD.bazel:1:12: Checking the theorem of {target} failed: (Exit 1)\n"
+            "error: `spend` has goals that its tactic doesn't prove\n  --> {pkg}/src/lib.rt:3:1\n"
+            "  goal ensures, line 3 : a = b\n")
+    PROOF = ("ERROR: /m/{pkg}/BUILD.bazel:1:12: Checking the theorem of {target} failed: (Exit 1)\n"
+             "error: grind found no proof\n  --> {pkg}/proofs/P.antt:7:3\n  |\n7 |   key = grind (a)\n  |   ^\n")
+
+    def planted(self, unchanged, mutated, code=1, **entry):
+        """The step's status, and the status of its one bug (None: nothing counted)."""
+        os.makedirs(SCRATCH_ROOT, exist_ok=True)
+        mod = tempfile.mkdtemp(dir=SCRATCH_ROOT)
+        crate = os.path.join(mod, "c")
+        os.makedirs(crate)
+        bug = dict({"name": "b", "file": "lib.rt", "old": "good", "new": "bad"}, **entry)
+        for path, text in (("MODULE.bazel", ""), ("verify.sh", ""), ("c/lib.rt", "good"), ("c/planted.json", json.dumps([bug])),
+                           ("c/BUILD.bazel", 'rattle_library(\n    name = "c",\n)\n'),
+                           ("build/agent-planted/mine", "keep")):
+            os.makedirs(os.path.dirname(os.path.join(mod, path)), exist_ok=True)
+            open(os.path.join(mod, path), "w").write(text)
+
+        def bazel(argv, cwd, **_):
+            target = argv[-1]
+            pkg = target[2:].split(":")[0]
+            is_bug = open(os.path.join(cwd, pkg, "lib.rt")).read() == "bad"
+            text = (mutated if is_bug else unchanged).replace("{target}", target).replace("{pkg}", pkg)
+            return {"exit": code if is_bug else 0, "output": text, "seconds": 0}
+        old = ak_check.rb.run
+        ak_check.rb.run = bazel
+        try:
+            s = {}
+            ak_check.run_planted(s, mod, crate, mod, "/rattle")
+        finally:
+            ak_check.rb.run = old
+        mine = os.path.join(mod, "build", "agent-planted")
+        self.left = os.listdir(mine) if os.path.isdir(mine) else []
+        shutil.rmtree(mod)
+        return s["status"], s["results"][0]["status"] if "results" in s else None
+
+    def test_what_counts_as_refused(self):
+        built = "Target {target} up-to-date:\n"
+        theorem = "ERROR: /m/{pkg}/BUILD.bazel:1:12: Checking the theorem of {target} failed: (Exit 1)\n"
+        ok, bad = ("passed", "refused"), ("failed", "invalid")
+        self.assertEqual(self.planted(built, self.GOAL), ok)
+        self.assertEqual(self.planted(built, self.GOAL, refused_by="spend"), ok)
+        with self.subTest("another proof"):
+            self.assertEqual(self.planted(built, self.GOAL, refused_by="other"), bad)
+        self.assertEqual(self.planted(built, self.PROOF, refused_by="c/proofs/P.antt: key = grind (a)"), ok)
+        self.assertEqual(self.planted(built, built, code=0), ("failed", "accepted"))
+        for other in ("Build completed\n",):
+            self.assertEqual(self.planted(built, other, code=0), bad, other)
+        for other in ("warning: slow disk\nServer terminated abruptly\n",
+                      theorem + "error: expected `u64`, found `bool`\n",
+                      theorem + "error: could not write x: No space left on device\n",
+                      theorem + self.GOAL.split("\n", 1)[1].replace("error:", "warning:"),
+                      self.GOAL.replace("{target}", "//crypto:crypto"),
+                      self.GOAL.replace("theorem", "codegen"),
+                      self.GOAL.split("\n", 1)[1]):
+            with self.subTest(other):
+                self.assertEqual(self.planted(built, other), bad)
+        for code in (37, "timeout", "error"):
+            with self.subTest(code):
+                self.assertEqual(self.planted(built, self.GOAL, code=code), bad)
+        self.assertEqual(self.left, ["mine"])
+
+    def test_nothing_counts_without_a_proved_unchanged_copy(self):
+        self.assertEqual(self.planted("Build completed\n", self.GOAL), ("failed", None))
+
+    def test_only_a_named_target_counts_as_built(self):
+        target = "//a:a"
+        for output, code, built in ((f"Target {target} up-to-date:\n", 0, True), ("Build completed\n", 0, False),
+                                    (f"Target {target} up-to-date:\n", 1, False)):
+            seen = []
+            old = ak_check.rb.run
+            ak_check.rb.run = lambda argv, **_: seen.append(argv) or {"exit": code, "output": output, "seconds": 0}
+            try:
+                r = ak_check.bazel_build("/nowhere", target, "/rattle")
+            finally:
+                ak_check.rb.run = old
+            self.assertEqual(r["built"], built, output)
+            for flag in ("--build", "--build_tag_filters=", "--run_validations", "--output_groups=default"):
+                self.assertIn(flag, seen[0])
 
 
 @unittest.skipUnless(os.environ.get("AGENTKIT_E2E") == "1", "set AGENTKIT_E2E=1 for the end-to-end verified-build test")

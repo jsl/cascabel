@@ -49,8 +49,13 @@ proved=0
 while read -r t kind crate tests enabled declared; do
     log=$logs/$(echo "${t#//}" | tr '/:' '__').log
     start=$(date +%s)
-    bz build --output_groups=default "$t" > "$log" 2>&1
+    # A bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.
+    bz build --build --build_tag_filters= --nobuild_tests_only --run_validations \
+        --output_groups=default --show_result=1 "$t" > "$log" 2>&1
     status=$?
+    if [ $status -eq 0 ] && ! grep -qF "Target $t up-to-date" "$log"; then
+        echo "verify: Bazel exits 0 without building $t (see $log and your bazelrc files)" >&2; exit 2
+    fi
     seconds=$(( $(date +%s) - start ))
     if grep -q "missing input file '@@rattle+//:build/rattle'" "$log"; then
         echo "The Rattle module has no compiler (build/rattle is not in git)." >&2

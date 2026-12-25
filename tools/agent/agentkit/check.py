@@ -24,6 +24,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import buildtable as bt
@@ -300,13 +301,40 @@ def bazel_build(mroot, target, checkout, timeout=1800):
     argv = [hp.bazel(), "build"]
     if not os.path.exists(os.path.join(mroot, ".bazelrc.user")):
         argv.append("--override_module=rattle=" + (os.environ.get("RATTLE_CHECKOUT") or checkout))
-    argv.append(target)
-    return rb.run(argv, cwd=mroot, timeout=timeout)
+    # As in verify.sh: a bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.
+    argv += ["--build", "--build_tag_filters=", "--nobuild_tests_only", "--run_validations",
+             "--output_groups=default", "--show_result=1", target]
+    r = rb.run(argv, cwd=mroot, timeout=timeout)
+    r["built"] = r["exit"] == 0 and f"Target {target} up-to-date" in r["output"]
+    return r
+
+
+_PROOF_FAILS = re.compile(r"found no proof|the goal does not follow|has goals that proofs/ doesn't answer")
+
+
+def failed_proofs(r, target, prefix):
+    """The proofs that the checker refused in `target` itself: the function of each open goal, or
+    `FILE: LINE` of a proof in proofs/ (the names of "refused_by"). Empty when the build failed in
+    any other way: an error of another target or step, code that does not compile, a full disk,
+    a time limit. Those say nothing about the contract."""
+    if r["exit"] != 1:
+        return []
+    found = []
+    for d in diag.parse_rattle(r["output"]):
+        if d["severity"] != "error" or d.get("target") != target or d.get("step") not in ("contracts", "theorem"):
+            continue
+        if d.get("goals"):
+            found.append(d["function"])
+        elif _PROOF_FAILS.search(d["message"]):
+            at = re.search(re.escape(d["message"]) + r"\n\s*--> (\S+?):\d+.*\n.*\n\s*\d+ \| (.*)", r["output"])
+            found.append(f"{at.group(1).removeprefix(prefix)}: {at.group(2).strip()}" if at else d["message"])
+    return found
 
 
 def run_planted(s, root, directory, out, checkout):
-    """DIR/planted.json: [{"name", "file", "old", "new"}]. Each is applied to a copy of DIR
-    inside the module (build/agent-planted/), the verified build must refuse it."""
+    """DIR/planted.json: [{"name", "file", "old", "new", "refused_by"}]. Each is applied to a copy
+    of DIR inside the module (build/agent-planted/). The verified build must prove the unchanged copy
+    and refuse each bug: a proof of this crate must fail, the one that the optional "refused_by" names."""
     t = time.time()
     path = os.path.join(directory, "planted.json")
     if not os.path.exists(path):
@@ -318,15 +346,25 @@ def run_planted(s, root, directory, out, checkout):
         s["summary"] = "no Bazel target to build the planted bugs with"
         return
     bugs = json.load(open(path, encoding="utf-8"))
-    pkg = os.path.join("build", "agent-planted", os.path.basename(os.path.abspath(directory)))
+    os.makedirs(os.path.join(mroot, "build", "agent-planted"), exist_ok=True)
+    work = tempfile.mkdtemp(prefix="run-", dir=os.path.join(mroot, "build", "agent-planted"))
+    prefix = os.path.relpath(work, mroot) + "/"
+    pkg = prefix + os.path.basename(os.path.abspath(directory))
     copy = os.path.join(mroot, pkg)
-    shutil.rmtree(os.path.join(mroot, "build", "agent-planted"), ignore_errors=True)   # a killed run's leftovers
     target = f"//{pkg}:{targets[0].split(':')[-1]}"
     results = []
     try:
-        for bug in bugs:
+        for bug in [None] + bugs:
             shutil.rmtree(copy, ignore_errors=True)
             shutil.copytree(directory, copy, ignore=shutil.ignore_patterns("tests", "broken", "status.json"))
+            if bug is None:
+                r = bazel_build(mroot, target, checkout)
+                if not r["built"]:
+                    s["status"] = "failed"
+                    s["seconds"] = round(time.time() - t, 2)
+                    s["summary"] = "no planted bug counted: the unchanged copy is not built and proved: " + r["output"][-300:]
+                    return
+                continue
             p = os.path.join(copy, bug["file"])
             text = open(p, encoding="utf-8").read()
             if text.count(bug["old"]) != 1:
@@ -337,21 +375,21 @@ def run_planted(s, root, directory, out, checkout):
             ds = diag.parse_rattle(r["output"], mroot)
             goals = [f"{d.get('function')}: goal {g['name']}, line {g['line']}" for d in ds for g in d.get("goals", [])]
             first = goals[0] if goals else next((d["message"] for d in ds), "")
-            # Refused means the checker said no (a goal, or a contracts/theorem error); a build that
-            # failed for another reason (analysis, a timeout) proves nothing about the contract.
-            status = "accepted" if r["exit"] == 0 else ("refused" if ds else "invalid")
-            results.append({"name": bug["name"], "status": status,
+            proofs = failed_proofs(r, target, prefix)
+            named = bug.get("refused_by", proofs[0] if proofs else None) in proofs
+            status = "accepted" if r["built"] else "refused" if named else "invalid"
+            results.append({"name": bug["name"], "status": status, "refused_by": proofs,
                             "first_goal_or_error": first[:300], "seconds": r["seconds"]})
     finally:
-        shutil.rmtree(copy, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
         try:
-            os.removedirs(os.path.dirname(copy))
+            os.removedirs(os.path.dirname(work))
         except OSError:
             pass
     s["results"] = results
     s["seconds"] = round(time.time() - t, 2)
     bad = [x for x in results if x["status"] != "refused"]
-    s["status"] = "failed" if bad else "passed"
+    s["status"] = "failed" if bad or not results else "passed"
     s["summary"] = f"{len(results) - len(bad)} of {len(results)} planted bugs refused by the verified build"
 
 

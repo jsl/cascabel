@@ -25,6 +25,25 @@ def graph():
         for t in targets for step in sorted(check.STEPS)]}
 
 
+class BuildTests(unittest.TestCase):
+    def test_check_needs_bazel_to_name_the_target(self):
+        for said, accepted in [("Target //a:a up-to-date:\n", True), ("INFO: Build completed successfully\n", False),
+                               ("Target //a:ab up-to-date:\n", False)]:
+            done = subprocess.CompletedProcess([], 0, "", said)
+            pin = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+            with self.subTest(said=said), tempfile.TemporaryDirectory(dir=check.ROOT) as checkout, \
+                    patch.dict(os.environ, RATTLE_CHECKOUT=checkout), \
+                    patch.object(check, "output", side_effect=lambda *a, **k: "" if "status" in a else pin), \
+                    patch.object(check.subprocess, "run", return_value=done):
+                (Path(checkout) / "build").mkdir()
+                (Path(checkout) / "build/rattle").touch()
+                if accepted:
+                    self.assertEqual(check.build("//a:a")[2], pin)
+                else:
+                    with self.assertRaisesRegex(ValueError, "without building"):
+                        check.build("//a:a")
+
+
 class VerifyTests(unittest.TestCase):
     def run_report(self, fault="", xml=None, actions=None):
         with tempfile.TemporaryDirectory(dir=check.ROOT) as directory:
@@ -33,7 +52,9 @@ class VerifyTests(unittest.TestCase):
 case "$1" in
 query) echo "$RULES";;
 aquery) echo "$ACTIONS";;
-build) exit 0;;
+build) for last; do :; done
+    [ "$FAULT" = nothing-built ] || echo "Target $last up-to-date:"
+    exit 0;;
 *) exit 3;;
 esac
 if [ "$1" = "$FAULT" ]; then exit 7; fi
@@ -50,6 +71,10 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
         for phase in ["query", "aquery"]:
             with self.subTest(phase=phase):
                 self.assertEqual(self.run_report(phase), (2, ""))
+
+    def test_a_build_that_builds_nothing_never_counts(self):
+        # As Bazel does with --nobuild or a tag filter in a bazelrc: exit 0, no target.
+        self.assertEqual(self.run_report("nothing-built"), (2, ""))
 
     def test_empty_or_malformed_discovery_and_missing_opt_out_metadata(self):
         for xml in ["<query/>", "<query>", rules().replace('name="proved"', 'name="other"')]:

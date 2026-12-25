@@ -32,8 +32,10 @@ Other flags of `check`: `--only NAME` (a crate or binary, repeatable), `--md`, `
 - **`broken/*.rs`, `broken/*.rt`**: must-not-compile demos, each with a header saying which
   error must refuse it; see [Must-not-compile demos](#must-not-compile-demos-the--expect-header)
   below. Every demo is built or counted; none is passed over.
-- **`planted.json`**: `[{"name", "file", "old", "new"}]`, each a bug the verified build must
-  refuse. `old` must occur exactly once in `file`.
+- **`planted.json`**: `[{"name", "file", "old", "new", "refused_by"}]`, each a bug the verified
+  build must refuse. `old` must occur exactly once in `file`. The unchanged copy must be proved
+  first. A bug counts as refused only if a proof of this crate fails; with the optional
+  `refused_by` (a function, or `FILE: LINE` of a proof in `proofs/`), only if that one does.
 - **`BUILD.bazel`**: every `rattle_*` rule is a target for `verify.sh`.
 
 ## Must-not-compile demos: the `// expect:` header
