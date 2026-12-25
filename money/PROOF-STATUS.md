@@ -13,6 +13,25 @@ items proved, 24 of 24 planted bugs refused, contract tools) and wrote `status.j
 `check-with-rattle.sh` writes its own status.json into `$OUT` (into `money/` only with
 `WRITE_STATUS=1`), so running it leaves the checkout clean.
 
+## Allocation: fairness and signs, added 2026-12-25
+
+`allocate_minor` gained the clauses `exact`, `fair` and `nothing`, and `Money::allocate` gained
+`exact`, `signs` and `fair`; no clause was removed or changed and no body was touched. The old
+clauses were also met by an allocation that gives `[total, 0, 0]`, and by a `Money::allocate`
+that drops the sign.
+
+What was run on these sources: `cargo-rattle prove` of rattle-foundation's Linux package
+0.1.0-preview.2, on a `Rattle.json` package of `src/`, `specs/` and `proofs/`. It proves the whole
+crate and refuses the two new entries of `planted.json`. `tools/agent/check money --fast` with the
+compiler of that package and the library of the pinned checkout: build, self-check (1,327,283
+checks, 0 failed) and 9 of 9 `broken/` demos pass; its contract step passes only with the
+candidate `CONTRACTS.lock` that `tools/contracts/lock.py` writes for them, which a person has to
+review.
+
+**Not yet run on these sources:** `bazel build //money:cascabel_money` with the pinned compiler,
+and `tools/agent/check money --planted`. What this file says of the Bazel build, and `status.json`,
+are from 2026-12-18 and 2026-12-19, before this change.
+
 ## Layout
 
 The crate root `src/lib.rt` keeps the limits, `Error`, `Rounding`, `pow10`, `round_div` and
@@ -58,6 +77,8 @@ panic in any input its `requires` allows.
 
 Status key:
 - **checked**: in the theorem that `bazel build //money:cascabel_money` accepted.
+- **proved, preview 2**: in the theorem that `cargo-rattle prove` of rattle-foundation's package
+  0.1.0-preview.2 accepted, and not yet `checked`: the Bazel build has still to be run.
 - **tested**: covered by the self-check (`money_check`, 1,307,274 checks) or the sweep against
   Python's `decimal` (483,581 cases, 0 mismatches), not proved.
 - **trusted**: neither.
@@ -79,8 +100,11 @@ Status key:
 | `format` prints `specs.format` (canonical text) | `Decimal::format` | checked |
 | `parse` accepts exactly `-?[0-9]+(\.[0-9]+)?` (`specs.well_formed`), reads the digits and the scale, and refuses only with Syntax / Overflow / ScaleTooLarge as stated (`limits`) | `Decimal::parse` | checked |
 | Round trip: `format`'s text is well formed and reads back as the same sign, magnitude, scale | specs/RoundTrip.antt `format-reads-back`; `Decimal::format` `reads_back`; `canonical_round_trip` ensures `true` | checked |
-| `allocate_minor` conserves: `sum parts ≡ total`, one part per ratio, `NoRatios` iff the ratios sum to 0 | allocate.rt | checked |
+| `allocate_minor` conserves: `sum parts ≡ total`, one part per ratio, `NoRatios` only when the ratios sum to 0 | allocate.rt | checked |
+| Each part of `allocate_minor` is the difference of two running floors (`specs.shares`), so which part gets the odd unit is fixed too | allocate.rt `exact` | proved, preview 2 |
+| Each part is less than one unit away from its exact share (`specs.within_one`); a ratio of 0 gets 0 | allocate.rt `fair`, `nothing`; specs/Facts.antt `shares-fair`, `shares-zero` | proved, preview 2 |
 | `Money::allocate` conserves `self.minor` | amount.rt | checked |
+| `Money::allocate`: the same parts as `allocate_minor` (`exact`, `fair`); a part that is not zero has self's sign, a zero part is not negative (`signs`) | amount.rt | proved, preview 2 |
 | Money invariant: minor ≤ 10^18−1 (fits i64), zero never negative, exponent ≤ 4 | `Money` ghost `ok` | checked |
 | `Money::add/sub/negate/equals/less_than` exact | amount.rt | checked |
 | `Money::times/percent/convert/from_decimal` = exact product rounded once to the minor unit | amount.rt | checked |
@@ -89,7 +113,6 @@ Status key:
 | `Percent`/`Rate` constructors keep the value; `Rate` refuses ≤ 0 | tax.rt | checked |
 | `from_i64`, `from_i128`, `coefficient`, `minor_units` agree with the signed integer | decimal.rt, amount.rt | checked |
 | Every result equals Python's `decimal` (prec 400) on add, sub, mul, div, rescale, compare, parse, allocate, tax | scripts/sweep.py | tested |
-| Each allocated part is within one minor unit of its exact share | tests/self_check.rs | tested |
 | `Error::code`, `Rounding::name` strings stable | tests/self_check.rs | tested |
 | AnyMoney invariant: minor ≤ 10^18−1 (fits i64), zero never negative; its exponent is its `CurrencyInfo`'s (≤ 4) | `AnyMoney` ghost `ok`, `any_money` | checked |
 | Same-currency `AnyMoney::add`/`sub` exact (`specs.sum_mag`/`sum_neg`), result in `self`'s currency, and `Ok` only when both currencies have the same ISO number | tagged.rt `add`, `sub` (ensures) | checked |
@@ -115,8 +138,8 @@ Status key:
 
 The bugs are `planted.json` (`{name, file, old, new}`), read by both
 `tools/agent/check money --planted` and `scripts/mutate.py`. Each is applied to a copy of the
-crate and built with `bazel build` of `cascabel_money`. All 24 are **refused**, and each compiles and
-runs in an unproved build:
+crate and built with `bazel build` of `cascabel_money`. The 24 entries of 2026-12-19 are all
+**refused**, and each compiles and runs in an unproved build:
 
 half-even sends every tie up; half-up sends ties down; add keeps the wrong sign; allocate floors
 each share alone; less_than reverses two negatives; format drops the last fraction digit; mul
@@ -130,6 +153,10 @@ ignores the currency; from_minor loses the sign; format uses two decimals for ev
 from_decimal_exact drops digits below the minor unit; from_any skips the currency check (would
 tag JPY minor units as USD: refused as `tagged-retag has goals that its tactic doesn't prove`);
 from_any drops the sign; to_any loses a minor unit.
+
+Added for allocation on 2026-12-25 (2): allocate gives the whole amount to the first part;
+Money::allocate drops the sign of every part. Both compile in an unproved build and are **refused**
+by `cargo-rattle prove` (preview 2). The Bazel run on them is still to be done.
 
 ## Must not compile (broken/)
 
@@ -158,7 +185,10 @@ must be tagged with `to_any` before `AnyMoney` arithmetic).
 
 - `Money<C>` carries its exponent as a field; no contract proves it equals `C::info().exponent()`
   (a trait method can't carry a contract in its declaration here). Tested.
-- Fairness of allocation (each part within one unit of its share) is tested, not stated.
+- `allocate_minor` states one thing about its errors: it answers `NoRatios` only when the ratios sum
+  to 0 (`refused`). It does not state that it does so whenever they sum to 0, nor when it answers
+  another error. `Money::allocate` states nothing about its errors: its clauses speak of `Ok` only.
+  The self-check covers no ratios, all-zero ratios and too many parts.
 - `Percent::parse`, `Rate::parse`: no contract beyond `Decimal::parse`'s and the constructors'.
 - `//money/decl:cascabel_money_decl` under Bazel: its build checks `//json:cascabel_json`, whose
   theorem (`decode`, `decode_with`) fails in this lane; the decl crate is built unproved by the

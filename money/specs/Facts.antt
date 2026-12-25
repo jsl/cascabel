@@ -6,17 +6,20 @@
 --   round-half-up    HalfUp:   2n < 2qd + d and 2qd ≤ 2n + d        (nearest; a tie goes up)
 --   round-half-even  HalfEven: 2n ≤ 2qd + d and 2qd ≤ 2n + d,       (nearest; a tie goes to
 --                              and on a tie q is even                the even neighbour)
+--   shares-fair      part i of `shares` is `within_one` of t·rᵢ/w (its floor or its ceiling)
+--   shares-zero      a ratio of 0 gets the part 0
 --   sum-signed       sum_mag/sum_neg is addition of signed integers (ℤ).
 
 from Prim.Native.Nat use suc, zero
 from RattleGenerated.Prelude use
     Bool, List, [], cond, eqb, false, inl, inr, leb, ltb, not, refl, true, ℕ, ℤ, pos, ◌%◌, ◌&&◌, ◌*◌,
-    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌+ℤ◌
+    ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌+ℤ◌, Some
 from RattleIntegers.Integer use neg_ℤ
 from RattleIntegers.Proofs.Integer use integers
-from native.Nat use div-add-mod', mod-lt, add-mul
+from native.Nat use div-add-mod', mod-lt, add-mul, mul-add, mul_comm, div-mul-le_self, le-div_iff_mul-le
+from native.List use get_elem?
 from Rattle.cascabel_money.types use Rounding, HalfEven, HalfUp, Down, Up
-from Rattle.cascabel_money.specs.Core use round, same, sum_mag, sum_neg, signed
+from Rattle.cascabel_money.specs.Core use round, same, sum_mag, sum_neg, signed, shares, within_one
 
 pub round-down : (n d : ℕ) → 0 < d → (round Down n d * d ≤ n) × (n < round Down n d * d + d)
 round-down n d hd =
@@ -75,3 +78,37 @@ sum-signed true am false bm =
 sum-signed false am true bm =
     let cases : (bm ≤ am) ⊎ (am < bm) = omega in
     elim cases [ inl h ↦ grind (integers, h) | inr h ↦ grind (integers, h) ]
+
+-- ---- Allocation
+
+-- The part of one ratio: with a = ⌊t·c/w⌋ and b = ⌊t·(c + r)/w⌋, w·(b − a) is less than w away
+-- from t·r.
+pub share-one : (t w c r : ℕ) → 0 < w
+    → (t * c / w ≤ t * (c + r) / w) × within_one t w r (t * (c + r) / w - t * c / w)
+share-one t w c r hw =
+    let ea = div-add-mod' (t * c) w in
+    let la = mod-lt (t * c) hw in
+    let eb = div-add-mod' (t * (c + r)) w in
+    let lb = mod-lt (t * (c + r)) hw in
+    let split = mul-add t c r in
+    let low : t * c ≤ t * (c + r) = omega (split) in
+    let mono : t * c / w ≤ t * (c + r) / w =
+        (le-div_iff_mul-le {k = w} {x = t * c / w} {y = t * (c + r)} hw).1 (omega (div-mul-le_self (t * c) w, low)) in
+    let a = t * c / w in
+    let b = t * (c + r) / w in
+    let apart : w * (b - a) + a * w ≡ b * w = grind (mul_comm w (b - a), add-mul (b - a) a w, mono) in
+    (mono, (omega (ea, la, eb, lb, split, apart), omega (ea, la, eb, lb, split, apart)))
+
+pub shares-fair : (t w c : ℕ) (rs : List ℕ) (i p r : ℕ) → 0 < w
+    → get_elem? (shares t w c rs) i ≡ Some p → get_elem? rs i ≡ Some r → within_one t w r p
+shares-fair t w c [] i p r hw hp hr = absurd (grind only (hr))
+shares-fair t w c (x ∷ rest) zero p r hw hp hr =
+    let one = share-one t w c x hw in
+    (grind only (hp, hr, one.1.0), grind only (hp, hr, one.1.1))
+shares-fair t w c (x ∷ rest) (suc i) p r hw hp hr = shares-fair t w (c + x) rest i p r hw hp hr
+
+pub shares-zero : (t w c : ℕ) (rs : List ℕ) (i : ℕ)
+    → get_elem? rs i ≡ Some 0 → get_elem? (shares t w c rs) i ≡ Some 0
+shares-zero t w c [] i hr = absurd (grind only (hr))
+shares-zero t w c (x ∷ rest) zero hr = grind (hr)
+shares-zero t w c (x ∷ rest) (suc i) hr = shares-zero t w (c + x) rest i hr

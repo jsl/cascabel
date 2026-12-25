@@ -2,6 +2,8 @@
 
 use crate::Error;
 
+ghost { from native.List use get_elem? };
+
 // ---------------------------------------------------------------------------
 // Allocation (on magnitudes)
 // ---------------------------------------------------------------------------
@@ -11,12 +13,23 @@ pub const MAX_PARTS: usize = 65536;
 
 /// Splits `total` by `ratios`: part i is ⌊total·Cᵢ/R⌋ − ⌊total·Cᵢ₋₁/R⌋, where Cᵢ is the sum
 /// of the first i ratios and R of all. The parts telescope, so they add up to `total`
-/// exactly, and each is within one unit of its exact share.
+/// exactly, and each is less than one unit away from its exact share total·rᵢ/R: it is the
+/// floor or the ceiling of it, and 0 for a ratio of 0.
 #[total]
 pub fn allocate_minor(total: u128, ratios: &[u32]) -> Result<Vec<u128>, Error>
     requires { total ≤ 999999999999999999 }
     ensures conserves { (parts : List ℕ) → result ≡ Ok parts → specs.sum parts ≡ total }
     ensures count { (parts : List ℕ) → result ≡ Ok parts → length parts ≡ length ratios.now }
+    ensures exact {
+        (parts : List ℕ) → result ≡ Ok parts →
+        parts ≡ specs.shares total (specs.sum ratios.now) 0 ratios.now }
+    ensures fair {
+        (parts : List ℕ) → result ≡ Ok parts →
+        (i p r : ℕ) → get_elem? parts i ≡ Some p → get_elem? ratios.now i ≡ Some r →
+        specs.within_one total (specs.sum ratios.now) r p }
+    ensures nothing {
+        (parts : List ℕ) → result ≡ Ok parts →
+        (i : ℕ) → get_elem? ratios.now i ≡ Some 0 → get_elem? parts i ≡ Some 0 }
     ensures refused { result ≡ Err types.Error.NoRatios → specs.sum ratios.now ≡ 0 }
 {
     if ratios.len() > MAX_PARTS {
