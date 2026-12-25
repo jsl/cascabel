@@ -62,10 +62,19 @@ profile=release
 cargo_flags=(--offline --locked)
 [ "$release" = 1 ] && cargo_flags+=(--release) || profile=debug
 echo "== cargo build ${cargo_flags[*]} (tls/rust)"
-if ! CARGO_TARGET_DIR=$target "$cargo" build "${cargo_flags[@]}" --manifest-path "$tls/rust/Cargo.toml"; then
-    echo "tls: cargo could not build tls/rust offline (crates not in the local registry?); skipped" >&2
-    exit 3
+# Only crates that are missing here are a reason to skip; any other failure is an error.
+if ! fetched=$("$cargo" fetch --offline --locked --target x86_64-unknown-linux-gnu --manifest-path "$tls/rust/Cargo.toml" 2>&1); then
+    printf '%s\n' "$fetched" >&2
+    # cargo says "no matching package" for a crate that is missing here and for a wrong name in Cargo.toml.
+    crate=$(sed -n 's/^error: no matching package named `\([^`]*\)`.*/\1/p' <<<"$fetched" | head -n 1)
+    if grep -q 'but --offline was specified' <<<"$fetched" ||
+        { [ -n "$crate" ] && grep -qxF "name = \"$crate\"" "$tls/rust/Cargo.lock"; }; then
+        echo "tls: crates of tls/rust/Cargo.lock are not in the local registry; skipped" >&2; exit 3
+    fi
+    echo "tls: cargo fetch for tls/rust failed" >&2; exit 1
 fi
+CARGO_TARGET_DIR=$target "$cargo" build "${cargo_flags[@]}" --manifest-path "$tls/rust/Cargo.toml" || {
+    echo "tls: cargo build of tls/rust failed" >&2; exit 1; }
 deps=$target/$profile/deps
 wrapper=$target/$profile/libcascabel_tls_rs.rlib
 rustc_opt=(-C opt-level=3)

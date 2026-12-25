@@ -9,7 +9,7 @@ set -uo pipefail
 tls=$(cd "$(dirname "$0")/.." && pwd)
 port=${1:-4713}
 OUT=${OUT:-${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/tls/build}
-pki=$OUT/tls/pki
+pki=$OUT/tls/test-certs
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
 
 echo "== sizes (bytes)"

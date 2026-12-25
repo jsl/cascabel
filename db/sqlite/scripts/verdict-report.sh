@@ -11,7 +11,8 @@
 #
 # Needs: db/sqlite/vendor/ (scripts/fetch-sqlite.sh), and a Rattle checkout at the pinned commit
 # (.bazelrc.user: common --override_module=rattle=...). BAZEL overrides the bazel binary;
-# SCRATCH (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/sqlite-ffi/verdict-report) is where the database files go.
+# SCRATCH (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/sqlite-ffi/verdict-report) is where the database files go:
+# into a new folder verdict.XXXXXX, removed after a good run and kept after a failure. Nothing else in SCRATCH changes.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -22,7 +23,8 @@ check=0
 
 cd "$root"
 [ -f db/sqlite/vendor/sqlite3.c ] || { echo "verdict-report: db/sqlite/vendor/sqlite3.c is missing; run db/sqlite/scripts/fetch-sqlite.sh" >&2; exit 1; }
-rm -rf "$scratch" && mkdir -p "$scratch"
+mkdir -p "$scratch"; scratch=$(mktemp -d "$(cd "$scratch" && pwd)/verdict.XXXXXX")
+trap '[ $? != 0 ] || rm -rf "$scratch"' EXIT
 log=$scratch/bazel-build.log
 
 targets=(//db/sqlite:db_sqlite //db/query:db_query //db/sqlite/verdict:sqlite_verdict //db/sqlite/check:check)

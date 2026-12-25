@@ -23,8 +23,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     [ $status = 3 ] && { echo "tls test: build skipped (no cargo or crates)"; exit 3; }
     [ $status = 0 ] || { tail -30 "$OUT/tls-build.log"; echo "tls test: build failed"; exit 1; }
 fi
-pki=$OUT/tls/pki
-"$tls/scripts/make-certs.sh" "$pki" >/dev/null || exit 3
+pki=$OUT/tls/test-certs
+"$tls/scripts/make-certs.sh" "$pki" >/dev/null || { echo "tls test: make-certs.sh failed"; exit 1; }
 
 failed=0
 ok() { echo "ok   $1"; }

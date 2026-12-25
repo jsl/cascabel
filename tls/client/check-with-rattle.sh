@@ -17,7 +17,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     "$tls/scripts/build.sh" tls_client_check
 fi
 
-pki=$OUT/tls/client-pki
+pki=$OUT/tls/client-test-certs
 "$tls/scripts/make-certs.sh" "$pki" >/dev/null
 "$OUT/tls_client_check" \
     "$pki/ca.pem" \

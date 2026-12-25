@@ -21,6 +21,7 @@
 # default); 1 MiB is passed for SQLite. Foreign contracts are axioms: the result has no verdict.
 #
 # Usage: scripts/build-ffi.sh [RATTLE_BINARY] [RATTLE_CHECKOUT] [OUTPUT_DIR]
+# Everything goes to a new folder OUTPUT_DIR/ffi.XXXXXX, which stays; other files there are left alone.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$here/.." && pwd)
@@ -34,7 +35,11 @@ amalgamation=${SQLITE_AMALGAMATION:-$here/vendor/sqlite3.c}
 if [ "$sqlite" = amalgamation ]; then
     [ -f "$amalgamation" ] || { echo "build-ffi: missing $amalgamation (run scripts/fetch-sqlite.sh)" >&2; exit 2; }
 fi
-mkdir -p "$out"
+mkdir -p "$out"; out=$(mktemp -d "$(cd "$out" && pwd)/ffi.XXXXXX")
+rattle=$(realpath "$rattle"); lib=$(realpath "$lib")   # absolute: this script changes folder
+[ "$sqlite" != amalgamation ] || amalgamation=$(realpath "$amalgamation")
+[ -z "${LIBSQLITE3:-}" ] || LIBSQLITE3=$(realpath "$LIBSQLITE3")
+echo "building in $out"
 cd "$out"
 
 # name root deps... (in dependency order)

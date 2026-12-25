@@ -162,7 +162,8 @@ lists the 9 imports the program reaches. It ends
 **Script route (works offline):** `tls/scripts/build.sh` builds `hello_tls`, `tls_self_check`,
 `tls_client` and `tls_client_check` into `$OUT`:
 
-1. `cargo build --offline --locked --release` builds `tls/rust` from the committed `Cargo.lock`.
+1. `cargo fetch --offline --locked` for Linux checks that the crates are here. If some are missing, the script
+   skips the build (exit 3); any other failure of cargo, such as a wrong crate name in `Cargo.toml`, is an error. `cargo build --offline --locked --release` builds `tls/rust` from the committed `Cargo.lock`.
 2. `rattle interface/bodies/object` runs for each of the three crates and the binary.
 3. `rattle shims --crate-name cascabel_tls_ffi`, then `rustc --crate-type rlib` builds the shims
    against `cascabel_tls_rs`.

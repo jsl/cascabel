@@ -14,7 +14,7 @@ import threading
 import time
 
 out = Path(os.environ["OUT"])
-certs = out / "pki"
+certs = out / "test-certs"
 context = ssl.create_default_context(cafile=str(certs / "ca.pem"))
 first, _, last = os.environ.get("DISPATCH_TEST_PORTS", "0").partition("-")
 ports = range(int(first), int(last or first) + 1)

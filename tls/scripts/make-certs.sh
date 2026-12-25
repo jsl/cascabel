@@ -6,11 +6,18 @@
 # CaUsedAsEndEntity), which is why there is a separate leaf.
 #
 # Usage: tls/scripts/make-certs.sh DIR
+# DIR must be new, empty, or a folder that this script filled before (it then holds the file
+# .cascabel-test-certificates): it replaces only its own keys, never yours.
 set -euo pipefail
 dir=${1:?usage: make-certs.sh DIR}
+command -v openssl >/dev/null || { echo "make-certs: no openssl" >&2; exit 3; }
 mkdir -p "$dir"
 cd "$dir"
-command -v openssl >/dev/null || { echo "make-certs: no openssl" >&2; exit 3; }
+mark=.cascabel-test-certificates
+if [ ! -f "$mark" ] && [ -n "$(ls -A)" ]; then
+    echo "make-certs: $dir is not empty and not made by this script; name a new folder" >&2; exit 2
+fi
+: > "$mark"
 ec() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$1" 2>/dev/null; }
 ec ca.key
 openssl req -x509 -new -key ca.key -sha256 -days 2 -subj "/CN=Cascabel test CA" \
