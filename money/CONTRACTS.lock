@@ -4,7 +4,7 @@
 # kind<TAB>key<TAB>hash[<TAB>own=<hash of the item's own text><TAB>cites=<what it cites>]
 crate	allows	none
 crate	attributes	a98e3dc9d4e490d7
-crate	ghost-imports	e3b0c44298fc1c14
+crate	ghost-imports	ca8f1726f8c45770
 crate	trust	e3b0c44298fc1c14
 item	AnyMoney	8221053df3f9c54e	own=518b1402f68b13c6	cites=
 item	Decimal	a6f96accd1b9e770	own=2438ff25d46f2a84	cites=
@@ -19,9 +19,9 @@ item	Rounding	3a56e551e0e9e61f	own=eb7dec69d6fb34fc	cites=
 item	Rounding::name	90f068fd6daed6d9	own=684a5b60f02c8e56	cites=
 item	TaxLine	fe191aa7992e0edd	own=268633049de59fd6	cites=
 item	allocate::MAX_PARTS	351c66cf55000185	own=7537dc4e2b91f613	cites=
-item	allocate::allocate_minor	b0ccc4f249263d88	own=69613ef371168b89	cites=spec:Lib.sum,type:Error
+item	allocate::allocate_minor	191c16d846af1871	own=6078356321f64564	cites=spec:Core.shares,spec:Core.within_one,spec:Lib.sum,type:Error,unresolved:native.List.get_elem?
 item	amount::Money<C>::add	220e7f58aa1b9962	own=f1e8e81974f402de	cites=spec:Core.same,spec:Core.sum_mag,spec:Core.sum_neg,type:Money
-item	amount::Money<C>::allocate	10f99db6479bd960	own=c029da941b2b23b8	cites=spec:Lib.sum_minor,type:Money
+item	amount::Money<C>::allocate	b0883db178a6e059	own=e06b132a34b8cb52	cites=spec:Core.shares,spec:Core.within_one,spec:Lib.minors,spec:Lib.sum,spec:Lib.sum_minor,type:Money,unresolved:native.List.get_elem?
 item	amount::Money<C>::convert	9e1b7cbb0d8bb691	own=f1eac9ac6d580123	cites=spec:Core.round,spec:Lib.rescale,type:Money,type:Rounding
 item	amount::Money<C>::currency	bd621f2273b372c2	own=180cf029cb359425	cites=
 item	amount::Money<C>::equals	5487f878ed8adcd1	own=b510e76c3d9be00a	cites=spec:Core.same
@@ -131,12 +131,15 @@ item	text::canonical_round_trip	41ee6dd7cf3cbfe7	own=483c9113e2218cbf	cites=
 spec	Core.differ	1ea5c1d6462c7769
 spec	Core.round	cd2ccf3e1ae34f6b
 spec	Core.same	d12e3c7176dfa11d
+spec	Core.shares	e145585f6a462316
 spec	Core.signed	4cbe7d2ba4e1bdc0
 spec	Core.sum_mag	ce994cdbcea1a6d9
 spec	Core.sum_neg	381cbe684140702d
+spec	Core.within_one	dc0a6a3363f55c67
 spec	Lib.add_mag	64899c1df661c402
 spec	Lib.add_neg	3623ad460ae44142
 spec	Lib.less	6aae538eaa974e5c
+spec	Lib.minors	7fcb82b186b8ba9f
 spec	Lib.rescale	34149c18f177ccbd
 spec	Lib.same_value	9c06478b5670857f
 spec	Lib.sub_mag	c8edde26964df38a
