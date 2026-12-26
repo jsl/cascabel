@@ -1,11 +1,11 @@
-name: Suggest a package for Shed
-description: Share a public Rattle library for review. A repository URL is enough.
+name: Suggest a library for the Rattle Shed directory
+description: Share a public repository link for the directory.
 title: "[Shed] "
 body:
   - type: markdown
     attributes:
       value: |
-        Anyone can suggest a package. We will check licensing and packaging. Publication also requires AI review and human approval. It does not require the maintainer’s consent. Please share only public information.
+        Rattle Shed links to projects. We do not host packages or accept uploads. Please share a public repository URL only. No manifest or archive is needed.
   - type: input
     id: repository
     attributes:
@@ -17,4 +17,4 @@ body:
     id: notes
     attributes:
       label: Notes (optional)
-      description: A preferred revision, Bazel target or subdirectory can help. If you maintain this package, tell us whether you want it listed.
+      description: What does the project do? Optionally link its documentation or release page.

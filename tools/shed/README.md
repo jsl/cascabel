@@ -15,10 +15,15 @@ project for previews.
 
 ## Suggest a library
 
-[Send a public repository URL](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
-or open a PR directly. We can prepare the metadata. A suggestion starts a
-review. Listing requires license and build checks, AI review and human
-approval. It does not require the maintainer’s consent.
+[Suggest a public repository](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
+for the [Rattle Shed directory](https://rattleshed.dev/libraries/). A link is enough.
+No manifest, archive or CLI installation is required. Maintainers distribute their
+own releases. Rattle Shed does not host packages or accept uploads.
+
+## Prepare a local package
+
+The following commands are for working with your own files. They do not
+add a directory listing or send anything to Rattle Shed.
 
 For a simple library, add just one file at the repository root, `Shed.toml`.
 
@@ -75,7 +80,7 @@ shed lock --check --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock"
 shed sync --locked --pack-dir "$run/pack" --lockfile "$run/pack/Shed.lock" --stage-dir "$run/stage"
 ```
 
-To preview a publication, run `shed publish --dry-run`. Add `--format json` for automation. It packs
+To preview a local archive, run `shed publish --dry-run`. Add `--format json` for automation. It packs
 into a private directory under `TMPDIR`, checks the archives replay against
 the lock and removes the directory afterwards. It reports the included files,
 package identity, toolchain, archive and lock digests, contract approval and
@@ -96,7 +101,7 @@ text in the package directory or its declaring workspace root. For example,
 a dual-licensed library can ship `LICENSE-MIT` and `LICENSE-APACHE`.
 Keep any upstream `NOTICE` alongside them.
 
-New packs and publication previews require at least one nonempty license
+New packs and local archive previews require at least one nonempty license
 file per package. Shed recognizes `LICENSE`, `LICENCE` and `COPYING` and
 preserves `NOTICE`, `COPYRIGHT` and `THIRD-PARTY-NOTICES`. Common names
 are case insensitive. Plain files, `.txt`, `.md`, `.rst` and names such
@@ -117,8 +122,8 @@ original locks for offline replay. Review the new digests before distribution.
 
 ## Catalog license review
 
-Run `shed check-licenses` before submitting a candidate. It uses the same
-offline packing and locked replay as the publication preview. For one package
+Run `shed check-licenses` before sharing an archive. It uses the same
+offline packing and locked replay as the local archive preview. For one package
 and all its dependencies, run `shed check-licenses --root author/name --format json`.
 Omit the root to check the workspace.
 
@@ -429,7 +434,7 @@ Fixture-demo mode vs. public deployed catalogs:
 # Write a new four-field Shed.toml for one simple Bazel Rattle library (never overwrites)
 shed init --license <spdx> (--id <publisher/name> | --publisher <publisher>) [--dir <repo>] [--package-dir <dir>] [--version <x.y.z>]
 
-# Offline publication preview in private TMPDIR staging; actual publishing is refused
+# Offline local archive preview in private TMPDIR staging; actual publishing is refused
 shed publish --dry-run [--manifest-path <path>] [--root <publisher/name>]... [--format text|json]
 
 # Plan the workspace graph (default: ./Shed.toml)

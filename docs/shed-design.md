@@ -241,15 +241,16 @@ Shed keeps compiler and standard-library assumptions strictly separate from pack
 - A graph plan (`shed plan`) is purely a deterministic structural resolution. Every plan records `authorizes_publish = false`, `claims_verified = false`, and `signed = false`.
 - Local M0 verification (`shed verify`) checks manifest validity, toolchain pin agreement, policy conformance, source-root presence, and `CONTRACTS.lock` structure/item counts. It explicitly records `proof_verdict = "not-run-in-m0"` and `signed = false`; it never fabricates a Bazel proof verdict or signature.
 
-## Hosting and Origin-Isolation Decision
+## Distribution and the public directory
 
-The pilot works offline after dependency preparation. The public site at
-`shedpkg.dev` hosts the package catalog and CLI guide. The planned read-only index is
-`index.shedpkg.dev`. Publisher sessions will stay on `publish.shedpkg.dev`
-with host-only cookies. Keep signing credentials off public origins.
+[Rattle Shed](https://rattleshed.dev/libraries/) links to projects and publishes
+guides. Project maintainers control distribution. Rattle Shed does not host
+packages, run a package registry or accept uploads. A directory entry requires
+no Shed metadata. A link does not certify a package.
 
-- **Isolated download origin for package bytes**: serve immutable package archive bytes from an isolated download origin with download-only content types (for example `application/octet-stream` with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`) and no authenticated cookies.
-- **Transport-independent registry identity**: every registry has an explicit logical registry identity recorded in manifests and lockfiles, independent of the current transport hostname or mirror URL.
+The CLI builds archives locally and replays them offline. Registry identifiers
+in manifests and locks distinguish sources independently of mirror URLs.
+They do not refer to a Rattle Shed download service.
 
 ## Roadmap
 
@@ -289,16 +290,12 @@ rules in a disposable workspace. The remaining work includes
   - Stale-evidence invalidation whenever any input changes: an implementation change with an unchanged contract digest must still rebuild and re-verify both the package and the external demo.
   - Exact binary verdict recording.
 
-### M2 — Curated Static Index, Signing, Provenance, and Independent Libraries
+### M2 — Local provenance and independent libraries
 
-Deferred from M0 and M1: external Git dependencies, version ranges, open publishing, custom toolchain installers, and Nix integration.
+- Test offline replay with an independent library.
+- Keep review evidence separate from local archives so reviewers can update or withdraw a report without changing the archive.
+- For local pilot admission, require AI review of each dependency and version, including transitive dependencies, and a human decision.
+- Evaluate established signing and update frameworks for provenance, withdrawal and key rotation.
 
-Once M1 local offline replay is proven:
-
-- Pilot an independent third-party library.
-- Pilot a curated, read-only static index at `index.shedpkg.dev` (subject to the hosting and origin-isolation boundaries above) serving immutable versioned archives.
-- Require AI review for every dependency and version, including transitive dependencies, and a maintainer decision before listing.
-- Publish review status separately from archives so a review can be withdrawn or updated without mutating any archive.
-- Adopt an established signing and update framework (such as TUF-style role separation) requiring explicit package ownership, reproducible build provenance, human review, current policy checks, and a tested procedure for withdrawal and key rotation.
 - Record **proof outcome**, **test outcome**, **foreign dependencies**, and **review status** as independent evidence fields, bound to the exact source tree, resolved dependency graph, toolchain, build settings, target, policy version, and verifier.
 - Treat identical contract locks as a tool to shorten human review diffs only — never as automatic compatibility certification or automatic approval.

@@ -6,6 +6,8 @@ Cascabel is an experimental web server and framework built with [Rattle](https:/
 
 **New in 0.2.2** · Database workers replace broken PostgreSQL connections, connecting to a mail server has a time limit, and a service that keeps crashing after it was ready restarts more slowly instead of stopping. [Browse Rattle libraries](https://rattleshed.dev/libraries/).
 
+[Rattle Shed](https://rattleshed.dev/libraries/) lists libraries and links to their repositories. Get releases from each project's maintainers. Rattle Shed does not host packages or accept uploads. The Shed CLI works locally.
+
 **[Shed CLI](tools/shed/README.md) · [Hello World with Cascabel](https://rattleshed.dev/build/) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
 
 **People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**

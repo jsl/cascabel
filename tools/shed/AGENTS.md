@@ -1,8 +1,13 @@
-# Reviewing a package for Shed
+# Directory suggestions and local package review
 
 Anyone can [suggest a public repository](https://github.com/jsl/cascabel/issues/new?template=shed-package.yml)
-or open a PR. A URL is enough to start. A useful example shows what a caller
-wants to do, the expected result and one input the library should refuse.
+for the [directory](https://rattleshed.dev/libraries/). Link to the original source.
+Rattle Shed does not host packages or accept uploads. Do not offer to package
+or distribute a project, or request a manifest for a directory listing.
+Respect opt-outs. A link alone makes no claim about testing or proof.
+
+The following guidance applies to evidence reviews of specific local package
+versions. The directory also includes ordinary links outside this pilot.
 
 ## What the labels mean
 
@@ -15,11 +20,9 @@ and revision**. Each level includes the previous one.
 | **Tested** | Shed independently built this release, ran behavioral tests and completed AI review of the shipped code and dependencies. Link the results and name the platforms tested. |
 | **Proved** | Shed also checked functional contracts against the implementation. Link the checked targets and state the properties, exclusions and assumptions. |
 
-A suggestion stays a candidate until admitted. The pilot requires
-license and build checks, AI review and a human listing decision. It does not
-require the maintainer’s consent. Do not list a package whose author opted out or
-withdrew it: the snapshot check cannot see that, so the reviewer has to.
-A review report can recommend a level. It cannot grant approval or publish.
+Local pilot admission requires license and build checks, AI review and a
+human decision. Check for opt-outs or withdrawals separately. A review
+report can recommend a level. It cannot grant approval or publish.
 
 Record who maintains the package separately from its evidence level. Also
 report pure Rattle or native dependencies, experimental features and the

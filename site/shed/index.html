@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Shed | Package manager for Rattle</title>
-<meta name="description" content="Explore Rattle packages in the Shed pilot, run an invoice example and learn how to check contract locks or submit a library for review.">
-<link rel="canonical" href="https://shedpkg.dev/">
+<title>Shed | Local package tools for Rattle</title>
+<meta name="description" content="Explore Rattle packages in the Shed pilot, run an invoice example and learn how to check contract locks offline.">
+<link rel="canonical" href="https://rattleshed.dev/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Shed | Package manager for Rattle">
-<meta property="og:url" content="https://shedpkg.dev/">
+<meta property="og:title" content="Shed | Local package tools for Rattle">
+<meta property="og:url" content="https://rattleshed.dev/">
 <meta property="og:description" content="Browse Rattle libraries, see their dependencies and try an invoice example with Money.">
 <meta name="twitter:card" content="summary_large_image">
 <meta property="og:image:alt" content="Shed and Cascabel rattlesnake mascots">
@@ -15,7 +15,7 @@
 <main>
 <section class="intro"><div><small><i></i> PUBLIC PREVIEW</small>
 <h1>Packages for<br>Rattle.</h1>
-<p>Shed is a package manager for <a href="https://github.com/anthropics/rattle">Rattle</a>. Explore a library, see its dependencies and check what its contracts cover.</p>
+<p>Shed is a local package manager for <a href="https://github.com/anthropics/rattle">Rattle</a>. Explore a library, see its dependencies and check what its contracts cover.</p>
 <div class="actions"><a href="#guide">Try the CLI ↓</a><a href="#with-cascabel">Use with Cascabel →</a></div></div>
 <div class="terminal"><div class="bar"><b>Dependency plan</b><span>LOCAL</span></div><pre><em>$</em> shed plan --root shed/xlsx</pre>
 <div class="tree"><strong>shed/xlsx</strong> <span>0.1.0</span>
@@ -142,12 +142,9 @@ let amount = Money::&lt;USD&gt;::parse(b"19.99");</pre>
 <h3>Bazel for the full build</h3>
 <p><a href="https://bazel.build/remote/caching">Bazel</a> tracks the inputs to each build step so a configured cache can reuse unchanged work. Rattle checks the contracts. Keeping these jobs in Bazel lets Shed focus on package selection and evidence. The locked pilot creates a fresh workspace, so a full verification can still take time.</p>
 </section>
-<section id="contribute"><small>04 &nbsp; / &nbsp; CONTRIBUTORS</small><h2>Submit a package</h2>
-<p><b>Open a pull request directly.</b> Include your library or link to its source.</p>
-<ol><li><b>Show the use case.</b> Include a small Rattle example, a source revision, the license and the maintainer.</li><li><b>List dependencies.</b> Include the package ID, crate name, version, compiler revision and exact direct dependencies.</li><li><b>Make the checks reproducible.</b> Give build and test commands, describe the contracts and flag assumptions, native code or unproved modules. Include an example that should fail. AI-assisted contributions are welcome. Tell us what you checked yourself.</li></ol>
-<div class="actions"><a href="https://github.com/jsl/cascabel/compare">Open a pull request ↗</a><a href="https://github.com/jsl/cascabel/blob/main/CONTRIBUTING.md">Contribution guide ↗</a></div>
-<h3>Review before listing</h3>
-<p>Every dependency, including transitive dependencies and new versions, will receive AI review before listing. Maintainers make the final decision.</p>
-<p>Contract locks, tests and AI reviews are separate checks. Public uploads are closed.</p></section>
+<section id="contribute"><small>04 &nbsp; / &nbsp; CONTRIBUTORS</small><h2>Suggest a library</h2>
+<p>The <a href="https://rattleshed.dev/libraries/">Rattle Shed directory</a> links to projects. Get releases from the maintainers. Rattle Shed does not host packages or accept uploads.</p>
+<p>To suggest a library, share its public repository URL. No manifest or archive is needed.</p>
+<div class="actions"><a href="https://github.com/jsl/cascabel/issues/new?template=shed-package.yml">Suggest a repository ↗</a></div></section>
 <footer>Shed · Public preview <a href="https://github.com/anthropics/rattle">Rattle ↗</a></footer>
 </main></body></html>
