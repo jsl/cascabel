@@ -204,6 +204,8 @@ struct WsConn {
     write_timeout: Duration,
     last_sent: Instant,
     last_heard: Instant,
+    /// When the last ping was queued.
+    last_asked: Instant,
     stalled_since: Option<Instant>,
     state: WsState,
 }
@@ -341,6 +343,7 @@ fn phase_from_action(action: ReplyAction, now: Instant, tail: Vec<u8>) -> Phase 
                 write_timeout,
                 last_sent: now,
                 last_heard: now,
+                last_asked: now,
                 stalled_since: None,
                 state,
             };
@@ -382,6 +385,7 @@ fn drain_ws_sub(w: &mut WsConn, now: Instant) {
                     if let Delivery::Idle(_) = delivery {
                         if !sub.is_ended() {
                             w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                            w.last_asked = now;
                         }
                     }
                     w.last_sent = now;
@@ -908,11 +912,20 @@ fn tick_conn(conn: &mut Conn, now: Instant) -> bool {
                                     if let Delivery::Idle(_) = delivery {
                                         if !sub.is_ended() {
                                             w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                                            w.last_asked = now;
                                         }
                                     }
                                     w.last_sent = now;
                                 }
                             }
+                        }
+                        // A busy stream has no heartbeats: ask a client not heard for one anyway.
+                        // Whole frames only are queued, so this may follow unsent output. The `hb` above
+                        // is timed from the last send, so its ping can come soon after this one: at most
+                        // two pings in a heartbeat.
+                        if now.duration_since(w.last_heard.max(w.last_asked)) >= w.heartbeat {
+                            w.out.extend_from_slice(&server_frame(OP_PING, b""));
+                            w.last_asked = now;
                         }
                     }
                 }
@@ -1402,6 +1415,7 @@ pub(crate) fn self_check_ws_pipelined_after_backpressure() -> bool {
                 write_timeout: Duration::from_secs(5),
                 last_sent: now,
                 last_heard: now,
+                last_asked: now,
                 stalled_since: None,
                 state: WsState::Open,
             }),
@@ -1454,4 +1468,143 @@ pub(crate) fn self_check_ws_pipelined_after_backpressure() -> bool {
         }
     }
     true
+}
+
+/// Event-stream liveness on the default limits (heartbeat 15 s, idle limit 45 s), with the
+/// time handed to `tick_conn`/`drive_conn` as the reactor does; nothing sleeps. A client that
+/// answers every ping must stay open however busy its channel is, and one that answers nothing
+/// must be asked at 15 s and closed (1001) at 45 s. A quiet channel keeps one `hb` text and one
+/// ping a heartbeat, also for a client that sends pongs unasked.
+pub(crate) fn self_check_ws_liveness() -> Vec<String> {
+    const STEP_MS: u64 = 600;
+    let mut failures = Vec::new();
+    for &(name, busy, answers, unasked) in &[
+        ("quiet channel, client answers pings", false, true, false),
+        ("busy channel, client answers pings", true, true, false),
+        ("quiet channel, client sends unasked pongs", false, false, true),
+        ("busy channel, client sends unasked pongs", true, false, true),
+        ("quiet channel, silent client", false, false, false),
+        ("busy channel, silent client", true, false, false),
+    ] {
+        let router = crate::tests_calls::demo_router_with(crate::push::default_push_config());
+        let hub = router.hub().clone();
+        let app = App { router, state: std::sync::RwLock::new(crate::tests_calls::Laps { laps: Vec::new() }) };
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (stream, peer) = listener.accept().expect("accept");
+        stream.set_nonblocking(true).expect("nonblocking");
+        stream.set_nodelay(true).expect("nodelay");
+        client.set_nonblocking(true).expect("nonblocking");
+        let raw = sys_ok(linux::eventfd2(0, EFD_NONBLOCK | EFD_CLOEXEC)).expect("eventfd");
+        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(raw as RawFd) });
+        let start = Instant::now();
+        let fd = stream.as_raw_fd() as u32;
+        let events = Arc::new(EventStream {
+            preamble: Vec::new(),
+            subscription: Some(hub.subscribe(&[0], Some(hub.cursor())).expect("subscribe")),
+            heartbeat_ms: 15000,
+            write_timeout_ms: 5000,
+            websocket: Some(ws::Upgrade::Accept(Vec::new())),
+            ws_idle_ms: 45000,
+            max_client_frame: 128,
+        });
+        let mut conn = Conn {
+            wake,
+            stream,
+            peer: Some(peer.ip()),
+            fd,
+            interest: EPOLLIN,
+            phase: Phase::Ws(WsConn {
+                events,
+                out: Vec::new(),
+                pos: 0,
+                input: Vec::new(),
+                assembler: Assembler::new(128),
+                max_client_frame: 128,
+                heartbeat: Duration::from_secs(15),
+                idle: Duration::from_secs(45),
+                write_timeout: Duration::from_secs(5),
+                last_sent: start,
+                last_heard: start,
+                last_asked: start,
+                stalled_since: None,
+                state: WsState::Open,
+            }),
+        };
+
+        let (mut at, mut messages) = (0u64, 0usize);
+        let mut pings: Vec<u64> = Vec::new();
+        let mut close: Option<(u64, u16)> = None;
+        let mut wire: Vec<u8> = Vec::new();
+        while at < 180_000 && close.is_none() {
+            at += STEP_MS;
+            let now = start + Duration::from_millis(at);
+            if busy {
+                hub.publish_all(vec![(0, b"{\"count\":1}".to_vec(), b"00".to_vec())]);
+            }
+            if unasked && at % 3000 == 0 {
+                client.write_all(&[0x8a, 0x80, 1, 2, 3, 4]).expect("unasked pong");
+            }
+            // As in `run_until_inner`: a readable socket first, then the timer tick.
+            let ended = drive_conn(&mut conn, EPOLLIN, &app, 1, now)
+                || tick_conn(&mut conn, now)
+                || drive_conn(&mut conn, 0, &app, 1, now);
+            let mut chunk = [0u8; 4096];
+            loop {
+                match client.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => wire.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            // Server frames here are unmasked and shorter than 126 bytes.
+            while wire.len() >= 2 && wire.len() >= 2 + wire[1] as usize {
+                let frame: Vec<u8> = wire.drain(..2 + wire[1] as usize).collect();
+                match frame[0] & 15 {
+                    OP_PING => {
+                        pings.push(at);
+                        if answers {
+                            client.write_all(&[0x8a, 0x80, 1, 2, 3, 4]).expect("pong");
+                        }
+                    }
+                    OP_CLOSE => close = Some((at, u16::from_be_bytes([frame[2], frame[3]]))),
+                    _ => messages += 1,
+                }
+            }
+            if ended && close.is_none() {
+                close = Some((at, 0));
+            }
+        }
+
+        let first = pings.first().copied();
+        let what = format!(
+            "{}: {} messages, {} pings (first at {:?} ms), close {:?} (ms, code)",
+            name, messages, pings.len(), first, close,
+        );
+        if std::env::var("CASCABEL_LIVENESS_TRACE").is_ok() {
+            println!("event stream liveness: {}", what);
+        }
+        if answers || unasked {
+            if close.is_some() {
+                failures.push(format!("event stream liveness: live client closed; {}", what));
+            }
+            // 180 s hold 12 heartbeats; none is due to a client heard every 3 s on a busy channel.
+            let due = if busy && unasked { 0..=0 } else { 11..=13 };
+            if !due.contains(&pings.len()) {
+                failures.push(format!("event stream liveness: {:?} pings expected; {}", due, what));
+            }
+            if !busy && messages != pings.len() {
+                failures.push(format!("event stream liveness: not one ping for each hb text; {}", what));
+            }
+        } else {
+            if !matches!(close, Some((at, 1001)) if (45_000..=45_000 + STEP_MS).contains(&at)) {
+                failures.push(format!("event stream liveness: silent client not closed 1001 at 45 s; {}", what));
+            }
+            if !first.is_some_and(|at| (15_000..=15_000 + STEP_MS).contains(&at)) {
+                failures.push(format!("event stream liveness: silent client not pinged at 15 s; {}", what));
+            }
+        }
+    }
+    failures
 }

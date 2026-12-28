@@ -158,6 +158,13 @@ the reactor via eventfd. No two callbacks run concurrently for one peer.
 Messages already buffered resume after the previous reply has flushed.
 A saturated queue or worker deadline closes the peer with 1011. The
 five-second admission deadline and configured idle limit still apply.
+While a callback is queued or running the reactor neither reads from nor
+pings its peer, so a pong waits until the callback is done and the idle limit
+can close a live client meanwhile. Keep `ws_idle_ms` above `heartbeat_ms` plus
+three times the longest job, counting its wait for a worker. The parser and the
+handler of one client message run in the same job. A notification can follow a
+client message without a read or ping between them, so the pong may be read
+only after a third job.
 
 `PushConfig::max_subscribers` governs HTTP Upgrade connection admission
 (returning HTTP 503 before a WebSocket session begins). After upgrade,
@@ -225,6 +232,9 @@ reads over private payloads rendered in advance.
 A pending operation finishes before the next one begins. A peer can queue
 16 signals in FIFO order. When both are available the reactor alternates
 notifications with client frames. Only inbound frames renew client activity.
+A client that only listens is pinged once it has not been heard for
+`heartbeat_ms`, also while notifications keep the connection busy, and its
+pong counts as activity.
 The first queued notice wakes the owning reactor, including across threads.
 A stale handle returns Closed, and TooLarge leaves the queue unchanged.
 Full is terminal and requests a 1011 close after outstanding work or output.
@@ -457,7 +467,7 @@ holding locks across I/O:
 | WebSocket inbound frame exceeds stream's `max_client_frame` (default `4096` B) | Close `1009` (Message Too Big); input buffer cleared immediately on header parse | No (close) |
 | WebSocket protocol error / invalid UTF-8 / malformed frame | Close `1002` / `1007` (from proved `cascabel_ws`) | No (close) |
 | WebSocket client data message on `/_cascabel/events` (control frames only) | Close `1008` (Policy Violation) | No (close) |
-| WebSocket client sends nothing for `ws_idle_ms` | Close `1001` (Going Away) | No (close) |
+| WebSocket client sends nothing, not even a pong, for `ws_idle_ms` (default 45 s). It is pinged when the server has sent nothing for `heartbeat_ms` (default 15 s), and also when the client has not been heard for `heartbeat_ms`, however busy the stream is | Close `1001` (Going Away) | No (close) |
 | In-band handshake refusal (`stale` or `denied`) | SSE: `retry: 2000` + `event: stale\|denied` + EOF; WS: text `event: stale\|denied` + close `1008` | No (close) |
 | `Outbox::end_streams` (revocation / logout / kick) | Removes subscriber immediately (frees slot), clears queued frames (even if full or lagged), emits single terminal `resync` at post-write `epoch.seq` (no private payload), then SSE EOF / WS close `1000` | No (close) |
 | `Hub::unsubscribe(id)` | Removes subscriber immediately, preserves queued frames (even if full at `queue_events`), appends terminal `hb` at safe cursor, then SSE EOF / WS close `1000` | No (close) |

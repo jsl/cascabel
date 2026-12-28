@@ -233,6 +233,17 @@ pub fn self_check() -> Vec<String> {
     duplex_checks(&mut c);
     ws_frame_limit_checks(&mut c);
     c.ok("reactor ws pipelined frame after SUB_OUT_CAP drain", crate::reactor::self_check_ws_pipelined_after_backpressure());
+    // Liveness: on the default limits with a stepped clock, then on real sockets.
+    for (name, failures) in [
+        ("duplex liveness", crate::duplex::self_check_liveness()),
+        ("event stream liveness", crate::reactor::self_check_ws_liveness()),
+        ("live liveness", crate::tests_ws_liveness::self_check()),
+    ] {
+        c.ok(name, failures.is_empty());
+        for failure in &failures {
+            c.ok(failure, false);
+        }
+    }
     let mut out = c.failures;
     out.push(format!("#count {}", c.run));
     out
