@@ -17,7 +17,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     "$tls/scripts/build.sh" tls_client_check
 fi
 
-pki=$OUT/tls/client-test-certs
+. "$tls/scripts/own-folder.sh"
+new_folder "$OUT/tls/client-test-certs.XXXXXX"; pki=$folder; trap 'drop_folder "$folder_fd" "$pki"' EXIT
 "$tls/scripts/make-certs.sh" "$pki" >/dev/null
 "$OUT/tls_client_check" \
     "$pki/ca.pem" \

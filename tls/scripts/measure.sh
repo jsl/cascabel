@@ -2,14 +2,17 @@
 # Rough local measurements of the TLS building block (docs/tls.md, "Measurements"): binary sizes
 # with and without TLS, the crates linked and their versions, the size of our wrapper, handshake
 # latency and transfer speed against hello_tls on 127.0.0.1. Run after test-hello-tls.sh (it
-# reuses $OUT/hello, $OUT/hello_tls and the PKI). Stops the server it starts, by PID.
+# reuses $OUT/hello and $OUT/hello_tls). Makes its own certificates and removes them. Stops the server it
+# starts, by PID.
 #
 # Usage: tls/scripts/measure.sh [PORT]   (default 4713)
 set -uo pipefail
 tls=$(cd "$(dirname "$0")/.." && pwd)
 port=${1:-4713}
 OUT=${OUT:-${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/tls/build}
-pki=$OUT/tls/test-certs
+. "$tls/scripts/own-folder.sh"
+new_folder "$OUT/tls/measure-certs.XXXXXX" || exit 1; pki=$folder; trap 'drop_folder "$folder_fd" "$pki"' EXIT
+"$tls/scripts/make-certs.sh" "$pki" >/dev/null || { echo "measure: make-certs.sh failed" >&2; exit 1; }
 cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
 
 echo "== sizes (bytes)"
@@ -32,7 +35,7 @@ echo "unsafe in the wrapper: $(grep -c 'unsafe' "$tls/rust/src/lib.rs") mentions
 if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then echo "port $port is in use"; exit 2; fi
 PORT=$port "$OUT/hello_tls" "$pki/chain.pem" "$pki/key.pem" >"$OUT/tls/measure.log" 2>&1 &
 pid=$!
-trap 'kill $pid 2>/dev/null || true' EXIT
+trap 'kill $pid 2>/dev/null || true; drop_folder "$folder_fd" "$pki"' EXIT
 for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
 resolve=(--resolve "localhost:$port:127.0.0.1")
 base=https://localhost:$port
@@ -54,4 +57,4 @@ done | awk '{b += $1; w += ($4 - $2); t += ($4 - $3)} END {printf "%.0f MiB: who
 
 kill $pid 2>/dev/null
 wait $pid 2>/dev/null
-trap - EXIT
+trap 'drop_folder "$folder_fd" "$pki"' EXIT
