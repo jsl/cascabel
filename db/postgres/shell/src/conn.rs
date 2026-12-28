@@ -53,9 +53,16 @@ const RELEASE: &str = "RELEASE SAVEPOINT cascabel_statement";
 const UNDO_STATEMENT: &str = "ROLLBACK TO SAVEPOINT cascabel_statement; RELEASE SAVEPOINT cascabel_statement";
 const COMMIT: &str = "COMMIT";
 const ROLLBACK: &str = "ROLLBACK";
+const DISCARD_ALL: &str = "DISCARD ALL";
+/// The most a reset between two uses may take (less if the read timeout is shorter). It runs where a
+/// lease is dropped, so a server that has stopped answering must not hold that thread for long.
+const RESET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const SET_SEARCH_PATH: &str = "SELECT pg_catalog.set_config('search_path', $1, false)";
 const SET_LOCK_TIMEOUT: &str = "SELECT pg_catalog.set_config('lock_timeout', $1, false)";
 const SET_READ_ONLY: &str = "SELECT pg_catalog.set_config('default_transaction_read_only', 'on', false)";
+/// Not a setting made here, but part of what a reset must leave as it was: the server may start a session in
+/// another role than the login (`ALTER ROLE .. SET role`), and before 16.5 `DISCARD ALL` does not go back to it.
+const CURRENT_USER: &str = "SELECT current_user::pg_catalog.text";
 
 /// A PostgreSQL database schema. Each `connect` opens a new, independent connection.
 pub struct PgBackend {
@@ -70,6 +77,10 @@ pub struct PgConn {
     tx: Option<TxMode>,
     schema_name: String,
     key: i64,
+    /// Every setting made when the session was opened, then the question for the current user; and what
+    /// the server reported for each.
+    settings: Vec<Step>,
+    reported: Vec<StepOut>,
     /// Set whenever a commit/rollback fails, returns an unexpected status, or is explicitly
     /// invalidated; a tainted connection is never returned to a `PgPool`.
     tainted: bool,
@@ -146,6 +157,16 @@ fn types_of(params: &[Value]) -> Vec<u32> {
     params.iter().map(|v| param_type(v, 0)).collect()
 }
 
+/// Whether each setting, and the current user, was reported, once, with the same value as when the session
+/// was opened.
+fn same_settings(opened: &[StepOut], now: &[StepOut]) -> bool {
+    opened.len() == now.len()
+        && opened.iter().zip(now.iter()).all(|(a, b)| match (a.rows.as_slice(), b.rows.as_slice()) {
+            ([x], [y]) => matches!((x.as_slice(), y.as_slice()), ([Value::Text(v)], [Value::Text(w)]) if v == w),
+            _ => false,
+        })
+}
+
 /// How the outcome of `execute` is read from its results.
 enum Kind {
     Insert,
@@ -177,6 +198,8 @@ impl PgConn {
             tx: None,
             schema_name: config.schema.clone(),
             key: lock_key(&config.schema),
+            settings: Vec::new(),
+            reported: Vec::new(),
             tainted: false,
         };
         let mut quoted = String::from("\"");
@@ -191,7 +214,9 @@ impl PgConn {
         if mode == OpenMode::ReadOnly {
             setup.push(Step::fixed(SET_READ_ONLY));
         }
-        conn.run(&setup, "")?;
+        setup.push(Step::fixed(CURRENT_USER));
+        conn.reported = conn.run(&setup, "")?;
+        conn.settings = setup;
         if create && mode == OpenMode::ReadWrite {
             conn.ensure_schema()?;
         }
@@ -524,32 +549,41 @@ impl PgConn {
         }
     }
 
-    /// Best-effort rollback of an open or aborted transaction before returning a connection
-    /// to a pool. Marks the connection tainted if rollback fails or does not leave the
-    /// session idle (`ReadyForQuery` `'I'`).
-    pub(crate) fn reset_for_pool(&mut self) {
-        let pre = pool_policy::reuse_disposition(
-            self.wire.status,
-            self.tx.is_some(),
-            self.tainted,
-            self.wire.is_broken(),
-            false,
-            true,
-            true,
-        );
-        if pre != ReuseAction::RollbackThenRecheck {
-            return;
-        }
+    /// Clears what the last use left in the session, as far as `DISCARD ALL` does: an open or failed
+    /// transaction, then everything `DISCARD ALL` ends (settings made at session level, the
+    /// role, temporary tables, `LISTEN`, session-level advisory locks, prepared statements, cursors), and
+    /// then makes the settings of `open_session` again, which `DISCARD ALL` clears too. The current user must
+    /// be the one the session was opened with.
+    ///
+    /// The name of a custom setting (`app.tenant`) stays, with an empty value: PostgreSQL has no command
+    /// that removes it. Other state stays too: USAGE.md, "What the reset leaves", which is not complete.
+    ///
+    /// One write and one round trip, within `RESET_TIMEOUT` and before `by`. The server must confirm each part
+    /// (`pool_policy::session_reset_disposition`). Otherwise the connection is closed, so no pool can
+    /// use it again.
+    pub(crate) fn clear_session(&mut self, by: Option<std::time::Instant>) -> Result<(), DbError> {
+        let commands: &[&str] =
+            if self.tx.is_some() || self.wire.status != b'I' { &[ROLLBACK, DISCARD_ALL] } else { &[DISCARD_ALL] };
         self.tx = None;
-        match self.wire.simple(ROLLBACK) {
-            Ok(_)
-                if pool_policy::is_idle_clean(
-                    self.wire.status,
-                    false,
-                    self.tainted,
-                    self.wire.is_broken(),
-                ) => {}
-            _ => self.tainted = true,
+        let limit = std::time::Instant::now() + RESET_TIMEOUT.min(self.wire.read_timeout());
+        let deadline = by.map_or(limit, |by| by.min(limit));
+        let (commands_confirmed, settings_confirmed) =
+            match self.wire.commands_then_pipeline(commands, &self.settings, deadline) {
+                Ok((confirmed, outs)) => (confirmed, same_settings(&self.reported, &outs)),
+                Err(_) => (false, false),
+            };
+        match pool_policy::session_reset_disposition(
+            commands_confirmed,
+            settings_confirmed,
+            self.wire.status,
+            self.wire.is_broken(),
+        ) {
+            ReuseAction::Reuse => Ok(()),
+            _ => {
+                self.tainted = true;
+                self.wire.close();
+                Err(DbError::Io("the session could not be reset for its next use; closed".to_string()))
+            }
         }
     }
 
@@ -906,6 +940,10 @@ impl Connection for PgConn {
     /// refused, such as a constraint, leaves an idle session that works.
     fn is_broken(&self) -> bool {
         self.wire.is_broken() || (self.tx.is_none() && self.wire.status != b'I')
+    }
+
+    fn reset_session(&mut self) -> Result<(), DbError> {
+        self.clear_session(None)
     }
 }
 

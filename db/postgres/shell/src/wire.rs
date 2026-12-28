@@ -131,6 +131,35 @@ fn remaining_until(deadline: Instant) -> Result<Duration, DbError> {
     }
 }
 
+fn encode_query(sql: &str) -> Result<Vec<u8>, PipeError> {
+    match frame::query(sql) {
+        Ok(b) => Ok(b),
+        Err(e) => Err(PipeError::Db(DbError::Misuse(format!("cannot encode Query: {}", e.code())))),
+    }
+}
+
+/// Parse, Bind, Describe portal and Execute for each step, and one Sync.
+fn encode_pipeline(steps: &[Step]) -> Result<Vec<u8>, PipeError> {
+    let mut out: Vec<u8> = Vec::new();
+    for s in steps.iter() {
+        let parse = match frame::parse(&s.sql, &s.types) {
+            Ok(b) => b,
+            Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Parse: {}", e.code())))),
+        };
+        let params: Vec<Option<Vec<u8>>> = s.params.iter().map(encode_param).collect();
+        let bind = match frame::bind(&params) {
+            Ok(b) => b,
+            Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Bind: {}", e.code())))),
+        };
+        out.extend_from_slice(&parse);
+        out.extend_from_slice(&bind);
+        out.extend_from_slice(&frame::describe_portal());
+        out.extend_from_slice(&frame::execute());
+    }
+    out.extend_from_slice(&frame::sync());
+    Ok(out)
+}
+
 impl Wire {
     /// Connects, authenticates and waits for the first ReadyForQuery.
     pub fn open(config: &PgConfig, addrs: &[SocketAddr]) -> Result<Wire, DbError> {
@@ -316,6 +345,10 @@ impl Wire {
 
     pub fn is_broken(&self) -> bool {
         self.broken
+    }
+
+    pub fn read_timeout(&self) -> Duration {
+        self.read_timeout
     }
 
     fn fail(&mut self, e: DbError) -> DbError {
@@ -584,9 +617,48 @@ impl Wire {
         steps: &[Step],
         deadline: Instant,
     ) -> Result<Vec<StepOut>, PipeError> {
+        self.bounded(deadline, |wire| wire.pipeline(steps))
+    }
+
+    /// Runs `commands` (each a simple Query of its own) and then `steps` (one pipeline), all sent in one
+    /// write, strictly bounded by `deadline`. The flag is true only if every command was answered with
+    /// exactly its own text as the one command tag, and left the session idle. After an error some
+    /// replies may be unread: the caller must close the connection.
+    pub fn commands_then_pipeline(
+        &mut self,
+        commands: &[&str],
+        steps: &[Step],
+        deadline: Instant,
+    ) -> Result<(bool, Vec<StepOut>), PipeError> {
+        let mut out: Vec<u8> = Vec::new();
+        for sql in commands.iter() {
+            out.extend_from_slice(&encode_query(sql)?);
+        }
+        out.extend_from_slice(&encode_pipeline(steps)?);
+        self.bounded(deadline, |wire| {
+            wire.arm();
+            if let Err(e) = wire.send(&out) {
+                return Err(PipeError::Db(e));
+            }
+            let mut confirmed = true;
+            for sql in commands.iter() {
+                let tags = wire.read_tags()?;
+                confirmed = confirmed && tags.len() == 1 && tags[0] == *sql && wire.status == b'I';
+            }
+            let outs = wire.read_results(steps.len(), &[], None)?;
+            Ok((confirmed, outs))
+        })
+    }
+
+    /// Runs `call` with `deadline` over all its reads and writes, as `pipeline_with_deadline` says.
+    fn bounded<T>(
+        &mut self,
+        deadline: Instant,
+        call: impl FnOnce(&mut Wire) -> Result<T, PipeError>,
+    ) -> Result<T, PipeError> {
         let prev = self.open_deadline;
         self.open_deadline = Some(deadline);
-        let res = self.pipeline(steps);
+        let res = call(self);
         self.open_deadline = prev;
         if res.is_ok() && !self.broken {
             self.deadline = Instant::now() + self.read_timeout;
@@ -606,23 +678,7 @@ impl Wire {
     pub(crate) fn pipeline_bounded(
         &mut self, steps: &[Step], types: &[(u32, bool)], budget: Option<&mut RowBudget>,
     ) -> Result<Vec<StepOut>, PipeError> {
-        let mut out: Vec<u8> = Vec::new();
-        for s in steps.iter() {
-            let parse = match frame::parse(&s.sql, &s.types) {
-                Ok(b) => b,
-                Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Parse: {}", e.code())))),
-            };
-            let params: Vec<Option<Vec<u8>>> = s.params.iter().map(encode_param).collect();
-            let bind = match frame::bind(&params) {
-                Ok(b) => b,
-                Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Bind: {}", e.code())))),
-            };
-            out.extend_from_slice(&parse);
-            out.extend_from_slice(&bind);
-            out.extend_from_slice(&frame::describe_portal());
-            out.extend_from_slice(&frame::execute());
-        }
-        out.extend_from_slice(&frame::sync());
+        let out = encode_pipeline(steps)?;
         self.arm();
         if let Err(e) = self.send(&out) {
             return Err(PipeError::Db(e));
@@ -756,14 +812,16 @@ impl Wire {
 
     /// One fixed transaction-control text through the simple Query protocol; the command tags.
     pub fn simple(&mut self, sql: &str) -> Result<Vec<String>, PipeError> {
-        let msg = match frame::query(sql) {
-            Ok(b) => b,
-            Err(e) => return Err(PipeError::Db(DbError::Misuse(format!("cannot encode Query: {}", e.code())))),
-        };
+        let msg = encode_query(sql)?;
         self.arm();
         if let Err(e) = self.send(&msg) {
             return Err(PipeError::Db(e));
         }
+        self.read_tags()
+    }
+
+    /// The reply to one simple Query, to ReadyForQuery: its command tags.
+    fn read_tags(&mut self) -> Result<Vec<String>, PipeError> {
         let mut tags: Vec<String> = Vec::new();
         let mut failed: Option<(usize, ErrorFields)> = None;
         loop {

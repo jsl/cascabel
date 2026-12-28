@@ -330,11 +330,12 @@ impl PoolInner {
         self.write.shutdown();
     }
 
-    fn release(&self, mode: OpenMode, mut conn: PgConn) {
+    fn release(&self, mode: OpenMode, mut conn: PgConn, reset_by: Option<Instant>) {
         let sub = self.sub(mode);
-        // Roll back any open or failed transaction outside the lock when the proved reuse
-        // policy asks for RollbackThenRecheck (eligible, healthy, not closed, TTL > 0, but
-        // still inside a transaction or not at ReadyForQuery 'I').
+        // A session that the proved reuse policy would keep, now or after a rollback, is cleared first,
+        // outside the lock, of what this lease left in it and `DISCARD ALL` ends. It still counts as
+        // active meanwhile. If the server does not confirm the reset, the connection comes back closed
+        // and the policy discards it below.
         let pre = reuse_disposition(
             conn.wire_status(),
             conn.in_transaction(),
@@ -344,8 +345,8 @@ impl PoolInner {
             conn.mode() == sub.mode,
             sub.max_idle > Duration::ZERO,
         );
-        if pre == ReuseAction::RollbackThenRecheck {
-            conn.reset_for_pool();
+        if pre != ReuseAction::Discard {
+            let _ = conn.clear_session(reset_by);
         }
         let discard = {
             let mut state = lock_unpoisoned(&sub.state);
@@ -444,6 +445,8 @@ pub(crate) struct PgLease {
     inner: Arc<PoolInner>,
     mode: OpenMode,
     conn: Option<PgConn>,
+    /// When the reset on return must have ended, if the call that holds the lease has a deadline.
+    reset_by: Option<Instant>,
 }
 
 impl PgLease {
@@ -479,7 +482,7 @@ impl PgLease {
 impl Drop for PgLease {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.inner.release(self.mode, conn);
+            self.inner.release(self.mode, conn, self.reset_by);
         }
     }
 }
@@ -561,13 +564,14 @@ impl PgPool {
 
     /// Bounded read-only readiness probe (`SELECT 1`) on the `ReadOnly` sub-pool under one
     /// deadline (`acquire_timeout_ms`). Never sends or replays logical writes. Discards the
-    /// session on failure; returns a clean idle session to the pool on success.
+    /// session on failure; returns a clean idle session to the pool on success. The deadline covers
+    /// the reset of the session too: if only that is late, the probe succeeds and the session is closed.
     pub fn probe(&self) -> Result<(), DbError> {
         self.probe_with_timeout_opt(None)
     }
 
     /// Bounded read-only readiness probe (`SELECT 1`) on the `ReadOnly` sub-pool under one
-    /// explicit deadline (`timeout_ms`, in `1..=3600000`).
+    /// explicit deadline (`timeout_ms`, in `1..=3600000`), as `probe`.
     pub fn probe_with_timeout(&self, timeout_ms: u64) -> Result<(), DbError> {
         if timeout_ms == 0 || timeout_ms > MAX_ACQUIRE_TIMEOUT_MS {
             return Err(DbError::Misuse("probe timeout_ms must be between 1 and 3600000".to_string()));
@@ -582,6 +586,7 @@ impl PgPool {
         };
         let deadline = Instant::now().checked_add(timeout);
         let (mut lease, already_probed) = self.acquire_inner(OpenMode::ReadOnly, Some(deadline))?;
+        lease.reset_by = deadline;
         if !already_probed {
             lease.conn().probe_idle(deadline)?;
         }
@@ -831,7 +836,7 @@ impl PgPool {
 
             match slot {
                 Slot::Reused(conn) => {
-                    return Ok((PgLease { inner, mode, conn: Some(conn) }, false));
+                    return Ok((PgLease { inner, mode, conn: Some(conn), reset_by: None }, false));
                 }
                 Slot::ValidateIdle(mut conn) => {
                     let mut retry = false;
@@ -949,7 +954,7 @@ impl PgPool {
                         continue;
                     }
                     let conn = outcome?.expect("non-retry Ok returns validated connection");
-                    return Ok((PgLease { inner, mode, conn: Some(conn) }, true));
+                    return Ok((PgLease { inner, mode, conn: Some(conn), reset_by: None }, true));
                 }
                 Slot::NeedOpen => {
                     let res: Result<PgConn, DbError> = {
@@ -1041,7 +1046,7 @@ impl PgPool {
                         drop(to_drop);
                         r
                     };
-                    return Ok((PgLease { inner, mode, conn: Some(res?) }, false));
+                    return Ok((PgLease { inner, mode, conn: Some(res?), reset_by: None }, false));
                 }
             }
         }

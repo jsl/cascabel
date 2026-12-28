@@ -45,6 +45,7 @@ mod pool_checks;
 mod render_drift;
 mod rollback;
 mod select_order;
+mod session_reset;
 
 fn s(t: &str) -> String {
     t.to_string()
@@ -894,6 +895,15 @@ fn live(c: &mut Checks) -> bool {
     let mut pl = Checks::new("pool_live");
     pool_checks::live_checks(&mut pl);
     c.absorb(pl);
+    match live_backend("reset", 500) {
+        Some(pg) => {
+            let mut sr = Checks::new("session_reset");
+            session_reset::live_checks(&mut sr, &pg);
+            c.absorb(sr);
+            finish(c, &pg, "session reset");
+        }
+        None => c.fail(s("live: session reset backend")),
+    }
     true
 }
 

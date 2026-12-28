@@ -67,6 +67,13 @@ let w: Db<_> = db.split();                                       // another writ
   - Opening the PostgreSQL writer creates the schema if it is missing, on a reconnect too.
   - `is_broken` defaults to `false`. A backend that does not implement it, such as SQLite, is
     never reconnected.
+- **Reset between jobs.** After each job on a working connection the worker calls
+  `Connection::reset_session()`, which clears the session state that the backend can clear (for
+  PostgreSQL, what `DISCARD ALL` ends; `db/postgres/USAGE.md` says what is known to stay and what it costs). The
+  caller already has its answer. If the reset fails, the connection is dropped and the next job opens a
+  new one at once. The default does nothing; the PostgreSQL backend implements it (one round trip).
+  The last job is followed by a reset too, so `shutdown()` can take up to 2 s longer when a PostgreSQL server
+  has stopped answering (the workers wait at the same time, not one after the other).
 - **Deadlock (documented, not detected):** calling `db.transaction` (or waiting on a write ticket)
   from inside a transaction closure on the same `Db` deadlocks, because the single writer is busy
   running the closure. The same holds for reads when every reader is busy.
@@ -139,7 +146,7 @@ These tokio ideas are not used:
 | `scripts/integration-unproved.sh [RATTLE] [CHECKOUT] [OUT]` | **Real Rattle**, unproved. It builds and runs `integration/src/main.rs` over `../sqlite`'s `MemBackend`, compiled from its source as it stands. |
 | `scripts/proxy_strip.py SRC OUT` | The section-8 stripper. This crate is all `.rs`, so for this crate it only copies the files. |
 
-The self-check (`src/selfcheck.rs`, 149 checks) uses a scripted fake backend. The fake can return
+The self-check (`src/selfcheck.rs`, 152 checks) uses a scripted fake backend. The fake can return
 `Busy` a set number of times at `begin(Write)`, at `begin(Read)` or at commit, or on every k-th
 write begin. It has WAL-like snapshots and a single-writer rule. The checks cover:
 - queue FIFO order, bounds, close and drain, with 4 producers and 3 consumers checked by sum and
@@ -157,6 +164,8 @@ write begin. It has WAL-like snapshots and a single-writer rule. The checks cove
   the last handle closes every connection, and shutdown can be called from inside a job;
 - lost sessions: after a commit whose reply is lost, mid-work, while idle, and with the server
   unreachable; recovery, no reruns, no duplicate rows, spaced attempts and prompt shutdown;
+- the session reset: once after each job, outside a transaction; a refused one fails no job, and its
+  session is never used again;
 - a stress run: 8 threads × 60 mixed operations over 4 readers, with every 7th write begin `Busy`,
   checked by the final count, distinct names and the transaction counter.
 

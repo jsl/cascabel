@@ -42,6 +42,18 @@ statement builders end without a panic. Tested only (`tests/row_change.rs`): the
 catalog check of the table in the shell, that the shell folds `still_exact` over all changes and rolls
 back, and the outcomes. Trusted: the catalog and the number of rows that PostgreSQL reports.
 
+## Session reset between two uses (2026-12-28)
+
+Nothing is proved. `pool_policy::session_reset_disposition` has no contract. Tested only: the decision over
+all its inputs; wrong, missing or late confirmations of parts of the reset, not of every combination, with a
+fake server (`tests/pool_checks.rs`); that the limit of a reset does not stay on a session that then sits idle
+for longer, and that the pool's lock is free during a reset (the same file); and the state that a trigger or a view leaves
+in a session, live (`tests/session_reset.rs`). Not tested: that `Wire::bounded` gives the socket its ordinary
+read and write timeouts back after a reset (the review's mutation that leaves them out passes the self-check), and
+a login with a default role on a real server. Trusted: that `DISCARD ALL` does what PostgreSQL documents.
+
+The run in `status.json` had no PostgreSQL server with TLS: its `tls_checks` are the checks against fake servers only.
+
 ## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
 
 `bazel build //db/postgres:db_postgres_wire` (Rattle `3237c149`, 0 axioms, 0 holes) proves

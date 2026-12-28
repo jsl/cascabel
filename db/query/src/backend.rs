@@ -51,4 +51,18 @@ pub trait Connection: Send + 'static {
     fn is_broken(&self) -> bool {
         false
     }
+    /// Called by a pool after each unit of work, outside a transaction, on a connection that is not
+    /// broken: clears the session state that the backend can clear (on PostgreSQL, what `DISCARD ALL` ends:
+    /// settings, the role, temporary tables, session-level locks and more). After an error the pool must
+    /// drop the connection and never use it again. It may block, for a short bounded time.
+    ///
+    /// This is not the same as a new connection, and other state may stay. On PostgreSQL a custom setting
+    /// (`app.tenant`) that was set once reads as an empty text afterwards, not as NULL, and as no error
+    /// where a new session gives one (db/postgres/USAGE.md names more that stays; its list is not complete).
+    ///
+    /// The default does nothing: it is only for a backend whose connections hold no such state. A
+    /// connection that wraps another one MUST forward this call; with the default it turns the reset off.
+    fn reset_session(&mut self) -> Result<(), DbError> {
+        Ok(())
+    }
 }
