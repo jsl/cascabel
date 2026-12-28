@@ -3,7 +3,7 @@
 The trusted browser half of Cascabel's Wasm islands (`../WASM-DESIGN.md` §2.2–2.3, §5, §6, §7,
 §9.3, §10), and the server code that serves it.
 
-- `src/shim.js` is the shim, 140 lines. It loads each island's module, instantiates it with an
+- `src/shim.js` is the shim, 200 lines today. It loads each island's module, instantiates it with an
   **empty import object**, writes messages into the module's IN region (§5.2) and applies the
   command stream (§6) to the DOM. It does no arithmetic on model data and no diffing.
   - On any error it is **fail-stop**: the island stops with one logged error, and the server
@@ -27,13 +27,19 @@ The trusted browser half of Cascabel's Wasm islands (`../WASM-DESIGN.md` §2.2�
 
 ## Status (honest)
 
-**Unproved builds only. No theorem covers anything here.** Every Rattle build was
-`rattle build --unproved` with the real compiler (`$RATTLE_CHECKOUT/build/rattle`). The
+**No theorem covers `shim.js` or the behaviour of `src/lib.rs`.** Every Rattle build in the runs below
+was `rattle build --unproved` with the real compiler (`$RATTLE_CHECKOUT/build/rattle`). The later
+release run lists `//client/shim:*` as proved ([guarantees.md](../../docs/guarantees.md)): for this
+Rust-dialect code that means memory safety and that each call meets its callee's `requires`. The
 AnTT file `specs/Shim.antt` is a statement checked by its examples. It is **not** a proof
 about `shim.js`.
 
 `./check-with-rattle.sh` runs everything below in about 5 s. `BROWSER=1` adds Chromium. The
-last full run (`BROWSER=1`, 2026-12-18) passed every stage:
+last full run on record (`BROWSER=1`, 2026-12-18) passed every stage. It was of an earlier shim, of 140
+lines, and the numbers in this list are that run's. No full run is recorded for today's shim, which has
+200 lines: 137 outside the reserved-ops blocks (CALL/RELOAD/LISTEN) and 63 in them. For it, only
+stages 1 to 4 were run again (2026-12-28, Node 22.23.2); they passed, with 78 unit checks and 21 of 21
+mutants caught.
 
 1. **Budget** (`test/budget.js`). The shim is 140 lines with at most 100 columns; the limit is
    140 lines without CALL/RELOAD/LISTEN and 200 in all.
@@ -83,8 +89,8 @@ last full run (`BROWSER=1`, 2026-12-18) passed every stage:
    - `/plain` (the default CSP, **without `'wasm-unsafe-eval'`**): both islands stay inert, as
      server-rendered, with exactly one `CompileError` logged per island.
 
-Bazel: `BUILD.bazel` (and `../../examples/stopwatch_wasm/BUILD.bazel`) are written but **have never
-been run**.
+Bazel: the run above did not use it. [guarantees.md](../../docs/guarantees.md) records the later release
+run of `//client/shim:*`, and does not name `//examples/stopwatch_wasm`.
 
 ## Still to do outside this crate
 
@@ -96,8 +102,8 @@ been run**.
 
 ## Deviations from WASM-DESIGN.md
 
-- **CALL / RELOAD / LISTEN / UNLISTEN (ops 18–21) are not implemented** (cut first, as allowed).
-  The shim treats them as unknown ops, which is fail-stop. That is tested.
+- **CALL / RELOAD / LISTEN / UNLISTEN (ops 18–21)** were cut at first, as allowed. `shim.js` now has
+  code for them in its reserved-ops blocks. An unknown op is still fail-stop.
 - One logged error **per island**, not one per page, when a module cannot load. For example,
   `/plain` logs two errors.
 - When a flag attribute is toggled off and then on again, it moves to the end of the attribute

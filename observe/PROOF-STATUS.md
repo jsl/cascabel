@@ -19,6 +19,12 @@ ERROR: .../json/BUILD.bazel:7:15: Checking the theorem of //json:cascabel_json f
 VERDICT: proved (own checks; build blocked upstream by cascabel_json)
 ```
 
+**Update.** The block described below is gone: `//json:cascabel_json` is proved
+([json/PROOF-STATUS.md](../json/PROOF-STATUS.md)), and the recorded release run lists `//observe:*` as
+proved ([docs/guarantees.md](../docs/guarantees.md)). `status.json` still holds the older result,
+`blocked`, until `tools/agent/check observe --planted --write-status` writes it again. The rest of this
+section describes the run of 2026-12-18.
+
 **Read this before quoting the verdict.** `bazel build //observe:cascabel_observe` exits 1,
 and the only failed action is **cascabel_json's own theorem**: its `decode`/`decode_with`
 `accepted`/`rejected` clauses are open upstream (`json/PROOF-STATUS.md`), and building any crate

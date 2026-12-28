@@ -31,7 +31,7 @@ tested configurations and open proof obligations.
 | **Typed routes** | Declared once; registration and links both derive from the declaration, so links cannot go dead. |
 | **Read and write handlers** | Read handlers receive `&S`. Write handlers receive `&mut S`. Secure routes also check request authority. |
 | **Procedures and push channels** | Declared once; the server handler, client call and wire codec all come from the declaration. Push runs over WebSockets. |
-| **Client islands** | Written as Rattle values and compiled. No hand-written application JavaScript. Two backends: JavaScript, and WebAssembly modules with no imports run by a fixed 140-line shim, so the client can be proved. |
+| **Client islands** | Written as Rattle values and compiled. No hand-written application JavaScript. Two backends: JavaScript, and WebAssembly modules with no imports run by a fixed 200-line shim, so the client can be proved. |
 | **Persistence** ([`db/`](db/README.md)) | Entity declarations drive tables, constraints, validation and form codecs. The query layer binds parameters. |
 | **JSON** | A hardened decoder: iterative, depth-bounded and total. |
 | **Access control and configuration** ([doc](docs/access-control.md)) | A policy, the route registrations and the settings are declarations a reviewer reads as tables. A secure router has no unguarded registration; handlers get proof-carrying `Allowed` evidence; tenant rows, events and signed session cookies follow from it; missing secrets stop start-up. |

@@ -15,7 +15,7 @@
 //
 // The library was compiled with overflow checks and debug assertions, so any overflow or
 // out-of-bounds index (which, in Rattle, a proof would have to rule out) panics here.
-// It cannot check linearity: rustc lets any value drop. See ../README.md.
+// It cannot check linearity: rustc lets any value drop. See ../DEVELOPMENT.md.
 
 use cascabel_json::*;
 

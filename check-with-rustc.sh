@@ -19,7 +19,7 @@
 #
 # It says nothing about Rattle's own rules (linearity, #[total], proofs). The
 # AnTT specs are checked by client/expr/check-with-rustc.sh,
-# client/js/check-specs.sh and the antt projects described in json/README.md.
+# client/js/check-specs.sh and the antt projects described in json/DEVELOPMENT.md.
 #
 #   OUT=/some/scratch/dir ./check-with-rustc.sh
 #   NODE=/path/to/node   (default node; skipped if absent)

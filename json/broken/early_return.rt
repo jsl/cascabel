@@ -23,7 +23,7 @@
 // at `return Err(..)` in `too_deep` (value: `stack`), at the closing `}` of the match in
 // `close_array` (value: `stack.pop()`, the `Option<Frame>` that `Some(_)` dropped), and at
 // `return Err(..)` in `add_item` (value: `top`). The fixed form of each compiles. The rustc
-// proxy ACCEPTS this file (see ../README.md): rustc lets any value drop, which is exactly
+// proxy ACCEPTS this file (see ../DEVELOPMENT.md): rustc lets any value drop, which is exactly
 // the gap that Rattle's linear types close. Full output: ../RATTLE-COMPILE.md.
 //
 // `Stack` is `pub` only because Rattle makes a private type in a public signature a hard

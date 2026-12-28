@@ -36,7 +36,7 @@ python3 tools/contracts/lock.py json && python3 tools/contracts/lock.py json --c
 scripts/proof-module.sh $CASCABEL_SCRATCH/proofs/json/mod        # symlinks src/ specs/ proofs/
 cd $CASCABEL_SCRATCH/proofs/json/mod
 bazel run //:cascabel_json.dev -- --threads 8   # trial: lists open goals
-bazel build //:cascabel_json                    # real check (fails: see above)
+bazel build //:cascabel_json                    # real check (see Verdict above)
 
 scripts/safety-module.sh $CASCABEL_SCRATCH/proofs/json/safety    # copy + strip.py + demo
 cd $CASCABEL_SCRATCH/proofs/json/safety
@@ -49,7 +49,7 @@ RATTLE=$RATTLE_CHECKOUT/build/rattle OUT=$CASCABEL_SCRATCH/proofs/json/rattle-un
 
 Logs are in `$CASCABEL_SCRATCH/proofs/json/logs/`:
 - `dev57.out`: the last full trial.
-- `build2.log`: the failing crate build.
+- `build2.log`: an earlier crate build that failed, from before the last goals were closed.
 - `safety-build2.log` and `safety-cold.log`: the passing safety-variant builds.
 - `mut-*.out`: the mutation runs.
 

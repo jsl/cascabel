@@ -16,7 +16,7 @@
 //     `Stack::finish` (only when it is empty) or `Stack::unwind` (which pops and discards
 //     every frame) leaves a linear value in scope, and Rattle refuses to compile it. The
 //     same holds for a frame that was popped and then neither pushed back, closed into a
-//     value, nor given to `discard`. See ../broken/ and ../README.md.
+//     value, nor given to `discard`. See ../broken/ and ../DEVELOPMENT.md.
 //   * The stack is touched only through `Stack::push` / `Stack::pop`, whose contracts state
 //     the LIFO law on the ghost list of frames, and whose ghost invariant bounds its length.
 //   * On `Err`, the result holds only an `Error` (byte offset + kind); no partial value can
@@ -25,14 +25,8 @@
 //     at all is accepted (`Rejects`). `encode` meets `specs.encode`, and
 //     proofs/RoundTrip.antt states decode (encode v) = Ok v.
 //
-// Status: contracts and proofs are DRAFTED, and no proof has been checked. The real Rattle
-// compiler (stage 2) builds this file unchanged with `rattle build --unproved`, and the
-// Rattle-built ../tests/selfcheck.rs passes; ../broken/early_return.rt is refused for
-// linearity (../check-with-rattle.sh, ../RATTLE-COMPILE.md). An unproved build checks only
-// the layout of `ensures`/`requires`/ghost text, not its names or types.
-// specs/Grammar.antt type-checks with the standalone `antt`. The logic also compiles and
-// passes ../tests/selfcheck.rs under the rustc proxy (../check-with-rustc.sh), which is
-// still the only build with run-time bounds and overflow checks. See ../README.md, "Status".
+// Status: what a verified build has checked is in ../PROOF-STATUS.md. An unproved build
+// (`rattle build --unproved`) skips the proofs and has no run-time bounds or overflow checks.
 
 #![targets("x86_64-linux")]
 

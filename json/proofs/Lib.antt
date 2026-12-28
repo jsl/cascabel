@@ -2,13 +2,10 @@
 --
 -- Two kinds of file live here:
 --   * Standalone lemmas about the spec, which name no generated goal and need no header:
---     Examples.antt, Strings.antt, Encoder.antt, RoundTrip.antt. These were CHECKED with the
---     standalone `antt` (../README.md, "Checking the specs"); RoundTrip.antt has one open
---     hole, `unambiguous`.
---   * The crate's goal answers: Invariants.antt (loop invariants and measures) and this
---     file's default tactic. These are DRAFTED and NOT CHECKED: no Rattle compiler has
---     generated this crate's goals yet. The first `bazel run //json:cascabel_json.dev` will
---     print what is still open.
+--     Examples.antt, Strings.antt, Encoder.antt, RoundTrip.antt.
+--   * The crate's goal answers: Invariants.antt (loop invariants and measures), the other files
+--     here, and this file's default tactic.
+-- What a verified build has checked is in ../PROOF-STATUS.md.
 
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where

@@ -27,7 +27,7 @@ properties are checked, which rely on foreign code and which are tested.
 | **Typed routes** | Registration and links share the same declaration and parameter types. |
 | **Read and write handlers** | Read handlers receive `&S`. Write handlers receive `&mut S`. Secure routes also check request authority. |
 | **Procedures and push** | Declared once; the server handler, client call and wire codec all come from the declaration. Push runs over WebSockets. |
-| **Client islands** | Written as Rattle values and compiled, to JavaScript or to WebAssembly modules run by a fixed 140-line shim. |
+| **Client islands** | Written as Rattle values and compiled, to JavaScript or to WebAssembly modules run by a fixed 200-line shim. |
 | **Persistence** | Entity declarations drive tables, constraints, validation and form codecs. The query layer binds parameters. |
 | **Access control** | Policy, route registrations and settings are declarations a reviewer reads as tables. Handlers get proof-carrying `Allowed` evidence. |
 

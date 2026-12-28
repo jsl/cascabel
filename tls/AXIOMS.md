@@ -98,5 +98,7 @@ Every foreign type and function exposed by `cascabel_tls_rs` and declared in
   authenticates the peer, that records are confidential, or that certificate checks are right.
 - The image link (rustc and the system linker), libc, and the shims and adapters.
   See THREAT_MODEL_DETAILS.md, "With foreign code".
-- The socket shell (`tls/src/lib.rs`) and the server. They are Rust dialect, built unproved
-  (and blocked under Bazel with `//server:cascabel`, as on `main`).
+- The socket shell (`tls/src/lib.rs`) and the server. They are Rust dialect: the
+  recorded verified build proves them memory safe only ([docs/guarantees.md](../docs/guarantees.md)),
+  the shell given the axioms above.
+  Their behaviour is tested, not proved.

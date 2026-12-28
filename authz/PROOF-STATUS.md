@@ -86,7 +86,8 @@ make `length text - i` always even). `CONTRACTS.lock`: `59 items, 43 spec defini
 
 - The Rattle compiler and checker, and AnTT.
 - The `/dev/urandom` read in `server/src/access.rs`, which supplies nonces and salts.
-- The server glue (`server/`, `config/`, `scope/`), which is Rust dialect: tested, not proved.
+- The server glue (`server/`, `config/`, `scope/`), which is Rust dialect: proved memory
+  safe only ([docs/guarantees.md](../docs/guarantees.md)); its behaviour is tested, not proved.
 
 ## Reproduce
 

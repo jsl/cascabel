@@ -2,7 +2,7 @@
 
 This README covers what the `cascabel` lane added for DESIGN-SERVER-CALLS.md (§5, §6, §10, §11). The older framework is described in `../README.md` and `RATTLE-COMPILE.md`, which are unchanged.
 
-**Status:** built and run with real Rattle in unproved mode only. Nothing here was proved. The server is Rust dialect, so it gets run-time checks. It has no `requires`/`ensures`. The invariants below are written as prose and have not been checked by anything except the tests listed.
+**Status:** the runs described below used real Rattle in unproved mode. The server is Rust dialect. The recorded verified build of `//server:cascabel` proves memory safety only ([docs/guarantees.md](../docs/guarantees.md)): not behaviour, termination or absence of panics. The crate has no `requires`/`ensures`. The invariants below are written as prose and have not been checked by anything except the tests listed.
 
 ## What was added
 
