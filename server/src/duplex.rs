@@ -871,6 +871,8 @@ pub(crate) struct Peer {
     opened: Instant,
     heard: Instant,
     sent: Instant,
+    /// When the last ping was queued.
+    asked: Instant,
     queued: Instant,
     metrics: Option<Arc<DuplexMetrics>>,
     delivery_since: Option<Instant>,
@@ -926,6 +928,7 @@ impl Peer {
             opened: now,
             heard: now,
             sent: now,
+            asked: now,
             queued: now,
             metrics,
             delivery_since: None,
@@ -1359,7 +1362,12 @@ impl Peer {
             };
             match action {
                 Action::NeedMore => {
-                    if now.duration_since(self.sent) >= self.heartbeat {
+                    // Two reasons to ping: we have been quiet for a heartbeat (a proxy may
+                    // time out on silence), or the client has been, however much we sent it.
+                    if now.duration_since(self.sent) >= self.heartbeat
+                        || now.duration_since(self.heard.max(self.asked)) >= self.heartbeat
+                    {
+                        self.asked = now;
                         self.output = server_frame(OP_PING, b"");
                         continue;
                     }
@@ -2890,6 +2898,173 @@ pub(crate) fn self_check_before_first_defer() -> Vec<String> {
     let snap = m.snapshot();
     check("before_first_defer: metrics conservation holds", snap.is_conserved());
 
+    failures
+}
+
+/// Liveness on the default limits (heartbeat 15 s, idle limit 45 s) over a loopback socket
+/// pair. `drive` reads the real clock, so virtual time passes by moving every stamp of the
+/// peer back by the same step; nothing sleeps. The rule: a peer not heard for a heartbeat is
+/// asked (ping) whatever the server has sent it meanwhile, so a client that answers every
+/// ping is never closed as idle, and one that answers nothing is closed (1001) at the limit.
+/// A server that is itself quiet for a heartbeat pings too, even a client it has just heard.
+pub(crate) fn self_check_liveness() -> Vec<String> {
+    use std::net::TcpListener;
+    use std::os::fd::FromRawFd;
+
+    const STEP_MS: u64 = 600;
+
+    #[derive(Clone, Copy)]
+    struct Case {
+        name: &'static str,
+        /// The server has a message for the client at every step.
+        busy: bool,
+        /// The client answers each ping with a pong.
+        answers: bool,
+        /// First byte of the frame the client sends unasked every 3 s, 0 for none.
+        sends: u8,
+        /// A ping each heartbeat; otherwise none is due.
+        pinged: bool,
+        run_ms: u64,
+    }
+    struct Seen {
+        messages: usize,
+        pings: Vec<u64>,
+        close: Option<(u64, u16)>,
+    }
+
+    fn client_frame(first: u8, payload: &[u8]) -> Vec<u8> {
+        let mask = [1u8, 2, 3, 4];
+        let mut out = vec![first, 0x80 | (payload.len() as u8)];
+        out.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i & 3]);
+        }
+        out
+    }
+
+    fn run(case: Case) -> Seen {
+        let target: Arc<Mutex<Option<Notify>>> = Arc::new(Mutex::new(None));
+        let slot = target.clone();
+        // Every client message gets a reply, as every session step must.
+        let session = Session::notified(
+            |v| Ok(v),
+            move |_, notify| {
+                *slot.lock().unwrap() = Some(notify);
+                Ok(((), b"true".to_vec()))
+            },
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"null".to_vec())),
+            |_, bytes| Ok(Reply::Send(bytes)),
+        );
+        let cfg = crate::default_push_config();
+        let router = crate::Router::<()>::public().push_config(cfg).build().expect("router");
+        let permit = router.hub().subscribe(&[], None).expect("permit");
+        let start = Start { accept: b"live".to_vec(), session, config: cfg, permit };
+        let mut peer = Peer::new(start, client_frame(0x81, b"true"), Instant::now());
+        peer.output.clear();
+        let raw = std::os::linux::eventfd2(0, 0x800 | 0x8_0000);
+        assert!(raw >= 0);
+        let wake = Arc::new(unsafe { OwnedFd::from_raw_fd(raw as i32) });
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let mut client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let (mut server, _) = listener.accept().expect("accept");
+        server.set_nonblocking(true).expect("nonblocking");
+        server.set_nodelay(true).expect("nodelay");
+        client.set_nonblocking(true).expect("nonblocking");
+        client.set_nodelay(true).expect("nodelay");
+
+        assert!(!peer.drive(&mut server, true, &wake) && peer.session.admitted, "admission");
+        let mut seen = Seen { messages: 0, pings: Vec::new(), close: None };
+        let mut wire: Vec<u8> = Vec::new();
+        let mut at = 0;
+        while at < case.run_ms && seen.close.is_none() {
+            at += STEP_MS;
+            let step = Duration::from_millis(STEP_MS);
+            peer.opened -= step;
+            peer.heard -= step;
+            peer.sent -= step;
+            peer.asked -= step;
+            peer.queued -= step;
+            if case.busy {
+                let sent = target.lock().unwrap().as_ref().map(|n| n.send(b"[1]"));
+                assert!(sent == Some(Ok(())), "notice");
+            }
+            if case.sends != 0 && at % 3000 == 0 {
+                let payload: &[u8] = if case.sends == 0x81 { b"[2]" } else { b"" };
+                client.write_all(&client_frame(case.sends, payload)).expect("client write");
+            }
+            let ended = peer.drive(&mut server, true, &wake);
+            let mut chunk = [0u8; 4096];
+            loop {
+                match client.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => wire.extend_from_slice(&chunk[..n]),
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            // Server frames here are unmasked and shorter than 126 bytes.
+            while wire.len() >= 2 && wire.len() >= 2 + wire[1] as usize {
+                let frame: Vec<u8> = wire.drain(..2 + wire[1] as usize).collect();
+                match frame[0] & 15 {
+                    OP_PING => {
+                        seen.pings.push(at);
+                        if case.answers {
+                            client.write_all(&client_frame(0x8a, &frame[2..])).expect("pong");
+                        }
+                    }
+                    OP_CLOSE => seen.close = Some((at, u16::from_be_bytes([frame[2], frame[3]]))),
+                    _ => seen.messages += 1,
+                }
+            }
+            if ended && seen.close.is_none() {
+                seen.close = Some((at, 0));
+            }
+        }
+        seen
+    }
+
+    let mut failures = Vec::new();
+    let quiet = Case { name: "", busy: false, answers: true, sends: 0, pinged: true, run_ms: 180_000 };
+    let cases = [
+        // Must stay open for three minutes, four times the idle limit.
+        (Case { name: "quiet server, client only answers pings", ..quiet }, true),
+        (Case { name: "busy server, client only answers pings", busy: true, ..quiet }, true),
+        (Case { name: "quiet server, client sends data every 3 s", answers: false, sends: 0x81, pinged: false, ..quiet }, true),
+        (Case { name: "busy server, client sends data every 3 s", busy: true, answers: false, sends: 0x81, pinged: false, ..quiet }, true),
+        (Case { name: "quiet server, client sends only unasked pongs", answers: false, sends: 0x8a, ..quiet }, true),
+        (Case { name: "busy server, client sends only unasked pongs", busy: true, answers: false, sends: 0x8a, pinged: false, ..quiet }, true),
+        // Must be asked within a heartbeat and closed at the limit, neither early nor late.
+        (Case { name: "quiet server, silent client", answers: false, ..quiet }, false),
+        (Case { name: "busy server, silent client", busy: true, answers: false, ..quiet }, false),
+    ];
+    for (case, stays) in cases {
+        let seen = run(case);
+        let first = seen.pings.first().copied();
+        let what = format!(
+            "{}: {} messages, {} pings (first at {:?} ms), close {:?} (ms, code)",
+            case.name, seen.messages, seen.pings.len(), first, seen.close,
+        );
+        if std::env::var("CASCABEL_LIVENESS_TRACE").is_ok() {
+            println!("duplex liveness: {}", what);
+        }
+        if stays && seen.close.is_some() {
+            failures.push(format!("duplex liveness: live client closed; {}", what));
+        }
+        // 180 s hold 12 heartbeats.
+        let due = if case.pinged { 11..=13 } else { 0..=0 };
+        if stays && !due.contains(&seen.pings.len()) {
+            failures.push(format!("duplex liveness: {:?} pings expected; {}", due, what));
+        }
+        if !stays {
+            if !matches!(seen.close, Some((at, 1001)) if (45_000..=45_000 + STEP_MS).contains(&at)) {
+                failures.push(format!("duplex liveness: silent client not closed 1001 at 45 s; {}", what));
+            }
+            if !first.is_some_and(|at| (15_000..=15_000 + STEP_MS).contains(&at)) {
+                failures.push(format!("duplex liveness: silent client not pinged at 15 s; {}", what));
+            }
+        }
+    }
     failures
 }
 

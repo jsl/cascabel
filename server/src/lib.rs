@@ -46,6 +46,7 @@ pub mod tests;
 pub mod tests_calls;
 pub mod tests_safety;
 pub mod tests_ws;
+pub(crate) mod tests_ws_liveness;
 pub mod view;
 pub mod ws;
 pub mod duplex;

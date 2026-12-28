@@ -59,8 +59,10 @@ pub struct PushConfig {
     pub heartbeat_ms: u64,
     pub write_timeout_ms: u64,
     pub max_event_bytes: usize,
-    /// WebSocket streams: a client that sends nothing (not even a pong to the ping that
-    /// goes with every heartbeat) for this long is closed with 1001.
+    /// WebSocket streams and duplex sessions: a client that sends nothing (not even a pong)
+    /// for this long is closed with 1001. It is pinged first: when the server has sent
+    /// nothing for `heartbeat_ms`, and when the client has not been heard for `heartbeat_ms`,
+    /// however much it was sent. So keep this well above `heartbeat_ms`.
     pub ws_idle_ms: u64,
 }
 

@@ -9,8 +9,9 @@
 //! Server → client: one text message per delivery, holding exactly the text of the SSE
 //! frame without its blank line (`id: E.S\nevent: c-NAME\ndata: {…}`; `resync`, `hb`,
 //! `stale`, `denied` the same way), so both transports carry the same payloads and ids.
-//! A ping goes out with every heartbeat; a client that sends nothing at all (not even a
-//! pong) for `ws_idle_ms` is closed with 1001.
+//! A ping goes out with every heartbeat (`heartbeat_ms` without a delivery), and also when
+//! the client has not been heard for `heartbeat_ms`, however busy the stream is. A client
+//! that sends nothing at all (not even a pong) for `ws_idle_ms` is closed with 1001.
 //!
 //! Client → server: only control frames. Procedure calls stay on HTTP POST, and the
 //! resume cursor travels in the upgrade request's `since` query parameter, because the
@@ -269,6 +270,7 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
     let heartbeat = Duration::from_millis(if events.heartbeat_ms == 0 { 15000 } else { events.heartbeat_ms });
     let idle = Duration::from_millis(if events.ws_idle_ms == 0 { 45000 } else { events.ws_idle_ms });
     let mut last_sent = Instant::now();
+    let mut last_asked = last_sent;
     loop {
         // Ended by the hub and everything written: close normally.
         if subscription.is_finished() {
@@ -276,8 +278,13 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
         }
         let wait = if heartbeat.as_millis() < POLL_MS as u128 { heartbeat.as_millis() as u64 } else { POLL_MS };
         let delivery = subscription.next(wait);
+        // One clock reading for both tests below, so a heartbeat cannot pass between them
+        // and ping a silent client twice.
+        let now = Instant::now();
         let due = match delivery {
-            Delivery::Idle(_) => subscription.is_ended() || last_sent.elapsed() >= heartbeat,
+            Delivery::Idle(_) => {
+                subscription.is_ended() || now.saturating_duration_since(last_sent) >= heartbeat
+            }
             _ => true,
         };
         if due {
@@ -291,6 +298,18 @@ pub fn run<T: Transport>(stream: &mut T, response: &Response) -> Ending {
                 }
             }
             last_sent = Instant::now();
+            if let Delivery::Idle(_) = delivery {
+                last_asked = last_sent;
+            }
+        }
+        // A busy stream has no heartbeats: ask a client not heard for one anyway.
+        if !subscription.is_ended()
+            && now.saturating_duration_since(conn.last_heard.max(last_asked)) >= heartbeat
+        {
+            if !conn.send(OP_PING, b"") {
+                return Ending::Gone;
+            }
+            last_asked = Instant::now();
         }
         if let Some(ending) = conn.pump() {
             return ending;
