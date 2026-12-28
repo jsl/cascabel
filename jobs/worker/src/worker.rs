@@ -147,9 +147,13 @@ impl<B: Backend> WriteJobCx<B> {
     /// at all. `Ok((settled, r))`: committed; the handler returns `settled`. `Err((claim, e))`:
     /// nothing was written (the work failed, the transaction could not commit, or the lease
     /// was lost: `JobError::LeaseLost`), and the handler gets its claim back unused and decides
-    /// (`retry`, `fail`, ..). One exception: if the database session is lost during the commit
-    /// (`StoreFailed`), the commit may have taken effect; the job is then done and the handler's
-    /// decision is refused. Do not take it as proof that nothing was written. Refused, with the claim handed back and nothing run, for a claim
+    /// (`retry`, `fail`, ..). Two exceptions: if the database session is lost during the
+    /// commit (`StoreFailed`), or the pool closes before it answers (`Closed`), the commit may have
+    /// taken effect; the job is then done and the handler's decision is refused. "Nothing was written" needs
+    /// store rules that leave `begin`, `commit` and `rollback` to the pool.
+    /// It also depends on what a failed commit means in the backend, on `Busy` only when
+    /// nothing was committed, and on `Connection::is_broken`, without which a session lost during the
+    /// commit goes unnoticed (`TxFailure` in `db/runtime`). Refused, with the claim handed back and nothing run, for a claim
     /// that is not this job's, for a second call after a completion, and for
     /// `CommittedNotification` (all `StoreFailed`).
     ///
@@ -578,15 +582,25 @@ impl<S: Send + Sync + 'static, B: Backend> WriteRegistry<S, B> {
 
     /// Registers a write-capable handler whose body runs inside one lease-verified `WriteTx`,
     /// the same transaction that completes the job (`WriteJobCx::complete_in`): `Ok(())`
-    /// commits the rows and the job's `done` together. `Err(DbError::Busy)` or a lost lease
-    /// rolls back and retries (a lost lease's settle is then refused). So does a database
-    /// session lost before the commit. If it is lost during the commit, whether that took
-    /// effect is unknown: nothing is stored and nothing is retried here. The job is done if it
-    /// did, and otherwise runs again when its lease expires. Every other `Err(_)`, an `Io` on a
-    /// session that still works included, rolls back and fails permanently. All of these keep
-    /// to the declared attempts. If the server is still down, so that the decision cannot be
-    /// stored either, the lease decides as after an unknown commit. `CommittedNotification` is
-    /// refused.
+    /// commits the rows and the job's `done` together. After a failure the first of these that
+    /// fits decides (`cascabel_jobs::after_failure`):
+    /// - The backend reports the session as lost during the commit, or the pool closed before it answered: whether
+    ///   the commit took effect is unknown, so there is no decision. The job is done if it did.
+    /// - The error is `DbError::Busy`, or the lease was lost: retry.
+    /// - The session was lost before the commit, or none could be opened, and the error is
+    ///   `DbError::Io`, `DbError::Timeout` or the jobs API's store failure: retry. The body's own
+    ///   `Io` or `Timeout` cannot be told from that of the lost session.
+    /// - Anything else, an `Io` on a session that still works included: dead.
+    ///
+    /// A second transaction stores the decision, only while the job is still claimed under this
+    /// run's attempt: a stored retry is ready again after its backoff if an attempt is left, and
+    /// dead if not. If none is stored (no decision, a failed second transaction, for example because the
+    /// server is still down, or another worker has found the lease expired), the lease decides: `Job::reap` makes the job ready at once if an
+    /// attempt is left, and dead if not.
+    ///
+    /// The codes of the jobs API count as its errors, also when the body returns them:
+    /// `Rule("jobs.store_busy")` and `Rule("jobs.lease_lost")` in the second case,
+    /// `Rule("jobs.store_failed")` in the third. `CommittedNotification` is refused.
     pub fn register_tx<P: Payload + Any + Clone + Send + Sync + 'static>(
         mut self,
         decl: &JobDecl<P>,

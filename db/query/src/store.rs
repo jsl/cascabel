@@ -14,7 +14,9 @@ use crate::backend::Connection;
 use crate::error::{describe, ConstraintKind, DbError};
 use crate::migrate::{diff, entity_eq, policy_check, step_statement, MigratePolicy, Step};
 
-/// A store-level rule, checked inside the write transaction before commit.
+/// A store-level rule, checked inside the write transaction before commit. It is trusted code: it
+/// gets the connection, and must not begin, commit or roll back. If it does, what the pool reports
+/// about the outcome of the transaction no longer holds.
 pub struct StoreRule<C: Connection> {
     pub name: String,
     pub holds: fn(&mut C, &Schema) -> Result<bool, DbError>,

@@ -929,7 +929,7 @@ pub struct Failure {
 /// What to do about it.
 #[derive(Drop, Clone, Copy)]
 pub enum AfterFailure {
-    /// Nothing was committed: run again after the backoff, if an attempt is left.
+    /// As far as the store reports, nothing was committed: run again after the backoff, if an attempt is left.
     Retry,
     /// The job failed by itself: dead.
     Fail,
@@ -939,7 +939,7 @@ pub enum AfterFailure {
 }
 
 /// Never `Retry` when a commit may have taken effect on a lost session; `Retry` only for
-/// contention, or for a session lost before COMMIT.
+/// contention, or for a store error on a session lost before COMMIT.
 #[total]
 pub fn after_failure(f: &Failure) -> AfterFailure
     ensures unknown { result ≡ types.AfterFailure.Leave ↔ (f.now.commit_tried ≡ true) × (f.now.session_lost ≡ true) }
