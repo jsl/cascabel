@@ -46,8 +46,8 @@ with a proof. The contract must not be weakened, and the module must not be mark
 - The USAGE.md example is not compiled by any script.
 - Spreadsheet behaviour (formulas, type guessing, encoding detection) is documented, not
   tested. See USAGE.md.
-- `CONTRACTS.lock` does not exist. `Shed.toml` says `candidate-unreviewed`. A person must
-  review the contracts and generate and adopt a lock.
+
+The contracts are locked: `CONTRACTS.lock` holds 14 items, and `Shed.toml` says `locked`.
 
 ## How to check
 

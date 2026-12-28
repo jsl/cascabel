@@ -8,8 +8,9 @@ proved, is listed below and in [tls/AXIOMS.md](../tls/AXIOMS.md).
 
 Status (2026-12-18, branch `lane/tls`): built and tested for real. `hello_tls` serves HTTPS with
 TLS 1.3 and 1.2, and `cascabel_tls` also works as a verifying client. The pure crate is proved. A
-small program over the foreign surface gets a verdict with axioms. The shell is unproved Rust
-dialect, like the server.
+small program over the foreign surface gets a verdict with axioms. The shell is Rust dialect,
+like the server: proved memory safe only, given the contracts of the foreign functions. Its behaviour
+is tested.
 
 ## How Rattle links foreign code (for someone learning Rattle)
 
@@ -270,7 +271,9 @@ modifying `fetch/` or `mail/`:
 
 ## Open problems
 
-- The shell and server are unproved Rust dialect. A panic there still kills the process
+- The shell and server are Rust dialect. The recorded verified build proves them memory safe only
+  ([guarantees.md](guarantees.md)), the shell given the contracts of the foreign functions. It does not
+  prove them free of panics. A panic there still kills the process
   (RATTLE-FINDINGS §2.2).
 - WebSockets and SSE over TLS type-check, but have not been run. There is no HTTP→HTTPS
   redirect listener, no ALPN/HTTP/2, no client authentication, no session-ticket tuning, and
@@ -284,7 +287,7 @@ modifying `fetch/` or `mail/`:
 
 Rows for the feature/guarantee table:
 
-| HTTPS (server and client) | rustls 0.23 linked through `extern "Rust"` (`tls/`); handshake driver and buffer arithmetic proved (`cascabel_tls_pure`); certificate verification always on | rustls, ring and the wrapper are trusted (axioms in `tls/AXIOMS.md`); the socket shell is tested, not proved |
+| HTTPS (server and client) | rustls 0.23 linked through `extern "Rust"` (`tls/`); handshake driver and buffer arithmetic proved (`cascabel_tls_pure`); certificate verification always on | rustls, ring and the wrapper are trusted (axioms in `tls/AXIOMS.md`); the socket shell is proved memory safe only, given those axioms; its behaviour is tested |
 | Foreign code in a proved program | `tls_verdict` gets a verdict that lists its 9 foreign axioms (`tls/verdict/tls_verdict.verdict.axioms`) | nothing about TLS itself is proved |
 
 Link: `- [TLS](tls.md): how Cascabel links rustls, what is proved, tested and trusted, and how to build it.`

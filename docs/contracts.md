@@ -33,9 +33,11 @@ computed, who may approve what. Those are few, and they are the ones worth a
 person's time.
 
 **The gap today.** A declaration is only as strong as the framework theorems
-behind it. `core` is proved. The server, the client compiler and most of the
-persistence layer are tested but not proved, so for now "the schema says so"
-rests partly on tests.
+behind it. `core` is proved. The server, `db/runtime` and the SQLite shell are
+proved memory safe only (SQLite given the contracts of its foreign functions), so
+their behaviour is tested ([guarantees](guarantees.md)). The PostgreSQL shell has no
+verified build ([status](../db/postgres/PROOF-STATUS.md)), and the JavaScript compiler
+is not proved; both are tested. For now "the schema says so" rests partly on tests.
 
 ## Where contracts live
 

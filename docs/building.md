@@ -153,4 +153,4 @@ the JS string-literal escape check, `node --check` on every compiled island,
 and the differential test. It catches type and logic errors; it says nothing
 about linearity, `#[total]` or proofs. Per-crate scripts add the `antt` checks:
 `client/expr/check-with-rustc.sh`, `client/js/check-specs.sh`, and the JSON
-projects described in `json/README.md`.
+projects described in `json/DEVELOPMENT.md`.

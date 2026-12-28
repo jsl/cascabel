@@ -10,7 +10,7 @@ Full design: [client/WASM-DESIGN.md](../client/WASM-DESIGN.md). Proof status: [c
 
 | | JavaScript backend | WebAssembly backend |
 |---|---|---|
-| Hand-written browser code | `runtime.js`: 298 lines, 13,137 B (4,388 gzip). It holds integer primitives on doubles, the vnode diff, adoption, events, timers and refresh. | `shim.js`: 140 lines, 8,631 B (3,550 gzip). No arithmetic, diff, model or JSON. A budget check enforces at most 140 lines here (200 once `CALL`/`RELOAD`/`LISTEN` exist), at most 100 columns, and an empty import object. |
+| Hand-written browser code (sizes at 0.2.2) | `runtime.js`: 472 lines, 25,381 B (8,506 with `gzip -9`). It holds integer primitives on doubles, the vnode diff, adoption, events, timers and refresh. | `shim.js`: 200 lines, 13,507 B (5,249 with `gzip -9`). No arithmetic, diff, model or JSON. A budget check enforces at most 140 lines outside the `CALL`/`RELOAD`/`LISTEN` blocks and 200 in all, at most 100 columns, and an empty import object. |
 | Code generated per island | JavaScript text: counter 25 lines, 832 B; stopwatch 59 lines, 2,458 B. | A Wasm module: counter 3,510 B (1,665 gzip); stopwatch 5,025 B (2,263 gzip); the `lists` test island 8,581 B. |
 | What the generated code means | ECMAScript as engines implement it, against our own model of a subset. No mechanised semantics exists. | About 50 MVP integer and memory instructions, transcribed in `client/wasm_spec/specs`. That transcription agrees with V8 on our corpus but is **not yet** checked against SpecTec or WasmCert. |
 | Numbers and strings | Doubles assumed to model integers below 2^53; UTF-16 assumed to match UTF-8. | `i64`, clamped to ±(2^53−1); UTF-8 bytes on both sides. |
@@ -62,8 +62,8 @@ The cost is that `.page` handlers and layouts cannot host Wasm islands. Revisit 
    - `active_listens`, diffed like timers.
 
    Then `refused` loses the corresponding arms, and `Blob.antt`/`Correct.antt` and client_expr's `SArg`/`SChecked` need twins for them.
-3. **Command-stream ops 18–21:** `CALL` (path, signature hash, body, ok, fail), `RELOAD` (target, href, ok, fail), `LISTEN` (index, `NAME.HASH`, tag, resync) and `UNLISTEN` (index). They are reserved in `Stream.antt`/`read_stream`/`dom::Dom`, and the shim currently fail-stops on them as unknown ops.
-4. **Shim support.** The shim needs `fetch` for CALL/RELOAD, with a transport failure passed as kind 4 code 5, and one `EventSource` per page for LISTEN. All of it goes in the `// BEGIN reserved ops` block. The budget is 140 lines outside that block (the shim uses all 140 today) and 200 lines in all, so the ops get at most 60 lines.
+3. **Command-stream ops 18–21:** `CALL` (path, signature hash, body, ok, fail), `RELOAD` (target, href, ok, fail), `LISTEN` (index, `NAME.HASH`, tag, resync) and `UNLISTEN` (index). They are reserved in `Stream.antt`/`read_stream`/`dom::Dom`, and `shim.js` has code for them in its `reserved ops` blocks.
+4. **Shim support.** The shim needs `fetch` for CALL/RELOAD, with a transport failure passed as kind 4 code 5, and one `EventSource` per page for LISTEN. All of it goes in the `// BEGIN reserved ops` block. The budget is 140 lines outside that block and 200 lines in all. Today the shim has 137 lines outside it and 200 in all.
 5. **Forms** need nothing extra. Their client checks are ordinary expressions (they already compile, including the three text operators). The submit is a `Call`, so forms wait for 1–4.
 
 **Not done.** Other gaps:

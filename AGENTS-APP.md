@@ -92,8 +92,8 @@ may be proved while its shell is blocked by `json/`: read the Proved column ther
 | Logs, request ids, metrics, health | `Observe`, declared `Event`s, `Counter<L>` | [observe/USAGE.md](observe/USAGE.md) | in tree |
 | Paged, filtered, sorted lists; CSV | `list(..)` → `ListDecl` | [lists/USAGE.md](lists/USAGE.md) | in tree |
 | Back office | `AdminDecl`, `EntityDecl` | [admin/USAGE.md](admin/USAGE.md) | in tree |
-| Outbound email | `MailDecl`, `Mailer` | [mail/USAGE.md](mail/USAGE.md) | in tree (no TLS transport yet) |
-| Outbound HTTP, webhooks | `OutboundDecl`, `Endpoint`, `WebhookDecl` | [fetch/USAGE.md](fetch/USAGE.md) | in tree (no TLS connector yet) |
+| Outbound email | `MailDecl`, `Mailer` | [mail/USAGE.md](mail/USAGE.md) | in tree (TLS transport: `TlsMailTransport` in `tls/client`) |
+| Outbound HTTP, webhooks | `OutboundDecl`, `Endpoint`, `WebhookDecl` | [fetch/USAGE.md](fetch/USAGE.md) | in tree (TLS connector: `TlsConnector` in `tls/client`) |
 | Uploads and storage | `UploadDecl`, `receive`, `Files` | [files/USAGE.md](files/USAGE.md) | in tree |
 | Limits per route; sign-in lockout | `LimitsDecl`, `SignInGate` | [ratelimit/USAGE.md](ratelimit/USAGE.md) | in tree (not yet wired into the router) |
 | Pages, escaping, links | `Html`, `Attrs`, `Href`, `view::*` | `core/`, `server/` | in tree (proved: escaping) |

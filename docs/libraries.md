@@ -11,6 +11,8 @@ Check each package's usage notes before adding a dependency.
 The proof column records individual Bazel results. Test counts come from
 the package reports at the time of the original run. To refresh the table,
 capture `./verify.sh` output and run `python3 tools/libraries/table.py VERIFY_OUTPUT.md`.
+For a crate written in the Rust dialect (`.rs`), which includes the shells, "proved" means memory safety
+and that each call meets its callee's `requires`. It does not cover behaviour, termination or panics.
 See [project status](status.md) for the complete target count and
 [guarantees](guarantees.md) for exceptions and trust assumptions.
 
@@ -36,6 +38,23 @@ See [project status](status.md) for the complete target count and
 | [`tools/agent/`](../tools/agent/) | One-command check reports, status, scaffolds for agents | `crates.txt`, `// expect:` lines in `broken/`, `planted.json` | (Python tools; nothing to prove) | 30 unit tests (1 skipped) | text-level parsing of tool output | [README](../tools/agent/README.md) |
 | [`tools/cli/`](../tools/cli/) | Single `cascabel` CLI over `tools/agent` (`new`, `build`, `dev`, `test`, `verify`, `check`, `migrate`, `status`, `doctor`) | `crates.txt` (with `#! run`, `#! port`, `#! dev-env`, `#! migrate` extensions) | (Python tools; nothing to prove) | 30 tests (1 skipped) | process/socket checks and tool output parsing | [README](../tools/cli/README.md) |
 
+## Standalone libraries
+
+These crates do no IO and work without the framework. `pdf` uses `civil`, and `xlsx` uses `civil` and
+`money`; the others need only the standard library. They are plain Rattle, so "proved" covers the
+contracts in the source. Each status file says what is proved and what is only tested.
+
+| Library | Purpose | Recorded result | Contracts |
+|---|---|---|---|
+| [`core/`](../core/) | HTML escaping, links, percent-encoding, HTTP/1 request heads, route paths | `cascabel_core` proved ([status](../core/PROOF-STATUS.md)) | locked |
+| [`json/`](../json/) | JSON decoder with limits, and encoder | `cascabel_json` proved ([status](../json/PROOF-STATUS.md)) | locked |
+| [`ws/`](../ws/) | WebSocket frames, handshake key and message assembly | `cascabel_ws` proved ([status](../ws/PROOF-STATUS.md)) | locked |
+| [`csv/`](../csv/) | CSV writer | `cascabel_csv` proved ([status](../csv/PROOF-STATUS.md)) | locked |
+| [`pdf/`](../pdf/) | PDF writer for invoices and similar documents | `cascabel_pdf` proved; whole-file layout is tested only ([status](../pdf/PROOF-STATUS.md)) | locked |
+| [`xlsx/`](../xlsx/) | Spreadsheet writer | `cascabel_xlsx` proved; the ZIP container and workbook are tested only ([status](../xlsx/PROOF-STATUS.md)) | locked |
+| [`uuid/`](../uuid/) | UUID values: read, write, compare | `shed_uuid` proved; that `parse` and `format` agree is tested only ([status](../uuid/PROOF-STATUS.md)) | not reviewed yet |
+| [`media_type/`](../media_type/) | `Content-Type` and `Accept` headers, content negotiation | `shed_media_type` proved; the parsers' full grammar is tested only ([status](../media_type/PROOF-STATUS.md)) | not reviewed yet |
+
 ## The libraries, one paragraph each
 
 **crypto.** Hashing (SHA-256/512), HMAC, HKDF, PBKDF2, Poly1305 and ChaCha20/XChaCha20-Poly1305, hex and base64 with one accepted spelling per value, constant-time comparison, and purpose-typed keys (`KeyDecl<K>`) loaded from settings. No public function takes a nonce: `XKey::seal` consumes a linear `Nonce` only getrandom makes, and `SealingKey`'s counter is proved never to wrap. ChaCha20, HChaCha20 and the key-stream xor are proved equal to an RFC 8439 transcription; SHA-2, HMAC, HKDF, PBKDF2, Poly1305 and `open(seal(m)) = m` rest on published vectors and differential tests. `authz` still has its own SHA-256/HMAC/PBKDF2 (see the open seams).
@@ -48,9 +67,9 @@ See [project status](status.md) for the complete target count and
 
 **jobs.** Durable jobs stored in the app's own database and enqueued only inside a write transaction, with retries, backoff, leases, uniqueness, and cron or interval schedules. The state machine, backoff, schedules and the at-most-once tick cursor are proved; a `Claim` is linear and must be settled. The worker is tested on memory and real SQLite, including a process killed while holding a claim, and both `cascabel_jobs` and `cascabel_jobs_worker` pass `./verify.sh` (`proved`, no axioms).
 
-**mail.** Message building where header injection cannot be written (`Text`, `Address` and `Folded` carry byte-class invariants), RFC 2047 words, MIME multipart, base64 and dot-stuffing proved against their specs, and a sans-IO SMTP session in which credentials can become bytes only on an encrypted transport. There is no TLS transport in the repository yet, so only the named local relay (`Mailer::local_relay_plaintext`, 127.0.0.1, no credentials) can send.
+**mail.** Message building where header injection cannot be written (`Text`, `Address` and `Folded` carry byte-class invariants), RFC 2047 words, MIME multipart, base64 and dot-stuffing proved against their specs, and a sans-IO SMTP session in which credentials can become bytes only on an encrypted transport. The TLS transport is `TlsMailTransport` in the separate crate [`tls/client`](tls.md). Without it, only the named local relay (`Mailer::local_relay_plaintext`, 127.0.0.1, no credentials) can send.
 
-**fetch.** Outbound HTTP only to declared endpoints, with safe defaults (GET, 10 s, 1 MiB, no redirects); every resolved address is checked against a proved table of private and reserved ranges, and the client connects to exactly the checked address. Inbound webhooks: `verify` is the only way to a `Verified` body (size, time window both ways, HMAC in constant time, replay guard). Without a TLS connector, `https` endpoints are refused.
+**fetch.** Outbound HTTP only to declared endpoints, with safe defaults (GET, 10 s, 1 MiB, no redirects); every resolved address is checked against a proved table of private and reserved ranges, and the client connects to exactly the checked address. Inbound webhooks: `verify` is the only way to a `Verified` body (size, time window both ways, HMAC in constant time, replay guard). Without a TLS connector, such as `TlsConnector` in [`tls/client`](tls.md), `https` endpoints are refused.
 
 **files.** A multipart parser proved never to find a delimiter inside a part, magic-byte sniffing over a closed set of kinds, display names sanitised to a proved safe alphabet, content-addressed paths proved to stay under the root, and download headers that never serve a non-image inline. The disk store writes with create, fsync, rename and directory fsync and re-hashes on read.
 
@@ -78,7 +97,7 @@ See [project status](status.md) for the complete target count and
 | admin → lists | **Connected**: `admin` delegates filtering, sorting, paging and CSV export to `lists` (`list_shape` proved; declaration check tested). |
 | mail, fetch → observe | **Connected**: `mail` and `fetch` log through `observe` with numeric, flag, and `&'static str` fields only. |
 | mail `Outbox`, fetch `Queue` → jobs | **Connected** (in-memory tested): `cascabel_mail_queue` (`mail/queue/`) and `cascabel_fetch_queue` (`fetch/queue/`) enqueue through `Jobs::post(&mut WriteTx, ..)`; SQLite and crash-and-resend tests remain open. |
-| mail `Transport`, fetch `Connector` → TLS | Open: there is no TLS crate. Until one exists, send mail through a local relay and fetch over `https` through a proxy. |
+| mail `Transport`, fetch `Connector` → TLS | **Connected** in a separate crate: `cascabel_tls_client` ([`tls/client/`](../tls/client/)) has `TlsMailTransport` and `TlsConnector`, over rustls. See [TLS](tls.md) for what is trusted. |
 | ratelimit, observe, fetch, testkit, admin → server | Open: router-level limits and `SignedIn` evidence for `start_session`, a request log replacing the raw `eprintln!`, an inbound-webhook route, typed guard fields on `Registration`, and a read accessor on `PolicyDecl`. Each lane's USAGE.md or docs page spells out its part. |
 
 ## Checking them
