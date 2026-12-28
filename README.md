@@ -18,10 +18,12 @@ Cascabel is an experimental web server and framework built with [Rattle](https:/
 
 ## Try Cascabel 0.2.2
 
-[Run the notes example](docs/quickstart.md) on x86-64 Linux. The guide covers
-the pinned Rattle compiler, a live request, the verified build and creating
-your own application. [Release notes](docs/release-notes.md) list the
-tested configurations and open proof obligations.
+[Run the notes example](docs/quickstart.md) on x86-64 Linux, starting from
+nothing. The guide downloads a prebuilt Rattle compiler published by a third
+party, checks its SHA-256 and serves a page from an unproved build, which
+checks no proof. It then covers the verified build, building the compiler
+yourself and creating your own application. [Release notes](docs/release-notes.md)
+list the tested configurations and open proof obligations.
 
 ## What it does
 
@@ -144,6 +146,8 @@ table from the build itself.
 
 You need x86-64 Linux, a bootstrapped [Rattle](https://github.com/anthropics/rattle)
 checkout at the commit pinned in `MODULE.bazel`, and `bazel` and `node` on `PATH`.
+The [quickstart](docs/quickstart.md#the-compiler-you-downloaded) shows how to use
+a third party's prebuilt compiler instead of a bootstrap, and what is known about it.
 
 ```sh
 export RATTLE_CHECKOUT=/abs/path/to/rattle/rattle   # contains build/rattle and library/
