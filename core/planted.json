@@ -9,13 +9,15 @@
   "name": "parse_header_line disables trailing OWS trim",
   "file": "src/lib.rt",
   "old": "while end > start && (bytes[end - 1] == 32 || bytes[end - 1] == 9) {",
-  "new": "while end > start && false {"
+  "new": "while end > start && false {",
+  "refused_by": "core/proofs/Lib.antt: let last-kept : (b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ false = λ b at. grind in"
  },
  {
   "name": "parse_header_line allows LF in header value",
   "file": "src/lib.rt",
   "old": "if (b < 32 && b != 9) || b == 127 {\n            return None;",
-  "new": "if (b < 32 && b != 9 && b != 10) || b == 127 {\n            return None;"
+  "new": "if (b < 32 && b != 9 && b != 10) || b == 127 {\n            return None;",
+  "refused_by": "core/proofs/Lib.antt: let b-ok : header_byte_ok known.element-bytes.value ≡ true = grind in"
  },
  {
   "name": "parse_request_line returns minor 1 for HTTP/1.0",
@@ -33,7 +35,8 @@
   "name": "parse_request_line allows DEL in request target",
   "file": "src/lib.rt",
   "old": "if bytes[j] <= 32 || bytes[j] == 127 {",
-  "new": "if bytes[j] <= 32 {"
+  "new": "if bytes[j] <= 32 {",
+  "refused_by": "core/proofs/Lib.antt: let b-ok : is_target_byte known.element-bytes-2.value ≡ true = grind in"
  },
  {
   "name": "parse_head silently truncates on 101st header",
@@ -45,19 +48,22 @@
   "name": "parse_head allows 101 headers",
   "file": "src/lib.rt",
   "old": "if headers.len() >= MAX_HEADERS {\n                return Err(431);",
-  "new": "if headers.len() > MAX_HEADERS {\n                return Err(431);"
+  "new": "if headers.len() > MAX_HEADERS {\n                return Err(431);",
+  "refused_by": "core/proofs/Lib.antt: let room : length hs < 100 = grind in"
  },
  {
   "name": "parse_head rejects MAX_HEAD_BYTES exact",
   "file": "src/lib.rt",
   "old": "if head.len() > MAX_HEAD_BYTES {",
-  "new": "if head.len() >= MAX_HEAD_BYTES {"
+  "new": "if head.len() >= MAX_HEAD_BYTES {",
+  "refused_by": "parse_head"
  },
  {
   "name": "find_head_end skips odd offsets",
   "file": "src/lib.rt",
   "old": "if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {\n            return Some(i + 4);\n        }\n        i += 1;",
-  "new": "if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {\n            return Some(i + 4);\n        }\n        i += 2;"
+  "new": "if buffer[i] == 13 && buffer[i + 1] == 10 && buffer[i + 2] == 13 && buffer[i + 3] == 10 {\n            return Some(i + 4);\n        }\n        i += 2;",
+  "refused_by": "core/proofs/Lib.antt: grind (known.i.is, step, inv.1))"
  },
  {
   "name": "fixed_body_length limit boundary off by one",
@@ -159,7 +165,8 @@
   "name": "find_head_end_from_offset checks buffer.len() > limit before scanning",
   "file": "src/lib.rt",
   "old": "    let bound = if buffer.len() < limit {",
-  "new": "    if buffer.len() > limit {\n        return HeadScanStatus::TooLarge;\n    }\n    let bound = if buffer.len() < limit {"
+  "new": "    if limit < buffer.len() {\n        return HeadScanStatus::TooLarge;\n    }\n    let bound = if buffer.len() < limit {",
+  "refused_by": "find_head_end_from_offset"
  },
  {
   "name": "find_head_end_from_offset off-by-one on limit bound",
@@ -177,12 +184,14 @@
   "name": "serialize_fixed_response omits final CRLF blank line",
   "file": "src/lib.rt",
   "old": "    push_all(&mut out, b\"Connection: close\\r\\n\\r\\n\");",
-  "new": "    push_all(&mut out, b\"Connection: close\\r\\n\");"
+  "new": "    push_all(&mut out, b\"Connection: close\\r\\n\");",
+  "refused_by": "core/proofs/Lib.antt: grind (known.push_all-6.ensures.value) in"
  },
  {
   "name": "serialize_fixed_response emits body unconditionally",
   "file": "src/lib.rt",
   "old": "    if framing.emit_body {\n        push_all(&mut out, body);\n    }\n    Some(out)",
-  "new": "    if true {\n        push_all(&mut out, body);\n    }\n    Some(out)"
+  "new": "    if true {\n        push_all(&mut out, body);\n    }\n    Some(out)",
+  "refused_by": "core/proofs/Lib.antt: answer _ (grind (append-nil))"
  }
 ]
