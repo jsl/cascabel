@@ -258,11 +258,50 @@ class CommandLine(unittest.TestCase):
                 self.assertTrue(c["fix"], c)
 
     def test_doctor_names_a_missing_compiler(self):
-        doc = run_json(self, "doctor", env={"RATTLE": os.path.join(SCRATCH, "no-such-rattle")})
-        self.assertEqual((doc["code"], doc["exit"]), ("doctor-missing", 1))
-        self.assertIn("compiler", doc["message"])
-        self.assertFalse(doc["data"]["can_run"]["build"])
+        """On a made-up host that lacks nothing doctor requires, then lacks only the compiler.
+        The checkout, compiler and Bazel are stand-ins, so what this machine has plays no part."""
+        host = os.path.join(SCRATCH, "doctor-host")
+        shutil.rmtree(host, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, host, ignore_errors=True)
+        root, rattle = os.path.join(host, "cascabel"), os.path.join(host, "rattle-src", "rattle")
+        compiler, bazel = os.path.join(rattle, "build", "rattle"), os.path.join(host, "bazel")
+        write(os.path.join(root, "build.sh"), "")
+        os.makedirs(os.path.join(rattle, "library"))
+        write(compiler, "#!/bin/sh\nexit 0\n")
+        write(bazel, "#!/bin/sh\necho 'bazel 9.3.1'\n")
+        os.chmod(compiler, 0o755)
+        os.chmod(bazel, 0o755)
+        # An empty RATTLE or RATTLE_LIBRARY counts as unset.
+        env = {"RATTLE_CHECKOUT": rattle, "RATTLE": "", "RATTLE_LIBRARY": "", "BAZEL": bazel}
+
+        def doctor(**more):
+            doc = run_json(self, "doctor", "--root", root, env={**env, **more})
+            return doc, next(c for c in doc["data"]["checks"] if c["name"] == "compiler")
+
+        doc, check = doctor()
+        self.assertEqual((doc["exit"], check["status"], check["detail"]), (0, "ok", compiler))
+        self.assertEqual([c for c, can in doc["data"]["can_run"].items() if not can], [])
+
+        def assert_named(doc, check):
+            self.assertEqual((doc["code"], doc["exit"], doc["message"]), ("doctor-missing", 1, "missing: compiler"))
+            self.assertEqual(check["status"], "missing")
+            self.assertIn("set RATTLE to the compiler", check["fix"])
+            self.assertEqual(doc["next"], check["fix"])
+            for command in ("build", "dev", "test", "check", "migrate"):
+                self.assertFalse(doc["data"]["can_run"][command], command)
+
+        # RATTLE names no file. verify runs the checkout's own compiler, which is there.
+        absent = os.path.join(host, "no-such-rattle")
+        doc, check = doctor(RATTLE=absent)
+        assert_named(doc, check)
+        self.assertIn(absent, check["detail"])
         self.assertTrue(doc["data"]["can_run"]["verify"])
+
+        # RATTLE is unset and the checkout was never given a compiler.
+        os.remove(compiler)
+        doc, check = doctor()
+        assert_named(doc, check)
+        self.assertIn(os.path.join(rattle, "build"), check["detail"])
 
     def test_usage_errors_are_json(self):
         doc = run_json(self, "build", "--no-such-flag")
