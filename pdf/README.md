@@ -56,7 +56,7 @@ Tested only: that the file as a whole is well formed, that lines fit their width
 that the same document gives the same bytes. The tests open files with pdfminer.six and PDFium.
 
 [PROOF-STATUS.md](PROOF-STATUS.md) lists the contracts. The widths of the characters come from Adobe's
-font metrics; `src/widths.rt` keeps their notices.
+font metrics; `src/widths.rt` keeps their notices, and [NOTICE](NOTICE) repeats them.
 
 ## Part of Cascabel
 
