@@ -15,7 +15,7 @@ import os
 import sys
 
 from . import rattlebuild as rb
-from .check import DEFAULT_CHECKOUT, out_dir, repo_root
+from .check import DEFAULT_CHECKOUT, out_dir, rel, repo_root
 
 
 def main(argv=None) -> int:
@@ -30,6 +30,8 @@ def main(argv=None) -> int:
         return 2
     out = out_dir(root)
     r = rb.build(root, os.path.abspath(a.dir), out, os.environ.get("RATTLE_CHECKOUT") or DEFAULT_CHECKOUT, a.only)
+    for x in r["table"].ignored:
+        print(f"build: {rel(x['file'], root)}:{x['line']}: `{x['text']}` does nothing: {x['why']}", file=sys.stderr)
     if a.json:
         print(json.dumps({"status": r["status"], "binaries": r["binaries"], "crates": r["crates"], "out": out,
                           "diagnostics": r["diagnostics"]}, indent=2, ensure_ascii=False))

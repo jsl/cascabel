@@ -5,7 +5,8 @@ with a stamp per compiler and library), so they are built once and shared with e
 use of the same OUT. Every other crate is stepped here the way `build.sh` steps it
 (`interface`, `bodies`, `object`), and binaries are linked against the `.rti` files, so a
 directory that is not yet in `build.sh` (a new crate, an app, a lane's library) builds the
-same way it will once its `crates.txt` lines are merged.
+same way it will once its `crates.txt` lines are merged. A binary that joins foreign code is
+built by the script its `#! link` line names.
 """
 
 from __future__ import annotations
@@ -117,6 +118,26 @@ class Builder:
                 os.path.join(self.out, b.name), "--library-crates", LIBRARY_CRATES, *args, spec]
         return self._record(f"link {b.name}", run(argv))
 
+    def link_by_script(self, script: str, names: list) -> dict:
+        """`SCRIPT NAME...` with OUT: the binaries of one `#! link` script. Exit 0 without one of
+        them is a failure: an older file of that name is removed first. A folder of that name
+        (OUT/crates, OUT/agent-logs) is not: the script is not started."""
+        what = f"link {' '.join(names)} ({os.path.relpath(script, self.root)})"
+        folders = [n for n in names if os.path.isdir(os.path.join(self.out, n)) and not os.path.islink(os.path.join(self.out, n))]
+        if folders:
+            why = f"not started: the output folder holds a folder named {', '.join(folders)}; give the binary another name"
+            return self._record(what, {"argv": [script, *names], "exit": "error", "seconds": 0.0, "output": why, "why": why})
+        for n in names:
+            if os.path.lexists(os.path.join(self.out, n)):
+                os.remove(os.path.join(self.out, n))
+        env = dict(os.environ, OUT=self.out, RATTLE=self.rattle, RATTLE_CHECKOUT=self.checkout)
+        r = run([script, *names], cwd=self.root, env=env)
+        r["why"] = f"exit {r['exit']}: " + (r["output"].strip().splitlines() or ["(no output)"])[-1]
+        absent = [n for n in names if not os.path.isfile(os.path.join(self.out, n))]
+        if r["exit"] == 0 and absent:
+            r["exit"], r["why"] = "error", f"it exited 0 but did not write {', '.join(absent)}"
+        return self._record(what, r)
+
 
 def build(root: str, directory: str, out: str, checkout: str, only: list | None = None,
           table: bt.Table | None = None) -> dict:
@@ -124,7 +145,11 @@ def build(root: str, directory: str, out: str, checkout: str, only: list | None 
     {status, commands, diagnostics, binaries: [names built], crates: [names stepped], table}."""
     os.makedirs(out, exist_ok=True)
     if table is None:
-        table = bt.merged(root, hp.library(checkout), directory)
+        try:
+            table = bt.merged(root, hp.library(checkout), directory)
+        except ValueError as e:   # a malformed or refused line of its crates.txt: nothing is built or run
+            return {"status": "error", "reason": str(e), "commands": [], "diagnostics": [], "binaries": [], "crates": [],
+                    "own_crates": [], "own_binaries": [], "table": bt.read_build_sh(root, hp.library(checkout))}
     own_crates = [c.name for c in bt.crates_under(table, directory)]
     own_bins = bt.binaries_under(table, directory)
     if only:
@@ -154,8 +179,12 @@ def build(root: str, directory: str, out: str, checkout: str, only: list | None 
         return res
     failed = set()
     res["crates"], res["diagnostics"] = b.step_crates(table, names, failed)
+    scripted, script_failures = {}, []
     for x in own_bins:
         if any(d in failed for d in bt.closure(table, x.deps)):
+            continue
+        if x.link:
+            scripted.setdefault(x.link, []).append(x.name)
             continue
         r = b.link(table, x)
         if r["exit"] != 0:
@@ -167,6 +196,25 @@ def build(root: str, directory: str, out: str, checkout: str, only: list | None 
             res["diagnostics"] += ds
         else:
             res["binaries"].append(x.name)
+    for script, names in scripted.items():
+        r = b.link_by_script(script, names)
+        if r["exit"] == 0:
+            res["binaries"] += names
+            continue
+        ds = diag.parse_script(r["output"], root)
+        if any(d["tool"] in diag.COMPILERS for d in ds):
+            failed.update(names)
+        else:   # cargo is missing, a crate is not here, ...: say what failed, not that code does not compile
+            name = os.path.relpath(script, root) if bt.is_inside(script, root) else script
+            script_failures.append((names, f"the script {name}, which builds {' and '.join(names)}, failed: {r['why']}"))
+            ds.append({"tool": "script", "severity": "error", "file": name, "line": None, "column": None,
+                       "code": None, "kind": "error", "message": r["why"], "hint": None})
+        res["diagnostics"] += [dict(d, binary=" ".join(names), step="link") for d in ds]
+    if script_failures:
+        n = sum(d["tool"] in diag.COMPILERS for d in res["diagnostics"])
+        res["reason"] = "; ".join(([f"{n} compiler errors in {', '.join(sorted(failed))}"] if failed else [])
+                                  + [text for _, text in script_failures])
+        failed.update(n for names, _ in script_failures for n in names)
     if failed:
         res["status"] = "failed"
         res["failed"] = sorted(failed)

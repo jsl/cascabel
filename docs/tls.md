@@ -69,8 +69,8 @@ choosing the provider explicitly. We already do, so that move is small.)
 ## The boundary
 
 **Sans-IO.** Foreign code never touches a socket, file, clock or environment variable. Rattle
-owns the TCP socket. The wrapper, [tls/rust/src/lib.rs](../tls/rust/src/lib.rs) (405 lines, 285
-of code, `#![forbid(unsafe_code)]`), flattens rustls into these functions, declared in
+owns the TCP socket. The wrapper, [tls/rust/src/lib.rs](../tls/rust/src/lib.rs) (420 lines, 318
+without blank lines and comments, `#![forbid(unsafe_code)]`), flattens rustls into these functions, declared in
 [tls/ffi/src/lib.rt](../tls/ffi/src/lib.rt):
 
 | Function | Does |
@@ -91,7 +91,7 @@ caught and becomes `PANICKED` (31), a failed session is inert, and every returne
 clamped to its buffer *inside the wrapper*. The opaque types are `ServerConfig`/`ClientConfig`
 (`Drop + Send + Sync`) and `Session` (`Drop + Send`).
 
-**The Rattle side** has three crates:
+**The Rattle side** has four crates:
 
 - `cascabel_tls_pure` ([tls/pure](../tls/pure/src/lib.rt), plain Rattle, **proved**). It holds
   the decisions. `handshake_step` never says `Done` while there is an error, the handshake is
@@ -151,7 +151,7 @@ by default unless `SecureBuilder::dangerously_disable_hsts()` was chosen.
 
 | Proved (Rattle's logic) | Tested | Trusted, not proved |
 |---|---|---|
-| `cascabel_tls_pure`: every contract, by the default tactic; 5 mutants refused ([PROOF-STATUS](../tls/pure/PROOF-STATUS.md)). `tls_verdict`: memory safety and no overflow of a program over the foreign surface, *given* the axioms; removing one axiom breaks it. | The shell, the server change, and the wrapper's behaviour: 24 in-memory checks plus 22 live checks (below). | rustls 0.23.46, ring 0.17.14 (C + asm), rustls-webpki 0.103.17, rustls-pki-types 1.16.0, untrusted, subtle, zeroize, getrandom, libc, once_cell, cfg-if; Rust std; rustc and the linker; libc; the shims and adapters; the four length axioms and the implicit ones ([AXIOMS](../tls/AXIOMS.md)). |
+| `cascabel_tls_pure`: every contract, by the default tactic; 5 mutants refused ([PROOF-STATUS](../tls/pure/PROOF-STATUS.md)). `tls_verdict`: memory safety and no overflow of a program over the foreign surface, *given* the axioms; removing one axiom breaks it. | The shell, the server change, and the wrapper's behaviour: 30 in-memory checks (`tls_self_check`) plus 21 live checks of `test-hello-tls.sh` (the list below is of 2026-12-18). | rustls 0.23.46, ring 0.17.14 (C + asm), rustls-webpki 0.103.17, rustls-pki-types 1.16.0, untrusted, subtle, zeroize, getrandom, libc, once_cell, cfg-if; Rust std; rustc and the linker; libc; the shims and adapters; the four length axioms and the implicit ones ([AXIOMS](../tls/AXIOMS.md)). |
 
 The [verdict's axioms file](../tls/verdict/tls_verdict.verdict.axioms) begins
 `this verdict is conditional: the program's MIR keeps main's contract if these axioms hold`. It
@@ -165,13 +165,17 @@ lists the 9 imports the program reaches. It ends
 
 1. `cargo fetch --offline --locked` for Linux checks that the crates are here. If some are missing, the script
    skips the build (exit 3); any other failure of cargo, such as a wrong crate name in `Cargo.toml`, is an error. `cargo build --offline --locked --release` builds `tls/rust` from the committed `Cargo.lock`.
-2. `rattle interface/bodies/object` runs for each of the three crates and the binary.
+2. `rattle interface/bodies/object` runs for each of the three crates (with `cascabel_tls_client`, four, when `tls_client_check` is built) and the binary.
 3. `rattle shims --crate-name cascabel_tls_ffi`, then `rustc --crate-type rlib` builds the shims
    against `cascabel_tls_rs`.
 4. `rattle imports` writes `imports.o`.
 5. `rustc` links the image from `#![no_main]`, `#[link(name = "imports.o", kind = "static", modifiers = "+verbatim")]`
    and `extern crate cascabel_tls_shims;`.
 6. `strip` the image, then `rattle link --unproved --foreign-stack 1048576 --image`.
+
+`tools/agent/check tls --fast` and `tools/agent/check tls/client --fast` build with this script (its lines are in
+`tls/crates.txt` and `tls/client/crates.txt`) and run the self-checks `tls_self_check` and `tls_client_check` on new
+test certificates. The live checks of `tls/scripts/test-hello-tls.sh` are not among them: the report names them as skipped.
 
 The root scripts are unchanged unless you opt in. `WITH_TLS=1 ./build.sh` and
 `WITH_TLS=1 ./check-with-rattle.sh` (live tests on `TLS_PORT`, default 4711) add this step, and
@@ -258,6 +262,9 @@ modifying `fetch/` or `mail/`:
 
 ## Measurements (one host, 127.0.0.1, rough; `tls/scripts/measure.sh`)
 
+Taken before the first release (2026-12-19), but for the last row, which counts the lines of 2026-12-29. The programs have
+grown since: an unproved build of 2026-12-29 gives 1,323,280 bytes for `hello` and 3,232,480 for `hello_tls` (still +1.9 MB).
+
 | | |
 |---|---|
 | `hello` (plain) | 942,528 bytes |
@@ -267,7 +274,7 @@ modifying `fetch/` or `mail/`:
 | Handshake (curl, `appconnect - connect`, 200 runs) | median 1.62 ms, p90 1.84 ms |
 | Full handshakes, `openssl s_time -new`, one client | 7,809 in 6 s real (2,187 per CPU-second) |
 | GET /big (4 MiB) | 403 MiB/s whole request (including the handler's byte loop); about 1.8 GiB/s after the first byte (an upper bound) |
-| Our code | wrapper 405 lines; ffi 62; pure 168; shell 434; self-check 214 |
+| Our code | wrapper 420 lines; ffi 62; pure 259; shell 548; self-check 223 (`tls/src/check.rs`) |
 
 ## Open problems
 

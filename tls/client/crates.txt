@@ -1,5 +1,15 @@
 # Lines for tls/scripts/build.sh or root build.sh (paths relative to the repo root; prefix with $here/).
+# The crates below this one, repeated from tls/crates.txt: the root build.sh does not hold them.
+crate cascabel_tls_pure $here/tls/pure/src/lib.rt core std
+crate cascabel_tls_ffi $here/tls/ffi/src/lib.rt core std
+crate cascabel_tls $here/tls/src/lib.rs core std cascabel cascabel_tls_pure cascabel_tls_ffi
 # Library crate, in dependency order, for the CRATES=( ... ) array:
 cascabel_tls_client $here/tls/client/src/lib.rs core std cascabel_core cascabel_fetch cascabel_fetch_shell cascabel_mail cascabel_mailer cascabel_tls_pure cascabel_tls
 # Binary entry (binary_line):
 tls_client_check $here/tls/client/tests/client_check.rs core std cascabel_core cascabel_fetch cascabel_fetch_shell cascabel_mail cascabel_mailer cascabel_tls_pure cascabel_tls cascabel_tls_client
+# Built and run as tls/client/check-with-rattle.sh does (its servers are threads of the check, on loopback ports).
+#! link tls_client_check tls/scripts/build.sh
+#! fixture tls_client_check tls/scripts/make-certs.sh
+#! selfcheck tls_client_check {fixture}/ca.pem {fixture}/chain.pem {fixture}/key.pem {fixture}/other-ca.pem {fixture}/other-chain.pem {fixture}/other-key.pem
+#! expect tls_client_check , 0 failed
+#! count-lines tls_client_check

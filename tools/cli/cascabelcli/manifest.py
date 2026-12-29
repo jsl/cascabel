@@ -6,10 +6,11 @@ Every line `tools/agent` accepts means the same here:
     [crate|bin|binary] NAME PATH DEP...    PATH from the repository root ($here, $lib, $db too)
     #! selfcheck NAME ARG...               self-check arguments (`skip`: only build)
     #! expect NAME TEXT                    the self-check must print TEXT
+    #! count-lines, link, fixture, left-out    as in tools/agent/README.md
     # comment
 
-Extensions, read only by `cascabel` (tools/agent ignores unknown `#!` lines, build.sh never
-sees this file):
+Extensions, read only by `cascabel` (tools/agent passes over them, build.sh never sees
+this file):
 
     $app / ${app} in PATH                  the folder holding this crates.txt (an app outside the
                                            checkout; such a file is then read by cascabel only)
@@ -36,7 +37,8 @@ from dataclasses import dataclass, field
 from agentkit import buildtable as bt
 
 MANIFEST = "crates.txt"
-KNOWN_DIRECTIVES = {"selfcheck", "expect", "run", "port", "dev-env", "watch", "migrate"}
+KNOWN_DIRECTIVES = {"selfcheck", "expect", *bt.CLI_DIRECTIVES}
+AGENT_DIRECTIVES = {"count-lines", "left-out", *bt.SCRIPT_DIRECTIVES}   # read by agentkit.buildtable, see resolve()
 SKIP_DIRS = {".git", "build", "node_modules", "bazel-out", "samples", "fixtures", "templates", ".tmp", "broken"}
 
 
@@ -124,7 +126,7 @@ def read(directory: str, root: str, library: str) -> Manifest:
             elif d in KNOWN_DIRECTIVES:
                 raise ManifestError("manifest-syntax", f"{where}: malformed `#! {d}` line: {raw.strip()!r}",
                                     f"fix {where} (tools/cli/README.md, Manifest format)", file=path, line=no)
-            else:
+            elif d not in AGENT_DIRECTIVES:
                 m.warnings.append(f"{where}: unknown directive `#! {d}` (ignored)")
             continue
         if not ln or ln.startswith("#"):
@@ -242,11 +244,17 @@ def resolve(directory: str, root: str, library: str) -> Resolved:
         crates[e.name] = bt.Crate(e.name, e.root, e.deps, origin="crates.txt")
         origins[e.name] = os.path.relpath(m.path, root) if m.path.startswith(root + "/") else m.path
     binaries = dict(base.binaries)
+    try:
+        declared = {b.name: b for b in bt.read_crates_txt(directory, root, library)[1]}
+        left_out = bt.read_left_out(directory)
+    except ValueError as e:
+        raise ManifestError("manifest-syntax", str(e), "fix that line (tools/agent/README.md)", file=m.path)
     for e in m.binaries:
         b = bt.Binary(e.name, e.root, e.deps, origin="crates.txt")
         if e.name in m.selfcheck:
             b.args = m.selfcheck[e.name]
         b.expect = m.expect.get(e.name, [])
+        b.count_lines, b.link, b.fixture = (getattr(declared[e.name], k) for k in ("count_lines", "link", "fixture"))
         binaries[e.name] = b
     # Own entries: the manifest's lines, or (a folder already in build.sh) build.sh's under it.
     tmp = bt.Table(crates, binaries, library)
@@ -296,7 +304,7 @@ def resolve(directory: str, root: str, library: str) -> Resolved:
     except ManifestError:
         rest_order = rest   # an unrelated library's cycle is not this folder's problem
     ordered = {n: crates[n] for n in order + rest_order}
-    table = bt.Table(ordered, binaries, library)
+    table = bt.Table(ordered, binaries, library, left_out)
     used = set(order)
     notes = [x for x in notes if x.split(":")[0] in used or x.startswith("skipped")]
     return Resolved(table, m, own_c, own_b, order, {n: origins.get(n) for n in order}, notes + m.warnings)

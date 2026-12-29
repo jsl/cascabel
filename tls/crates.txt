@@ -1,0 +1,20 @@
+# Entries for tools/agent/check, from the tables of tls/scripts/build.sh (NAME PATH DEP..., from the repository root).
+# The root build.sh does not hold them: its `rattle build` cannot join foreign code. See tools/agent/README.md.
+crate cascabel_tls_pure tls/pure/src/lib.rt core std
+crate cascabel_tls_ffi tls/ffi/src/lib.rt core std
+crate cascabel_tls tls/src/lib.rs core std cascabel cascabel_tls_pure cascabel_tls_ffi
+# The in-memory self-check, as tls/scripts/test-hello-tls.sh runs it.
+bin tls_self_check tls/tests/self_check.rs core std cascabel_tls
+#! link tls_self_check tls/scripts/build.sh
+#! fixture tls_self_check tls/scripts/make-certs.sh
+#! selfcheck tls_self_check {fixture}/chain.pem {fixture}/key.pem {fixture}/ca.pem {fixture}/other-ca.pem
+#! expect tls_self_check tls self-check: all passed
+#! count-lines tls_self_check
+# A client for a server that is running: only built here.
+bin tls_client tls/tests/client.rs core std cascabel_tls
+#! link tls_client tls/scripts/build.sh
+#! selfcheck tls_client skip
+#! left-out tls/scripts/test-hello-tls.sh: its live checks need the hello_tls server on a TCP port, curl and openssl s_client; of its checks only tls_self_check runs here
+#! left-out tls/scripts/test-make-certs.sh: tests of the script that makes the test certificates, not of these crates
+#! left-out tls/client: a folder of its own; run this command on tls/client
+#! left-out tls/verdict: a proved program; only its Bazel build makes it

@@ -10,6 +10,7 @@ is the authority on whether anything holds.
 
 from __future__ import annotations
 
+import os
 import re
 
 # ----------------------------------------------------------------------------- the compiler
@@ -69,6 +70,11 @@ def _strip_root(path: str, root: str | None) -> str:
     if root and path.startswith(root.rstrip("/") + "/"):
         return path[len(root.rstrip("/")) + 1:]
     return path
+
+
+def place(d: dict) -> str:
+    """FILE:LINE:COLUMN of diagnostic D as far as it has them: a script that failed has a file only."""
+    return ":".join(str(d[k]) for k in ("file", "line", "column") if d.get(k) is not None) if d.get("file") else "(no location)"
 
 
 def parse_rattle(text: str, root: str | None = None, tool: str = "rattle") -> list:
@@ -154,6 +160,84 @@ def parse_rattle(text: str, root: str | None = None, tool: str = "rattle") -> li
         if not d["notes"]:
             del d["notes"]
     return out
+
+
+# ----------------------------------------------------------------------------- `#! link` scripts
+
+COMPILERS = ("rattle", "rustc")
+# The line that ends a compiler's errors says which compiler it was. cargo prints rustc's errors
+# with paths from the package's folder (or its workspace's), which its `Compiling` line names.
+_RATTLE_END = re.compile(r"^found \d+ errors?$")
+_RUSTC_END = re.compile(r"^error: (?:aborting due to|could not compile `(?P<crate>[^`]+)`)")
+_COMPILING = re.compile(r"^\s*Compiling (?P<crate>\S+) v\S+ \((?P<dir>/.*)\)$")
+
+
+def parse_script(text: str, root: str) -> list:
+    """The errors in the output of a `#! link` script. TOOL is the program that printed each one:
+    `rattle`, `rustc`, or `cargo` for an error in a Cargo file. FILE exists (from ROOT, or absolute
+    outside it); a printed path that leads to no file is kept in the message only. An `error:` line of any other
+    program is not here: the caller reports the script."""
+    out, block, folders = [], [], {}
+
+    def errors(tool):
+        ds = [dict(d, tool=tool) for d in parse_rattle("\n".join(block)) if d["severity"] == "error"]
+        for d in ds:
+            d["hint"] = d["hint"] and d["hint"].replace(root.rstrip("/") + "/", "")
+        return ds
+    for line in text.splitlines():
+        c = _COMPILING.match(line)
+        if c:
+            folders[c.group("crate")] = c.group("dir")
+        end = _RUSTC_END.match(line)
+        if not end and not _RATTLE_END.match(line):
+            block.append(line)
+            continue
+        found = errors("rustc" if end else "rattle")
+        if end and not found and not out:
+            block.append(line)
+            found = errors("rustc")
+        first = folders.get(end.group("crate")) if end else None
+        out += [_locate(d, block, root, [first] if first else list(folders.values())) for d in found]
+        block = []
+    out += [_locate(d, block, root, []) for d in errors("cargo")
+            if d["file"] and os.path.basename(d["file"]) in ("Cargo.toml", "Cargo.lock")]
+    return out
+
+
+def _locate(d: dict, block: list, root: str, folders: list) -> dict:
+    """D with the file that its printed path means: from ROOT, one of FOLDERS or a folder above
+    it, whichever holds the source line that the compiler quoted."""
+    if not d["file"]:
+        return d
+    at = next(i for i, ln in enumerate(block) if re.match(rf"\s*-->\s*{re.escape(d['file'])}:{d['line']}:{d['column']}\s*$", ln))
+    quoted = None
+    for ln in block[at + 1:]:
+        m = re.match(rf"\s*{d['line']} \|(.*)", ln)
+        if m or not ln.strip():   # a line that is cut short (`...`) cannot be compared
+            quoted = m.group(1) if m and "..." not in ln else None
+            break
+    tops = []
+    for folder in folders:
+        while folder not in tops:
+            tops.append(folder)
+            folder = os.path.dirname(folder)
+    for top in [root] + tops:
+        path = os.path.normpath(os.path.join(top, d["file"]))   # D's own path when it is absolute
+        if os.path.isfile(path) and _holds(path, d["line"], quoted):
+            return dict(d, file=_strip_root(path, root))
+    return dict(d, file=None, line=None, column=None, message=f"{d['message']} (printed for {d['file']}:{d['line']})")
+
+
+def _holds(path: str, number: int, quoted: str | None) -> bool:
+    """Whether PATH has a line NUMBER and, when the compiler quoted it, that line is QUOTED."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        lines = fh.read().split("\n")
+    if not 1 <= number <= len(lines):
+        return False
+    if quoted is None:
+        return True
+    words = quoted.split()
+    return lines[number - 1].split() in (words, words[1:] if words[:1] == ["/"] else words)   # `/`: a span of several lines
 
 
 # ----------------------------------------------------------------------------- antt
@@ -262,10 +346,12 @@ _COUNT = re.compile(r"(?P<checks>\d+) checks?, (?P<failed>\d+) failed")
 _PASSED = re.compile(r"^[A-Za-z_][\w-]*: (?P<passed>\d+) passed, (?P<failed>\d+) failed\b", re.M)
 
 
-def parse_selfcheck(text: str) -> dict:
+def parse_selfcheck(text: str, count_lines: bool = False) -> dict:
     """Counted checks (`N checks, M failed`, summed over every such line; failing that, the
-    libraries' `NAME: N passed, M failed` lines, N + M checks), `all passed`
-    lines, and `FAIL ...` lines (first 20)."""
+    libraries' `NAME: N passed, M failed` lines, N + M checks; failing both, with COUNT_LINES,
+    one check for each line that starts with `ok ` and each `FAIL` line), `all passed`
+    lines, and `FAIL ...` lines (first 20). With COUNT_LINES every `FAIL` line is a failed check,
+    also beside a total that does not count it."""
     checks = failed = 0
     seen = False
     for m in _COUNT.finditer(text):
@@ -274,5 +360,10 @@ def parse_selfcheck(text: str) -> dict:
         for m in _PASSED.finditer(text):
             checks += int(m.group("passed")) + int(m.group("failed")); failed += int(m.group("failed")); seen = True
     fails = [ln.strip() for ln in text.splitlines() if re.match(r"^\s*FAIL\b", ln)]
+    if count_lines:
+        if not seen:
+            checks = len(re.findall(r"^ok ", text, re.M)) + len(fails)
+            seen = checks > 0
+        failed = max(failed, len(fails))
     return {"checks": checks if seen else None, "failed": failed if seen else len(fails),
             "all_passed_line": bool(re.search(r"all passed", text)), "failures": fails[:20]}
