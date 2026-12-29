@@ -40,7 +40,8 @@ One Markdown file per crate, with no implementation bodies:
 - what `BUILD.bazel` takes on trust: axioms, unproved modules, `proved = False`,
   `proves_on_build = False`, plus crate attributes and `specs/Allows.antt`;
 - for an app, a table of its framework declarations: schema entities (fields, bounds, nullability,
-  defaults, uniques, checks), typed routes, router registrations (read-only GET or write),
+  defaults, uniques, checks), typed routes, router registrations (read-only or write, and
+  the guard or `public`, and the function that builds the router: a self-check's router is listed too),
   procedures (read or write, argument and result shapes) and channels (message shape, who may
   listen). For most apps these are what a person reviews ([contracts.md](contracts.md)).
 
@@ -168,9 +169,9 @@ Every check is a **heuristic** over text. Most come from Rattle's
 
 The test fixture `tools/contracts/tests/fixtures/weak` seeds one case of each check; the test
 suite checks every one is flagged, and that the `good` fixture, `json` and `db/schema` raise no
-warning. On `core` the only warnings are the five parsers whose `ensures` only bound their
-output (`split_urlencoded`, `split_lines`, `parse_request_line`, `parse_header_line`,
-`parse_head`); `core/PROOF-STATUS.md` describes the same contracts as bounds.
+warning. `core` raises none either: its five parsers (`split_urlencoded`, `split_lines`,
+`parse_request_line`, `parse_header_line`, `parse_head`) state what they parse, as
+`core/PROOF-STATUS.md` lists.
 
 ## Tests
 
@@ -196,8 +197,13 @@ fixtures. They run in about a second and never run Bazel. Temporary files go und
 - **Other crates are not followed.** A ghost import from another crate's specs is listed by
   name and not hashed.
 - **Declarations are found by constructor name** (`EntityDef { .. }`, `Procedure::write(..)`,
-  `Channel::new(..)`, `Router::builder()` chains, functions returning `RouteN`). One built
-  another way, through a loop or a helper, is not found, or is shown as the expression written.
+  `Channel::new(..)`, functions returning `RouteN`, and calls chained on `Router::secure(..)`,
+  `Router::public()`, `Router::<App>::secure(..)` or a variable bound to such a chain in the same
+  block). One built another way, through a loop or a helper, is not found, or is shown as the
+  expression written. So registrations are missed in a function that takes the builder
+  (`client_runtime::routes(builder)`) and on a variable bound to what a function returned
+  (`let b = admin.register(Router::secure(access))`), and nothing in the output says so. A guard is
+  shown as written: for `get_for(path, guard, ..)` that is the name `guard`, not its definition.
 - **Weakening flags are textual.** `diff` cannot tell a stronger `ensures` from a weaker one;
   it lists every changed clause. A clause split in two looks like a removal.
 - **Mutation kills depend on the proofs.** A mutant can be refused because the original loop
