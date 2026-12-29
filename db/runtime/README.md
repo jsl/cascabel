@@ -49,7 +49,9 @@ let w: Db<_> = db.split();                                       // another writ
     write transaction first takes the lock the old session holds.
   - `transaction_reported` is `transaction_with` whose error also says whether COMMIT was tried and
     whether the session was lost (`TxFailure`). Only `commit_tried == false` is certain to have
-    written nothing. It never reruns anything either.
+    written nothing, provided that no store rule ends the transaction itself (rules are trusted code)
+    and that the backend reports `Busy` only for a transaction that did not commit. Like
+    `transaction_with`, it reruns `work` only after `Busy`, never because the connection died.
   - An idle session's loss is found by the next job on it, which fails. Later jobs reconnect.
   - A worker without a connection fails its jobs with the last connect error, and their work never
     starts. Attempts are spaced 10 ms to 1 s apart per worker, so recovery can lag the server by

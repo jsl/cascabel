@@ -37,6 +37,9 @@ impl TxError for DbError {
 /// | true | true | **Unknown**: the session was lost during COMMIT, which may have taken effect. |
 /// | true | false | COMMIT failed on a session that still works. What that means is the backend's to say: SQLite and PostgreSQL rolled back. |
 ///
+/// Every row but the third needs store rules that leave `begin`, `commit` and `rollback` to the
+/// pool. If a rule does not, this table says nothing about what was written: a rule that commits and
+/// then fails, for example, leaves its rows although `commit_tried` is false.
 /// `session_lost` is `Connection::is_broken`, so for a backend that does not implement it it is
 /// false even after a loss, and a failed COMMIT then says nothing about whether it applied.
 /// `Busy` is always reported with `commit_tried` false, also when COMMIT itself returned it: a
@@ -573,7 +576,8 @@ impl<B: Backend> Db<B> {
 
     /// `transaction_with`, whose error also says whether the transaction can have committed
     /// (`TxFailure`). For code that decides whether to run the work again: only a failure with
-    /// `commit_tried` false is certain to have written nothing. If the pool shuts down before
+    /// `commit_tried` false is certain to have written nothing. This needs store rules that leave
+    /// `begin`, `commit` and `rollback` to the pool. If the pool shuts down before
     /// it answers, the error is `Closed` and the outcome is reported as unknown.
     pub fn transaction_reported<R, E, F>(&mut self, work: F) -> Result<R, TxFailure<E>>
     where

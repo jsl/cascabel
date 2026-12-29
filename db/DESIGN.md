@@ -592,7 +592,10 @@ pub fn check_rules<C: Connection>(.., rules: &[StoreRule<C>]) -> Result<(), DbEr
 - `migrate` runs `MetaInit`, reads the stored schema (absent → `Schema::empty()`, undecodable → `Corrupt`), computes
   `diff`, refuses destructive steps under `Safe` (`Misuse`, nothing applied), executes each step against `target`,
   then `MetaPut{target.encode()}`. The caller supplies the write transaction. `plan` only reports.
-- `check_rules` returns `Rule(name)` for the first rule that is false.
+- `check_rules` returns `Rule(name)` for the first rule that is false. A rule is trusted: it gets the
+  connection, and must leave `begin`, `commit` and `rollback` to the caller. This is a condition, not checked. The
+  promise that `commit_tried == false` means that nothing was written depends on it. `holds` keeps its type, because
+  a narrower one would change the public interface.
 
 ### 5.6 Specs and theorems (`query/specs/Lib.antt`, `proofs/`)
 | Id | Statement | Kind |

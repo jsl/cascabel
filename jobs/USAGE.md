@@ -138,7 +138,7 @@ fn mark<B: Backend>(app: &App, invoice: u64, cx: &mut WriteJobCx<B>, claim: Clai
     // after a lease check inside it.
     match cx.complete_in(claim, move |tx| mark_sent(tx, invoice)) {
         Ok((settled, _)) => settled,
-        Err((claim, JobError::LeaseLost)) => claim.retry(),   // nothing was written
+        Err((claim, JobError::LeaseLost)) => claim.retry(),   // nothing was written (condition: see below)
         Err((claim, _)) => claim.retry(),
     }
 }
@@ -153,30 +153,40 @@ let workers = registry.start_workers(db.split(), jobs, state, WorkerConfig::new(
 
 - `cx.complete_in(claim, work)`: `work` runs in one write transaction with the lease check
   (state, attempt, expiry) and the job's completion. `Ok((settled, r))`: committed; return
-  `settled`. `Err((claim, e))`: nothing was written; the claim comes back unused. One exception:
-  after a session lost during the commit (`StoreFailed`) the commit may have taken effect, and a
-  decision about the claim is then refused, because the job is done. A claim that
+  `settled`. `Err((claim, e))`: nothing was written; the claim comes back unused. This needs
+  store rules that leave `begin`, `commit` and `rollback` to the pool. It also needs that the backend's failed
+  commit wrote nothing if the session still works, that it returns `Busy` only when nothing was committed, and that
+  its `Connection::is_broken` reports a lost session: without that, a session lost during the commit looks like a
+  refused commit. Two exceptions, where the outcome is
+  unknown: the session was lost during the commit (`StoreFailed`), or the pool closed before it answered
+  (`Closed`). If the commit took effect, a decision about the claim is refused, because the job is done. A claim that
   is not this job's, a second completion, and a `CommittedNotification` job are refused
   (`jobs.store_failed`). `work` may run more than once (`Busy`): make it re-runnable.
   `complete_in_with` is the same for work with its own `TxError`.
 - `register_tx` runs its body through `complete_in`: rows and completion commit together. When
-  that fails:
+  that fails, the worker decides:
 
-  | Failure | The job |
+  | Failure, the first row that fits | The worker's decision |
   |---|---|
-  | `Busy`, or the lease was lost | retried after its backoff |
-  | The database session was lost before the commit, and the body returned `Io` or `Timeout`, or the store failure of the jobs API | retried after its backoff: nothing was written. The body's own `Io` or `Timeout` cannot be told from the store's, so it counts here too |
-  | The session was lost during the commit | unknown, so no decision is stored. Done if the commit took effect; otherwise it runs again once its lease expires |
-  | Anything else: another error of the body, also when the session is lost at the same moment; on a working session its own `Io` too; a broken store rule, a constraint, any `Io` on a working session, such as a full disk | dead |
+  | The backend reports the session as lost during the commit, or the pool closed before it answered | none: whether the commit took effect is unknown. If it did, the job is done |
+  | The error is `Busy`, or the lease was lost | retry |
+  | The session was lost before the commit, or none could be opened, **and** the error is `Io`, `Timeout` or the store failure of the jobs API | retry: nothing was written (if no store rule ends the transaction itself). The body's own `Io` or `Timeout` cannot be told from the store's, so it counts here too |
+  | Anything else: every other error, also when the session is lost at the same moment, from the body or from the database backend (`Misuse` for a wrong setting, say); on a working session `Io` and `Timeout` too, for example a full disk; a broken store rule, a constraint | dead |
+
+  With a backend that does not report a lost session, a failed commit falls under the last row, although it may have
+  taken effect. If it did, the job is done, and the decision is not stored.
+
+  A decision is not yet the job's state: a second transaction has to store it, and it does so only while the job is
+  still claimed under this run's attempt. Stored, a retry makes the job ready again after its backoff if it has
+  an attempt left, and dead if not. Without a stored decision (there is none, the transaction that stores it fails, for example because the server is still down, or
+  another worker has found the lease expired) the lease decides: once it has expired, the next worker that looks
+  makes the job ready at once, without a backoff, if it has an attempt left, and dead if not, even one
+  that its body had refused. If another worker has claimed the job since, that run decides.
 
   The codes `jobs.store_busy`, `jobs.lease_lost` and `jobs.store_failed` are reserved for the jobs API. The
   worker sees only the code, so a `DbError::Rule` that the body makes with one of them counts as the API's:
-  the first two are retried like `Busy`, the third like the store failure above. Do not use them for a
+  the first two count like `Busy`, the third like the store failure above. Do not use them for a
   refusal of your own.
-
-  Storing the first, second or last of these takes a second transaction. If that fails too, because
-  the server is still down, no decision is stored: the job stays leased and, if it has attempts
-  left, runs again once its lease expires, even one that its body had refused.
 
   Every run counts against `max_attempts`. Only a backend that implements `Connection::is_broken`
   (PostgreSQL) reports a lost session, so on SQLite an `Io` is always the last row. The body can
