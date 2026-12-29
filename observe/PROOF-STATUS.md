@@ -1,7 +1,8 @@
 # cascabel_observe: proof status
 
-Date: 2026-12-18. Compiler: `$RATTLE_CHECKOUT` (the checkout the lane module points
-at), Bazel 9.3.1, following `docs/building.md`.
+Date: 2026-12-18. The verified build, self-check, demos and planted bugs were run again on
+2026-12-29. Compiler: `$RATTLE_CHECKOUT` (the checkout the lane module points at), Bazel 9.3.1,
+following `docs/building.md`.
 
 ## Verdict
 
@@ -12,36 +13,30 @@ axiom, no hole, no `postulate`, and nothing marked `unproved` (`BUILD.bazel` lis
 Every plain-Rattle function in the crate, with or without a contract, is also proved free of
 out-of-bounds indexing, overflow and bad casts, and each `#[total]` one to end without panicking.
 
+`tools/agent/check observe --planted --write-status` prints a report. Its steps `verify` and `planted`
+say:
+
 ```
-$ observe/scripts/prove.sh $CASCABEL_SCRATCH/lanes/lib-observe/out/proof
-cascabel_observe passes its trial, given --threads 8. Only a build checks the rest, and gives a verdict.
-ERROR: .../json/BUILD.bazel:7:15: Checking the theorem of //json:cascabel_json failed
-VERDICT: proved (own checks; build blocked upstream by cascabel_json)
+verify: 1 of 1 targets proved
+planted: 13 of 13 planted bugs refused by the verified build
 ```
 
-**Update.** The block described below is gone: `//json:cascabel_json` is proved
-([json/PROOF-STATUS.md](../json/PROOF-STATUS.md)), and the recorded release run lists `//observe:*` as
-proved ([docs/guarantees.md](../docs/guarantees.md)). `status.json` still holds the older result,
-`blocked`, until `tools/agent/check observe --planted --write-status` writes it again. The rest of this
-section describes the run of 2026-12-18.
-
-**Read this before quoting the verdict.** `bazel build //observe:cascabel_observe` exits 1,
-and the only failed action is **cascabel_json's own theorem**: its `decode`/`decode_with`
-`accepted`/`rejected` clauses are open upstream (`json/PROOF-STATUS.md`), and building any crate
-that depends on cascabel_json builds that theorem. cascabel_observe's contracts, theorem, `.tests`
-theorem and typing all pass in the same build (`--keep_going`; none of them reads cascabel_json's
-theorem, checked by `bazel aquery` in `prove.sh`). The `.dev` trial, which checks the crate
-alone, exits 0. So there is no exit-0 verdict until cascabel_json's decode goals close. This
-crate uses only `push_string` from cascabel_json, whose contract is among those proved there.
+That run of 2026-12-29 wrote `status.json`: `cascabel_observe` is `proved`, with 81 of 81 contracted
+items. Bazel used its `processwrapper-sandbox` and a disk cache. The first run, on 2026-12-18, could not
+give this verdict: `bazel build //observe:cascabel_observe` then failed at the theorem of cascabel_json,
+which is proved since ([json/PROOF-STATUS.md](../json/PROOF-STATUS.md)). This crate uses only
+`push_string` from cascabel_json, whose contract is among those proved there.
 
 The IO shell, `//observe/shell:cascabel_observe_shell` (Rust dialect, no contracts), also
-passes its own checks in that build: the dialect's safety proof, with one goal (`getrandom`'s
-buffer is non-empty) closed by the default tactic in `shell/proofs/Lib.antt`. That says nothing
-about what it does, only that it is memory-safe; `unwrap` on a lock can still panic.
+has a passing verified build. The command above does not build it, so `status.json` lists it as
+`not_run`; `./verify.sh //observe/shell:cascabel_observe_shell` does. That build checks the dialect's
+safety proof, with one goal (`getrandom`'s buffer is non-empty) closed by the default tactic in
+`shell/proofs/Lib.antt`. That says nothing about what it does, only that it is memory-safe;
+`unwrap` on a lock can still panic.
 
 ## Contracts, one by one
 
-Each row is **proved and checked** by the build above (`status.json` lists the 58 entries).
+Each row is **proved and checked** by the build above (`status.json` lists the 81 entries).
 
 | Function or type | Contract |
 |---|---|
@@ -74,7 +69,8 @@ Each row is **proved and checked** by the build above (`status.json` lists the 5
 `scripts/mutate.py` copies the crate into a second lane module
 (`$CASCABEL_SCRATCH/lanes/lib-observe/broken`), first builds it unchanged as a control (it
 must pass its own checks), then plants one bug at a time and runs `bazel build`. Run on
-2026-12-18: **13 of 13 refused** (`$CASCABEL_SCRATCH/lanes/lib-observe/mutate2.log`).
+2026-12-18: **13 of 13 refused** (`$CASCABEL_SCRATCH/lanes/lib-observe/mutate2.log`). On 2026-12-29
+`tools/agent/check observe --planted` refused the same 13, each at the line shown here.
 
 ```
 REFUSED  push_text writes the text without escaping it (log injection)
@@ -111,7 +107,7 @@ REFUSED  the buffer keeps a line past its capacity                goal invariant
 
 ## Tested only
 
-`tests/self_check.rs` (`observe_check`): **266,374 checks, 0 failed**. Among them: 6,000 random
+`tests/self_check.rs` (`observe_check`): **266,372 checks, 0 failed**. Among them: 6,000 random
 events with hostile bytes (controls, quotes, backslashes, bytes above 127) in every personal
 and secret field, each line decoded and compared field by field with a reference; no run of
 five letters or digits of a hidden value appears in any line; a forged-line attack; every

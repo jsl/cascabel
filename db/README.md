@@ -12,10 +12,14 @@ and typed accessors. SQLite is the first backend, behind a statement-level backe
 PostgreSQL is the second ([postgres/USAGE.md](postgres/USAGE.md)); a pure in-memory backend is the
 reference semantics. A thread-pool runtime makes it concurrent.
 
-This is a **spike**. Every crate, its self-check, the runtime integration test and the
-`examples/notes` program (joined to real SQLite) compile with the real Rattle compiler in
-**unproved** mode and pass; no contract has been checked and no program has a verdict. See
-[Status](#status) and [RATTLE-FINDINGS.md](RATTLE-FINDINGS.md).
+This is a **spike**. `db_schema`, `db_query`, `db_runtime` and `db_sqlite` have passing verified
+builds; for the Rust-dialect code these prove memory safety only, and its behaviour is tested. The build of
+`db_schema` leaves out one module, `selfcheck`, its test harness, which is not proved.
+What is proved, and what is only tested, is in [schema/PROOF-STATUS.md](schema/PROOF-STATUS.md),
+[query/PROOF-STATUS.md](query/PROOF-STATUS.md), [sqlite/PROOF-STATUS.md](sqlite/PROOF-STATUS.md)
+and [docs/guarantees.md](../docs/guarantees.md). [Status](#status) and the last two columns of the
+table under [Guarantees](#guarantees) are older: they record 2026-12-18 and 2026-12-19. See also
+[RATTLE-FINDINGS.md](RATTLE-FINDINGS.md).
 
 ## Influences
 
@@ -52,8 +56,9 @@ db_postgres      (postgres/shell, Rust dialect) PgBackend: native v3 protocol ov
 `db_sqlite` and `db_runtime` do not depend on each other; an application joins them. The
 PostgreSQL backend (decided 2026-12-19) depends only on `db_schema`, `db_query` and
 `cascabel_crypto`, passes the same shared suites as SQLite (conformance, differential against
-`MemBackend`, stress), and builds with plain `rattle build --unproved`; it has no TLS yet (a
-non-loopback host needs `dangerously_plaintext()`). See [postgres/USAGE.md](postgres/USAGE.md) and
+`MemBackend`, stress), and builds with plain `rattle build --unproved`. That plain build has no TLS, so a
+non-loopback host needs `dangerously_plaintext()`; the TLS build of the same crate, which also
+needs `cascabel_tls`, has it. See [postgres/USAGE.md](postgres/USAGE.md) and
 [postgres/PROOF-STATUS.md](postgres/PROOF-STATUS.md).
 Evolving a schema that already holds rows (rebuilds, renames, narrowing, drops, backups,
 preview): [MIGRATIONS.md](MIGRATIONS.md), `db_query::evolve` and `db_sqlite::migration`.
@@ -76,6 +81,7 @@ fn at_most_three_pinned<C: db_query::Connection>(c: &mut C, s: &db_schema::Schem
     Ok(db_query::store::count(c, s, NOTE, pinned)? <= 3)
 }
 
+// A rule is trusted: it must leave begin, commit and rollback to the pool. This is not checked.
 let rules = vec![StoreRule { name: "at_most_three_pinned".into(), holds: at_most_three_pinned }];
 let mut db = Db::open(SqliteBackend::file("notes.db"), example::schema(), rules, default_config())?;
 db.migrate(MigratePolicy::Safe)?;                       // destructive steps are refused
@@ -96,8 +102,13 @@ let r: Result<i64, AppError> = db.transaction_with(|tx| { /* ..; */ Err(AppError
 ```
 
 (This snippet, wrapped in a `fn run() -> Result<(), DbError>`, was compiled and run against
-real SQLite through the rustc proxy on 2026-12-18; it is not part of the automated check. The
+real SQLite through the rustc proxy on 2026-12-29; it is not part of the automated check. The
 full example it is condensed from is built by Rattle with `./build.sh notes`.)
+
+A store rule gets the write connection, so it could call `begin`, `commit` or `rollback`. It must not:
+this is a condition on the application, and nothing checks it. If a rule breaks it, `commit_tried == false`
+in the error of `transaction_reported` no longer means that nothing was written
+([DESIGN.md](DESIGN.md#55-store-operations-storers-rust-dialect), 5.5).
 
 ## Guarantees
 
@@ -113,14 +124,14 @@ both under the rustc proxy and as Rattle-built binaries.
 |---|---|---|---|---|
 | SQL injection is unrepresentable: no interface takes SQL text; values are only bound parameters | yes | compiles; no probe (structural) | Q1, Q3 on `render`, unchecked | Q1, Q2 (non-interference), Q4 on the spec-level filter renderer (`query/proofs/SpecFacts.antt`), not on the Rattle code |
 | No write bypasses validation (`ValidRow`, `Row` have private fields and checking constructors) | yes | rejects a violation: `` `ValidRow` has no visible field `def` `` | S1, S2, unchecked | no |
-| What validation accepts, the table's CHECKs accept | no (shared semantics, tested differentially against real SQLite) | differential(Mem, SQLite) passes in the Rattle-built `check_sqlite` (6963 checks), on SQLite 3.55.0 and 3.45.1 | S3, S4, unchecked | S3 body facts in `schema/proofs/SpecFacts.antt`; Q7 (SQLite's CHECK semantics) is an axiom, tested only |
+| What validation accepts, the table's CHECKs accept | no (shared semantics, tested differentially against real SQLite) | differential(Mem, SQLite) passes in the Rattle-built `check_sqlite` (7540 checks), on SQLite 3.55.0 and 3.53.4 ([sqlite/PROOF-STATUS.md](sqlite/PROOF-STATUS.md)) | S3, S4, unchecked | S3 body facts in `schema/proofs/SpecFacts.antt`; Q7 (SQLite's CHECK semantics) is an axiom, tested only |
 | Rows reaching the application conform (`row_check` on every read; failure is `Corrupt`) | yes | ghost `conforms` is invisible to exec code; its text is unchecked | `Row` ghost `conforms` | no |
 | Uniqueness and references are race-free (database constraints, mapped to issues) | yes | `notes` checks it under 8 writers on both backends: passes | no | no |
 | Readers cannot write (`ReadTx` has no write methods; read-only connections) | yes | rejects a violation: `` `&mut ReadTx<MemConn>` has no method `insert` `` | no | no |
 | Writing needs the write capability: `&mut Db` (`Db` is not `Clone`; `transaction`, `submit_transaction`, `try_submit_transaction`, `migrate`, `split`, `shutdown` take `&mut self`); `DbReader` has no write method. A GET handler (`&S`) cannot write | yes | rejects 5 violations (`runtime/broken/`, root `check-with-rattle.sh`): `this place can't be borrowed as mutable`, `` `Db<MemBackend>` has no method `clone` ``, `` `DbReader<MemBackend>` has no method `transaction` `` | no | no |
 | Retried transactions are sound (closure is `Fn`, sees only the transaction) | yes | rejects a violation: `` this closure changes what it captures, so it isn't `Fn` `` | no | no |
 | Destructive migrations are opt-in (`Safe` refuses before anything runs) | yes | self-checks pass | Q6 on `policy_check`, unchecked | no |
-| Live-schema migrations keep the data (`db_sqlite::migration`, [MIGRATIONS.md](MIGRATIONS.md)): per-step acknowledgements, declared renames, preview = apply, verified backup, probes with counts, one transaction | `Plan` has private fields; apply refuses a plan made from another stored schema | 294 checks on real SQLite files with rows (`./build.sh sqlite --run`) | `evolve.rt` contracts | `plan`: no acknowledgement ⇒ no destructive step, no stored column or table dropped; every DDL op `ddl_ok` (db_query `bazel build`, 2026-12-19) |
+| Live-schema migrations keep the data (`db_sqlite::migration`, [MIGRATIONS.md](MIGRATIONS.md)): per-step acknowledgements, declared renames, preview = apply, verified backup, probes with counts, one transaction | `Plan` has private fields; apply refuses a plan made from another stored schema | 312 checks on real SQLite files with rows (`./build.sh sqlite --run`) | `evolve.rt` contracts | `plan`: no acknowledgement ⇒ no destructive step, no stored column or table dropped; every DDL op `ddl_ok` (db_query `bazel build`, 2026-12-19) |
 | Generated identifiers cannot escape quoting | yes | self-checks pass | S9, unchecked | S9, Q4 (spec level) |
 
 Across FFI nothing is provable: every `sqlite3_*` declaration is a foreign axiom. Not enforced by
