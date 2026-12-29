@@ -278,6 +278,21 @@ trim_ows_right_acc-stop xs s e b lt le eb bad =
     let lc = length-cut xs s (e - 1) (omega (le)) in
     grind (cs, trim_ows_right_acc-snoc s s (cut xs s (e - 1)) b, bad, lc, lt)
 
+-- The two lemmas above for whatever byte stands last, so that a caller names no byte of its own.
+pub trim_ows_right_acc-drop-last : (xs : List ℕ) (s e : ℕ) → s < e → e ≤ length xs
+    → ((b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ true)
+    → trim_ows_right_acc s s (cut xs s (e - 1)) ≡ trim_ows_right_acc s s (cut xs s e)
+trim_ows_right_acc-drop-last xs s e lt le ows =
+    let last = has_some xs (e - 1) (omega (lt, le)) in
+    trim_ows_right_acc-step xs s e last.0 lt le last.1 (ows last.0 last.1)
+
+pub trim_ows_right_acc-keep-last : (xs : List ℕ) (s e : ℕ) → s < e → e ≤ length xs
+    → ((b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ false)
+    → trim_ows_right_acc s s (cut xs s e) ≡ e
+trim_ows_right_acc-keep-last xs s e lt le kept =
+    let last = has_some xs (e - 1) (omega (lt, le)) in
+    trim_ows_right_acc-stop xs s e last.0 lt le last.1 (kept last.0 last.1)
+
 pub trim_ows_right_acc-ge : (acc cur : ℕ) (ys : List ℕ) → acc ≤ cur
     → acc ≤ trim_ows_right_acc acc cur ys
 trim_ows_right_acc-ge acc cur [] _ = omega
@@ -1013,6 +1028,47 @@ pub record HeaderMatch (xs : List ℕ) (hs : List Pair) (k : ℕ) (s : Span) : T
   at_k : get_elem? hs k ≡ Some pair
   parsed : parse_header_line xs s ≡ Some pair
   ok : HeaderLineOk xs s pair
+
+-- A request line with two spaces, at `f` and `sec`, whose target holds a byte that no target may hold is refused
+-- with 400. The default tactic uses it for the early return of `parse_request_line`, as with the lemma below.
+pub parse_request_line-bad-target : (xs : List ℕ) (line : Span) (f sec i j b : ℕ)
+    → line.start ≤ line.end → line.end ≤ length xs → i ≡ line.end → f < sec → sec < i
+    → find_space_from line.start (cut xs line.start i) ≡ f
+    → find_space_from (suc f) (cut xs (suc f) i) ≡ sec
+    → free_of 32 (cut xs (suc sec) i) ≡ true
+    → is_token_span xs (record { start = line.start; end = f }) ≡ true
+    → all_target_bytes (cut xs (f + 1) sec) ≡ all_target_bytes (cut xs j sec)
+    → j < sec → get_elem? xs j ≡ Some b → is_target_byte b ≡ false
+    → parse_request_line xs line ≡ Err 400
+parse_request_line-bad-target xs line f sec i j b le-line le-xs at-hi f-lt s-lt fs0 fs1 fr name-ok inv lt at bad =
+    let hi = line.end in
+    let fs0' : find_space_from line.start (cut xs line.start hi) ≡ f =
+        ap (λ m. find_space_from line.start (cut xs line.start m)) (sym at-hi) ∙ fs0 in
+    let fs1' : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
+        ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ fs1 in
+    let fr' : free_of 32 (cut xs (suc sec) hi) ≡ true = ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ fr in
+    let f-hi : f < hi = omega (f-lt, s-lt, at-hi) in
+    let s-hi : sec < hi = omega (s-lt, at-hi) in
+    let t-bad : all_target_bytes (cut xs (suc f) sec) ≡ false =
+        let idx : f + 1 ≡ suc f = omega in
+        ap (λ m. all_target_bytes (cut xs m sec)) (sym idx)
+          ∙ inv ∙ all_target_bytes-fail xs j sec b lt (omega (s-hi, le-xs)) at bad in
+    grind only (le-line, le-xs, fs0', fs1', fr', f-hi, s-hi, name-ok, t-bad)
+
+-- A head whose header line `idx` is reached with `max_h` headers already read is refused with 431. The default
+-- tactic uses it for the early return of `parse_head`, so that no answer has to name the test that led there.
+pub parse_head-too-many : (max_b max_h : ℕ) (xs : List ℕ) (ls : List Span) (l0 : Span) (rl : RequestLine)
+    (hs : List Pair) (idx : ℕ) (sp : Span)
+    → length xs ≤ max_b → ls ≡ split_line_spans xs
+    → get_elem? ls 0 ≡ Some l0 → parse_request_line xs l0 ≡ Ok rl
+    → parse_headers_from xs max_h hs (drop idx ls) ≡ parse_headers_from xs max_h [] (drop 1 ls)
+    → get_elem? ls idx ≡ Some sp → sp.start < sp.end → max_h ≤ length hs
+    → parse_head max_b max_h xs ≡ Err 431
+parse_head-too-many max_b max_h xs ls l0 rl hs idx sp small lines first rl-ok inv at some full =
+    let d0 = drop_next ls 0 first in
+    let dn = drop_next ls idx at in
+    let step-431 : parse_headers_from xs max_h [] (drop 1 ls) ≡ Err 431 = sym inv ∙ grind (dn, some, full) in
+    grind (small, lines, d0, rl-ok, step-431)
 
 pub parse_headers_from-prefix : (xs : List ℕ) (max_h : ℕ) (acc : List Pair) (rest : List Span) (hs : List Pair)
     → parse_headers_from xs max_h acc rest ≡ Ok hs

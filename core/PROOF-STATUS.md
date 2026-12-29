@@ -180,17 +180,37 @@ replaced by the name-preserving ones above.
 - `match_path` does not claim that literals matched or which captures it returns. Only bounds and path cleanliness are claimed.
 - The context marker `C` of `Node<C>` is a type-level discipline and is not in the invariant (as designed).
 
-## HTTP M1–M7 planted bugs (`core/planted.json`)
+## Planted bugs of `core/planted.json`
 
-`core/planted.json` adds 14 surgical HTTP functional planted bugs covering M1–M7 (`parse_header_line`,
-`parse_request_line`, `parse_head`, `find_head_end`, `fixed_body_length`, `push_header`, `header_name`).
-`tools/agent/check core --planted` (2026-12-20, HEAD `4365889`): **14 of 14 refused** (47.38 s),
-with `selfcheck` 669/669 passing, `verify` proved (1/1), and `contracts` reporting 0 lint warnings
-(plus the expected unlocked M1–M7 contract changes against `core/CONTRACTS.lock`).
-Four mutations that alter branch conditions (`parse_header_line` disabling trailing OWS trim,
-allowing LF in values, `parse_head` allowing 101 headers, and `fixed_body_length` ignoring
-conflicting `Content-Length`) fail on a renamed/missing proof fact or goal name in `proofs/Lib.antt`
-before `grind`; the other 10 fail directly on semantic proof goals.
+`core/planted.json` holds 31 planted bugs in the HTTP functions: `parse_header_line`, `parse_request_line`,
+`parse_head`, `find_head_end`, `find_head_end_from_offset`, `head_scan_overlap_start`, `fixed_body_length`,
+`FixedLengthFold`, `push_header`, `header_name`, `is_valid_header_name`, `is_reserved_response_header`,
+`decide_response_framing`, `push_decimal_u64` and `serialize_fixed_response`.
+
+`tools/agent/check core --planted` first proves an unchanged copy of the crate, then builds a copy with each bug:
+**31 of 31 refused**. In each of these builds every error is a goal, or a step of a proof, that the checker could
+not prove. None is about a missing name or a type that does not fit: such an error would say that a proof's text no
+longer fits the code, and nothing about the contract.
+
+For nine entries `refused_by` names the obligation that has to fail, and the tool counts no other. Eight of them
+once failed on proof text as well, or only on it, and one on a limit of the tactic:
+
+| Planted bug | What fails |
+|---|---|
+| `parse_header_line` disables trailing OWS trim | `last-kept`: when the trim loop stops, the last byte kept is no space or tab (both proofs that need it) |
+| `parse_header_line` allows LF in header value | `b-ok`: a byte that the loop passes may stand in a header value (it fails at 10) |
+| `parse_request_line` allows DEL in request target | `b-ok`: a byte that the loop passes may stand in a target (it fails at 127) |
+| `parse_head` allows 101 headers | `room`: fewer than 100 headers are held when the next header line is parsed (it fails at 100) |
+| `parse_head` rejects MAX_HEAD_BYTES exact | the goal of clause `exact` at the early return of 431 |
+| `find_head_end` skips odd offsets | the second half of the loop invariant after the step: the scan from the new `i` finds what the scan of the whole buffer finds |
+| `find_head_end_from_offset` checks buffer.len() > limit before scanning | the goal of clause `exact` at the early return of `TooLarge` |
+| `serialize_fixed_response` omits final CRLF blank line | `line-eq`: the push after the length header adds `Connection: close`, CRLF, CRLF |
+| `serialize_fixed_response` emits body unconditionally | the premise of `answer`: what is returned is the head, then the body only if `emit_body` holds |
+
+To keep it so, the steps that a planted bug has to break let `grind` read the branch conditions from the facts in
+scope, not by their generated names, which change with the conditions. Two early returns have no answer of their own
+for the same reason: the default tactic proves them by `parse_request_line-bad-target` and `parse_head-too-many`.
+A proof elsewhere may still cite a generated name, so a new planted bug has to be read for the reason of its refusal.
 
 ## Files
 
@@ -202,5 +222,5 @@ before `grind`; the other 10 fail directly on semantic proof goals.
 - `proofs/Responses.antt`: M7 response header serialization, `HeaderNameValid`, CR/LF injection freedom, `serialize_headers-lines`, and `push_header-roundtrip` / `push_header-roundtrip-trimmed` theorems.
 - `proofs/Safety.antt`: escaping safety, `decode-encode`, `json_escape-script_safe`.
 - `proofs/Numbers.antt`, `Decoding.antt`, `Spans.antt`, `Markup.antt`, `Paths.antt`, `Links.antt`: lemmas by induction.
-- `core/planted.json`: 14 HTTP functional planted bugs covering M1–M7.
+- `core/planted.json`: 31 planted bugs in the HTTP functions.
 - Logs of every run: `$CASCABEL_SCRATCH/proofs/cascabel-core/logs/` (`d*.log` trials, `build-final*.log`, `build-mutant.log`).

@@ -39,18 +39,18 @@ from Rattle.cascabel_core.crate.proofs.Http use
     header_value_ok-step, header_value_ok-fail,
     find_colon_from-step, find_colon_from-hit, find_colon_from-miss,
     skip_ows_left-step, skip_ows_left-stop, skip_ows_left-end,
-    trim_ows_right_acc-step, trim_ows_right_acc-stop,
+    trim_ows_right_acc-drop-last, trim_ows_right_acc-keep-last,
     parse_header_line-adequate, parse_header_line-witness,
     bytes_eq_ignore_case-len-ne, bytes_eq_ignore_case-step, bytes_eq_ignore_case-fail,
     free_of-snoc, find_space_from-ge, find_space_from-bound, find_space_from-free,
     find_space_from-snoc-hit, find_space_from-snoc-stay,
-    all_target_bytes-step, all_target_bytes-fail,
-    parse_request_line-adequate, parse_request_line-505-iff,
+    all_target_bytes-step,
+    parse_request_line-adequate, parse_request_line-505-iff, parse_request_line-bad-target,
     parse_request_line-witness-11, parse_request_line-witness-10,
     parse_request_line-witness-lower, parse_request_line-witness-400-before-505,
     parse_request_line-witness-505,
     split_line_spans-crlf, split_line_spans-last, split_line_spans-other,
-    slices-split_line_spans, parse_head-adequate,
+    slices-split_line_spans, parse_head-adequate, parse_head-too-many,
     find_head_end_no_interior_empty_lines, find_head_end_eq4_parse_head_400,
     parse_head-witness-zero-headers, parse_head-witness-dup-headers,
     parse_head-witness-direct-interior-empty, parse_head-witness-431-before-400-header,
@@ -127,10 +127,8 @@ from Rattle.cascabel_core.crate.needs use path_part-loop-end-preserved-goal, pat
     parse_request_line-loop-i-preserved-goal,
     parse_request_line-returns-then-spaces-ne2-clause-exact-goal,
     parse_request_line-returns-then-bytes-ne47-clause-exact-goal,
-    parse_request_line-returns-then-bytes-eq127-clause-exact-goal,
     parse_request_line-loop-j-preserved-goal,
     parse_request_line-returns-clause-exact-goal,
-    parse_head-returns-then-len-ge100-clause-exact-goal,
     parse_head-returns-in-None-clause-exact-goal,
     fixed_body_length-returns-in-Err-clause-exact-goal,
     fixed_body_length-loop-i-preserved-goal,
@@ -152,7 +150,7 @@ from Rattle.cascabel_core.specs use
     rev_append, decimal_rev_fuel, decimal_bytes,
     all_normalized_pairs, pair_normalized, serialize_extra_headers,
     is_allowed_response_header, extra_header_line_bytes, status_line_bytes,
-    fixed_response_wire
+    connection_close_line_body, fixed_response_wire
 from Rattle.cascabel_core.crate.proofs.Responses use
     rev_append-acc, rev_append-snoc, rev_append-drop-step, rev_append-decimal_rev_fuel,
     all_normalized_pairs-get
@@ -160,10 +158,14 @@ from Rattle.cascabel_core.crate.proofs.Safety use
     escape_text-append, escape_attribute-append, encode-append, json_escape-append,
     escape_text-safe, escape_attribute-safe
 
+-- The names of facts such as `if-len-ge100` follow the conditions in the code. A step that a bug of
+-- ../planted.json has to break names none of them: it says what it needs, and `grind` reads the facts in scope.
+-- A changed condition then fails that step, where a missing name would say nothing about the contract.
 pub ruleset default_tactic =
     (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, drop_of_length-le,
      escape_text-append, escape_attribute-append, encode-append, json_escape-append, decimal-ge,
-     escape_text-safe, escape_attribute-safe, spans-snoc, pairs-snoc, spans-nil, pairs-nil)
+     escape_text-safe, escape_attribute-safe, spans-snoc, pairs-snoc, spans-nil, pairs-nil,
+     parse_request_line-bad-target, parse_head-too-many)
 
 
 pub bytes_equal_ignore_case-returns-then-len-len {𝓁} : bytes_equal_ignore_case-returns-then-len-len-goal {𝓁}
@@ -491,44 +493,10 @@ parse_request_line-returns-then-bytes-ne47-clause-exact known =
     grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
            fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is, bad-t)
 
-pub parse_request_line-returns-then-bytes-eq127-clause-exact {𝓁} : parse_request_line-returns-then-bytes-eq127-clause-exact-goal {𝓁}
-parse_request_line-returns-then-bytes-eq127-clause-exact known =
-    let inv = known.loop-i.invariant in
-    let jinv = known.loop-j.invariant in
-    let xs = known.args.bytes.now in
-    let lo = known.args.line.start in
-    let hi = known.args.line.end in
-    let f = known.loop-i.first in
-    let sec = known.loop-i.second in
-    let at-hi : known.loop-i.i ≡ hi = omega (inv.7, known.loop-i-test.is) in
-    let p2 = inv.12 known.if-spaces-ne2.is in
-    let f-lt : f < hi = omega (p2.0, p2.1, at-hi) in
-    let s-lt : sec < hi = omega (p2.1, at-hi) in
-    let fs0 : find_space_from lo (cut xs lo hi) ≡ f =
-        ap (λ m. find_space_from lo (cut xs lo m)) (sym at-hi) ∙ p2.2 in
-    let fs1 : find_space_from (suc f) (cut xs (suc f) hi) ≡ sec =
-        ap (λ m. find_space_from (suc f) (cut xs (suc f) m)) (sym at-hi) ∙ p2.3 in
-    let fr : free_of 32 (cut xs (suc sec) hi) ≡ true =
-        ap (λ m. free_of 32 (cut xs (suc sec) m)) (sym at-hi) ∙ p2.4 in
-    let b-bad : is_target_byte known.element-bytes-2.value ≡ false =
-      elim known.after-if-bytes-le32-2.branch [
-        inl w ↦ grind (w.if-bytes-le32.is)
-      | inr w ↦ grind (w.if-bytes-eq127.is)
-      ] in
-    let t-bad : all_target_bytes (cut xs (suc f) sec) ≡ false =
-        let idx : f + 1 ≡ suc f = omega in
-        ap (λ m. all_target_bytes (cut xs m sec)) (sym idx)
-          ∙ jinv.3
-          ∙ all_target_bytes-fail xs known.loop-j.j sec known.element-bytes-2.value
-              known.loop-j-test.is jinv.0 known.element-bytes-2.is b-bad in
-    grind (known.if-start-end.is, known.if-end-len.is, known.len.ensures.value,
-           fs0, fs1, fr, f-lt, s-lt, known.is_token_span.ensures.value, known.if-not-is_token_span.is, t-bad)
-
 pub parse_request_line-loop-j-preserved {𝓁} : parse_request_line-loop-j-preserved-goal {𝓁}
 parse_request_line-loop-j-preserved known =
     let inv = known.loop-j.invariant in
-    let b-ok : is_target_byte known.element-bytes-2.value ≡ true =
-        grind (known.if-bytes-le32.is, known.if-bytes-eq127.is) in
+    let b-ok : is_target_byte known.element-bytes-2.value ≡ true = grind in
     let step = all_target_bytes-step known.args.bytes.now known.loop-j.j known.loop-i.second
         known.element-bytes-2.value known.loop-j-test.is inv.0 known.element-bytes-2.is b-ok in
     (inv.0, grind (known.j.is, inv.1),
@@ -660,13 +628,10 @@ parse_header_line-loop-start-preserved known =
 pub parse_header_line-loop-end-preserved {𝓁} : parse_header_line-loop-end-preserved-goal {𝓁}
 parse_header_line-loop-end-preserved known =
     let inv = known.loop-end.invariant in
-    let ows : is_ows known.element-bytes.value ≡ true =
-      elim known.after-if-bytes-eq32-then-end-start.branch [
-        inl w ↦ grind (w.if-bytes-eq32-then-end-start.is)
-      | inr w ↦ grind (w.if-bytes-eq9-else-bytes-eq32.is)
-      ] in
-    let step = trim_ows_right_acc-step known.args.bytes.now known.loop-start.start known.loop-end.end
-        known.element-bytes.value known.if-end-start.is inv.1 known.element-bytes.is ows in
+    let xs = known.args.bytes.now in
+    let e = known.loop-end.end in
+    let ows : (b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ true = λ b at. grind in
+    let step = trim_ows_right_acc-drop-last xs known.loop-start.start e known.if-end-start.is inv.1 ows in
     (grind (known.end.is, known.if-end-start.is),
      grind (known.end.is, inv.1),
      inv.2,
@@ -676,11 +641,7 @@ parse_header_line-loop-end-preserved known =
 pub parse_header_line-loop-k-preserved {𝓁} : parse_header_line-loop-k-preserved-goal {𝓁}
 parse_header_line-loop-k-preserved known =
     let inv = known.loop-k.invariant in
-    let b-ok : header_byte_ok known.element-bytes.value ≡ true =
-      elim known.not-then-b-lt32.branch [
-        inl w ↦ grind (w.if-b-lt32.is, known.if-b-eq127.is)
-      | inr w ↦ grind (w.if-b-ne9.is)
-      ] in
+    let b-ok : header_byte_ok known.element-bytes.value ≡ true = grind in
     let step = header_value_ok-step known.args.bytes.now known.loop-k.k known.loop-end.end
         known.element-bytes.value known.loop-k-test.is inv.2 known.element-bytes.is b-ok in
     (grind (known.k.is, inv.0),
@@ -721,15 +682,10 @@ parse_header_line-returns-then-b-eq127-clause-exact known =
           let at-s : e ≡ s = grind (einv.0, w.if-end-start.is) in
           sym einv.4 ∙ ap (λ m. trim_ows_right_acc s s (cut xs s m)) at-s ∙ ap (trim_ows_right_acc s s) (cut-empty xs s) ∙ sym at-s
       | inr w ↦
-          let not-ows : is_ows w.element-bytes.value ≡ false =
-              grind (w.if-bytes-eq32-then-end-start.is, w.if-bytes-eq9-else-bytes-eq32.is) in
-          sym einv.4 ∙ trim_ows_right_acc-stop xs s e w.element-bytes.value w.if-end-start.is einv.1 w.element-bytes.is not-ows
+          let last-kept : (b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ false = λ b at. grind in
+          sym einv.4 ∙ trim_ows_right_acc-keep-last xs s e w.if-end-start.is einv.1 last-kept
       ] in
-    let b-bad : header_byte_ok known.element-bytes.value ≡ false =
-      elim known.after-if-b-lt32-2.branch [
-        inl w ↦ grind (w.if-b-lt32.is, w.if-b-ne9.is)
-      | inr w ↦ grind (w.if-b-eq127.is)
-      ] in
+    let b-bad : header_byte_ok known.element-bytes.value ≡ false = grind in
     let v-bad : header_value_ok (cut xs s e) ≡ false =
       kinv.3 ∙ header_value_ok-fail xs known.loop-k.k e known.element-bytes.value known.loop-k-test.is kinv.2 known.element-bytes.is b-bad in
     grind (colon-eq, start-eq, end-eq, v-bad, known.if-start-end.is, known.if-end-len.is,
@@ -769,9 +725,8 @@ parse_header_line-returns-clause-exact known =
           let at-s : e ≡ s = grind (einv.0, w.if-end-start.is) in
           sym einv.4 ∙ ap (λ m. trim_ows_right_acc s s (cut xs s m)) at-s ∙ ap (trim_ows_right_acc s s) (cut-empty xs s) ∙ sym at-s
       | inr w ↦
-          let not-ows : is_ows w.element-bytes.value ≡ false =
-              grind (w.if-bytes-eq32-then-end-start.is, w.if-bytes-eq9-else-bytes-eq32.is) in
-          sym einv.4 ∙ trim_ows_right_acc-stop xs s e w.element-bytes.value w.if-end-start.is einv.1 w.element-bytes.is not-ows
+          let last-kept : (b : ℕ) → get_elem? xs (e - 1) ≡ Some b → is_ows b ≡ false = λ b at. grind in
+          sym einv.4 ∙ trim_ows_right_acc-keep-last xs s e w.if-end-start.is einv.1 last-kept
       ] in
     let at-e : known.loop-k.k ≡ e = grind (kinv.1, known.loop-k-test.is) in
     let v-ok : header_value_ok (cut xs s e) ≡ true =
@@ -955,7 +910,8 @@ find_head_end-loop-i-preserved known =
       | inr (inr (inr way)) ↦ find_head_end-step3 xs i known.element-buffer.value way.element-buffer-2.value way.element-buffer-3.value way.element-buffer-4.value
           known.element-buffer.is way.element-buffer-2.is way.element-buffer-3.is way.element-buffer-4.is way.if-buffer-eq10-then-buffer-eq13.is
       ] in
-    (grind (known.i.is, lt), rw (known.i.is) (sym step ∙ inv.1))
+    (grind (known.i.is, lt),
+     grind (known.i.is, step, inv.1))
 
 pub find_head_end-returns-clause-exact {𝓁} : find_head_end-returns-clause-exact-goal {𝓁}
 find_head_end-returns-clause-exact known =
@@ -1292,7 +1248,7 @@ parse_head-loop-n-preserved known =
     let idx-lt : idx < length ls = grind (known.loop-n-test.is, known.len-3.ensures.value) in
     elim known.if-end-start.branch [
       inl way ↦
-        let room : length hs < 100 = grind (way.if-len-ge100.is, way.len-then-end-start.ensures.value) in
+        let room : length hs < 100 = grind in
         let ok : pair_in_bounds n way.in-Some.field-0 =
             way.parse_header_line.ensures.value way.in-Some.field-0 way.in-Some.is in
         let ph-eq = way.parse_header_line.ensures.exact in
@@ -1317,24 +1273,6 @@ parse_head-loop-n-preserved known =
          rw (way.headers-is, known.n.is) step-eq)
     ]
 
-pub parse_head-returns-then-len-ge100-clause-exact {𝓁} : parse_head-returns-then-len-ge100-clause-exact-goal {𝓁}
-parse_head-returns-then-len-ge100-clause-exact known =
-    let inv = known.loop-n.invariant in
-    let xs = known.args.head.now in
-    let ls = known.split_lines-lines.result in
-    let idx = known.loop-n.n in
-    let sp = known.element-value-2.value in
-    let at : get_elem? ls idx ≡ Some sp = grind (known.deref-span.ensures.value, known.element-value-2.is) in
-    let dn = drop_next ls idx at in
-    let l0-p = has_some ls 0 (grind (known.if-len-eq0.is, known.len-2.ensures.value)) in
-    let d0 = drop_next ls 0 l0-p.1 in
-    let step-431 : parse_headers_from xs 100 [] (drop 1 ls) ≡ Err 431 =
-        sym inv.5 ∙ grind (dn, known.if-end-start.is, known.if-len-ge100.is, known.len-then-end-start.ensures.value) in
-    let rl-eq : parse_request_line xs l0-p.0 ≡ Ok known.in-Ok.field-0 =
-        grind (known.parse_request_line.ensures.exact, known.in-Ok.is, known.element-value.is, l0-p.1) in
-    grind (known.if-len-gt16384.is, known.len.ensures.value, known.split_lines-lines.ensures.spans,
-           d0, rl-eq, step-431)
-
 pub parse_head-returns-in-None-clause-exact {𝓁} : parse_head-returns-in-None-clause-exact-goal {𝓁}
 parse_head-returns-in-None-clause-exact known =
     let inv = known.loop-n.invariant in
@@ -1347,13 +1285,13 @@ parse_head-returns-in-None-clause-exact known =
     let l0-p = has_some ls 0 (grind (known.if-len-eq0.is, known.len-2.ensures.value)) in
     let d0 = drop_next ls 0 l0-p.1 in
     let ph-eq = known.parse_header_line.ensures.exact in
+    let room : length known.loop-n.headers < 100 = grind in
     let step-400 : parse_headers_from xs 100 [] (drop 1 ls) ≡ Err 400 =
-        sym inv.5 ∙ grind (dn, known.if-end-start.is, known.if-len-ge100.is,
-                           known.len-then-end-start.ensures.value, ph-eq, known.in-None.is) in
+        sym inv.5 ∙ grind (dn, known.if-end-start.is, room, ph-eq, known.in-None.is) in
     let rl-eq : parse_request_line xs l0-p.0 ≡ Ok known.in-Ok.field-0 =
         grind (known.parse_request_line.ensures.exact, known.in-Ok.is, known.element-value.is, l0-p.1) in
-    grind (known.if-len-gt16384.is, known.len.ensures.value, known.split_lines-lines.ensures.spans,
-           d0, rl-eq, step-400)
+    let small : length xs ≤ 16384 = grind in
+    grind (small, known.split_lines-lines.ensures.spans, d0, rl-eq, step-400)
 
 pub match_path-returns-in-CatchAll {𝓁} : match_path-returns-in-CatchAll-goal {𝓁}
 match_path-returns-in-CatchAll known caps e =
@@ -2088,13 +2026,19 @@ serialize_fixed_response-returns-clause-exact known =
       | inr w ↦
           grind (w.out-is, w.if-emit_content_length.is, append-nil)
       ] in
-    let body-eq : known.if-emit_body.out
-                ≡ known.borrow-push_all-6.new ++ cond f.emit_body known.args.body.now [] =
-      elim known.if-emit_body.branch [
-        inl w ↦ grind (w.out-is, w.if-emit_body.is, w.push_all-then-emit_body.ensures.value)
-      | inr w ↦ grind (w.out-is, w.if-emit_body.is, append-nil)
-      ] in
-    let wire-eq : known.if-emit_body.out
-                ≡ fixed_response_wire known.args.status known.args.reason.now (pair_slices known.args.header_buf.now known.args.headers.now) known.args.head_only known.args.body.now =
-        grind (body-eq, known.push_all-6.ensures.value, cl-eq, known.push_all-5.ensures.value, head-eq, f-eq, append_assoc) in
-    grind (st-ok, r-ok, inv.1, wire-eq)
+    let line-eq : known.borrow-push_all-6.new
+                ≡ known.if-emit_content_length.out ++ (connection_close_line_body ++ (13 ∷ 10 ∷ 13 ∷ 10 ∷ [])) =
+        grind (known.push_all-6.ensures.value) in
+    let answer : (out : List ℕ)
+        → out ≡ known.borrow-push_all-6.new ++ cond f.emit_body known.args.body.now []
+        → Some out ≡ cond
+            (Rattle.cascabel_core.specs.is_valid_final_status known.args.status
+              && header_value_ok known.args.reason.now
+              && all_normalized_pairs known.args.header_buf.now known.args.headers.now)
+            (Some (fixed_response_wire known.args.status known.args.reason.now (pair_slices known.args.header_buf.now known.args.headers.now) known.args.head_only known.args.body.now))
+            None =
+      λ out body-eq.
+        let wire-eq : out ≡ fixed_response_wire known.args.status known.args.reason.now (pair_slices known.args.header_buf.now known.args.headers.now) known.args.head_only known.args.body.now =
+            grind (body-eq, line-eq, cl-eq, known.push_all-5.ensures.value, head-eq, f-eq, append_assoc) in
+        grind (st-ok, r-ok, inv.1, wire-eq) in
+    answer _ (grind (append-nil))
