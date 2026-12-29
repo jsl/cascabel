@@ -42,8 +42,11 @@ MOD=$CASCABEL_SCRATCH/lanes/lib-testkit/proof/module OUT=… testkit/scripts/pro
 | `expect` | no session → `Unauthenticated`; other account → `Hidden`; same account → `Allowed` exactly when the decision is true, else `Forbidden` |
 | every function | `#[total]`: no panic, no out-of-bounds index, no overflow, termination (measures in `proofs/Invariants.antt`) |
 
-`status.json` lists the same contracts, generated from `src/lib.rt` by `scripts/status.py`
-and marked proved only when the given proof log shows the build succeeded.
+The committed `status.json` was written by `tools/agent/check --write-status`. It names the
+functions that have contracts, not the single clauses. `check-with-rattle.sh` replaces it with
+the output of `scripts/status.py`, which lists each clause in `src/lib.rt`, marks them proved
+only when the given proof log shows the build succeeded, and gives no count of planted bugs
+(`"none run"`), because that check runs none.
 
 ## Planted bugs: the build refused each
 
@@ -83,8 +86,9 @@ Two were refused by a safety goal (an overflow) before the functional clause was
 
 The shell (`shell/`, Rust dialect, `proved = False` in its BUILD file: not built with Bazel):
 the in-process client, the HTML tree, the factory's wire conversion, the policy matrix runner,
-the widget driver, properties and reports. Counts from the last `check-with-rattle.sh` run are
-in `status.json`:
+the widget driver, properties and reports. The counts below are from an earlier run of
+`check-with-rattle.sh`. `status.json` has the counts of the `tools/agent/check` run that wrote
+it, which does not include `board_kit`:
 
 - `testkit_check`: 73 checks, including 60,000 bounded draws, 2,000 factory rows, the matrix on
   a notes app (18 rows agree) and **two planted app bugs it must catch**: a locator that ignores

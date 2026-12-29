@@ -8,8 +8,9 @@
   //testkit:cascabel_testkit` that completed successfully; otherwise they are listed under
   "unchecked" (stated, not checked by this run).
 - open: every `// OPEN:` line in src/lib.rt (a property stated in prose, not as a contract).
-- tested: the pass/fail/skip counts of testkit_check and board_kit (their --json reports),
-  the broken demos refused, and the planted bugs the verified build refused (mutants.log).
+- tested: the pass/fail/skip counts of testkit_check and board_kit (their --json reports)
+  and the broken demos refused. This check runs no planted bugs, so planted_bugs is always
+  "none run"; `tools/agent/check testkit --planted` runs them and counts its own run.
 - axioms, unproved_modules: read from BUILD.bazel.
 """
 import json, os, re, sys
@@ -55,12 +56,6 @@ def listed(key):
     m = re.search(key + r"\s*=\s*\[([^\]]*)\]", build)
     return re.findall(r'"([^"]+)"', m.group(1)) if m else []
 
-mutants = os.path.join(out, "mutants.log")
-planted = None
-if os.path.exists(mutants):
-    lines = [l for l in open(mutants).read().splitlines() if l.startswith(("REFUSED", "ACCEPTED"))]
-    planted = {"refused": sum(l.startswith("REFUSED") for l in lines), "accepted": sum(l.startswith("ACCEPTED") for l in lines)}
-
 status = {
     "crate": "cascabel_testkit",
     "proved": contracts if proved_ok else [],
@@ -71,7 +66,7 @@ status = {
         "board_kit": counts("board_kit.json"),
         "usage_example": counts("minimal.json"),
         "broken_demos_refused": refused,
-        "planted_bugs": planted,
+        "planted_bugs": "none run",
     },
     "axioms": listed("axioms"),
     "unproved_modules": listed("unproved"),
