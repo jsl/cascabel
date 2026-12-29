@@ -1,5 +1,9 @@
 // DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
 // Bug: attempting to reply twice consumes `ReplyToken` twice.
+// expect: this value may have been moved
+// expect: let r1 = send_reply(tok, 200);
+// expect: let r2 = send_reply(tok, 500);
+// errors: 1
 
 #![targets("x86_64-linux")]
 
