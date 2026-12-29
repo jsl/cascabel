@@ -5,9 +5,12 @@
 #                                  client_wasm Ints, Dom, View, ViewAgrees (strict),
 #                                  IntTriples, BlobRoundTrip, Nodes, Heap, Commit, Valid (all strict)
 #   ./check-proofs.sh --bazel      also the verified Rattle builds (Bazel)
-#   ./check-proofs.sh --mutants    also breaks each proved artefact and requires a refusal
+#   ./check-proofs.sh --mutants    also breaks each proved artefact and requires a refusal: an error of a proof, in a check
+#                                  that passes on the unchanged files before the mutants and after them. An error in the
+#                                  changed definition itself is none: that mutant does not type-check
 #
-# Scratch output: $OUT (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/wasm/proof/check). Nothing is written here.
+# Scratch output: $OUT (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/wasm/proof/check). Nothing is written here:
+# each mutant is made in a copy there. One run at a time in one $OUT.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 wasm=$(cd "$here/.." && pwd); spec=$(cd "$wasm/../wasm_spec" && pwd)
@@ -17,6 +20,8 @@ bazel=${BAZEL:-$(command -v bazel || true)}
 bazel_on=0; mutants=0
 for a in "$@"; do case $a in --bazel) bazel_on=1;; --mutants) mutants=1;; *) echo "unknown $a"; exit 2;; esac; done
 mkdir -p "$out"; status=0
+sources=$wasm/../../tools/evidence/sources.py
+began=$(mktemp "$out/sources.XXXXXX") && python3 -B "$sources" save "$began" . || exit 2
 fail() { echo "FAIL: $*"; status=1; }
 
 echo "== wasm_spec: specs and proofs (Examples, Codec), --no-cache"
@@ -131,6 +136,15 @@ grep -E "^src/Valid.antt: " "$out/valid.log" | cut -c1-90
 grep -qE "^src/Valid.antt: 22 declaration\(s\) admitted, 0 rejected, 0 with holes" "$out/valid.log" \
     || fail "Valid.antt not fully admitted"
 
+# bazel_proves CRATE: the verified build in $out/CRATE. A bazelrc can ask for no build at all, and Bazel still exits 0.
+bazel_proves() {
+    local said status=0
+    said=$(cd "$out/$1" && "$bazel" build --build --build_tag_filters= --nobuild_tests_only --run_validations \
+        --output_groups=default --show_result=1 //:"$1" 2>&1) || status=$?
+    printf '%s\n' "$said"
+    [ $status = 0 ] || return $status
+    grep -qF "Target //:$1 up-to-date" <<< "$said" || { echo "Bazel exits 0 without building //:$1"; return 2; }
+}
 if [ $bazel_on = 1 ]; then
     echo "== wasm_leb & wasm_encode: verified Rattle builds (bazel build)"
     for crate in wasm_leb wasm_encode; do
@@ -139,19 +153,30 @@ if [ $bazel_on = 1 ]; then
         cp "$here/$crate/MODULE.bazel.txt" "$m/MODULE.bazel"; cp "$here/$crate/BUILD.bazel.txt" "$m/BUILD.bazel"
         cp "$here/$crate/bazelrc.txt" "$m/.bazelrc"; cp "$here/$crate/bazelversion.txt" "$m/.bazelversion"
         printf 'common --override_module=rattle=%s\n' "${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}" > "$m/user.bazelrc"
-        (cd "$m" && "$bazel" build //:"$crate") > "$out/$crate.log" 2>&1 && echo "bazel build //:$crate: exit 0" \
+        bazel_proves "$crate" > "$out/$crate.log" 2>&1 && echo "bazel build //:$crate: exit 0" \
             || fail "bazel build //:$crate ($out/$crate.log)"
     done
 fi
 
 if [ $mutants = 1 ]; then
     echo "== mutants (each must be refused)"
-    refuse() {  # refuse NAME FILE SED-EXPR CHECKCMD...
-        local name=$1 file=$2 expr=$3; shift 3
+    # What AnTT and Rattle say of a proof that fails. A missing tool or a full disk is an error too, but not of the mutant.
+    # For AnTT, antt_refusal.py decides.
+    rattle_goal='`[^` ]+` has goals that its tactic|found no proof|the goal does not follow'
+    declare -A passes=()
+    baseline() {   # baseline CHECKCMD: it passes on the unchanged files (run once); without that, a refusal says nothing
+        [ -n "${passes[$1]:-}" ] || { "$1" > "$out/baseline-$1.log" 2>&1 && passes[$1]=yes; }
+    }
+    refuse() {  # refuse NAME FILE SED-EXPR CHECKCMD
+        local name=$1 file=$2 expr=$3 why code=0; shift 3
+        baseline "$1" || { fail "mutant $name: $1 fails on the unchanged file ($out/baseline-$1.log)"; return; }
         cp "$file" "$file.orig"; sed -i "$expr" "$file"
         if cmp -s "$file" "$file.orig"; then fail "mutant $name: the edit did not apply"
-        elif "$@" > "$out/mutant-$name.log" 2>&1; then fail "mutant $name was ACCEPTED"
-        else echo "refused: $name ($(grep -oE '[A-Za-z]+: in `[^`]*`|Checking the theorem of [^ ]* failed|error: [^\n]*' "$out/mutant-$name.log" | head -1))"; fi
+        elif "$@" > "$out/mutant-$name.log" 2>&1 || { code=$?; false; }; then fail "mutant $name was ACCEPTED"
+        elif why=$(case $1 in chk_leb|chk_enc) grep -oE "$rattle_goal" "$out/mutant-$name.log" | head -1;;
+                              *) python3 -B "$here/antt_refusal.py" "$file.orig" "$file" "$out/mutant-$name.log";; esac); [ $code != 1 ] || [ -z "$why" ]; then   # AnTT: 3 is "could not tell"
+            fail "mutant $name was not tested: $1 fails (exit $code), but not with an error of a proof about the change ($out/mutant-$name.log)"
+        else echo "refused: $name ($why)"; fi
         mv "$file.orig" "$file"
     }
     sp=$out/spec/antt-proofs
@@ -194,35 +219,33 @@ if [ $mutants = 1 ]; then
     refuse valid-and-to-i64 "$proj/src/Nodes.antt" 's/truth_body a ++ truth_body b ++ (i32_bin Bin32.and ∷ i64_extend_i32_u ∷ \[\])/truth_body a ++ truth_body b ++ (i64_bin Bin64.add ∷ i64_extend_i32_u ∷ [])/' chk_valid
     refuse valid-no-offset-bound "$proj/src/Valid.antt" 's/^NodeOffs (n_field f) = Off f/NodeOffs (n_field f) = Unit/' chk_valid
     if [ $bazel_on = 1 ]; then
-        chk_leb() { (cd "$out/wasm_leb" && "$bazel" build //:wasm_leb); }
-        chk_enc() { (cd "$out/wasm_encode" && "$bazel" build //:wasm_encode); }
+        chk_leb() { bazel_proves wasm_leb; }
+        chk_enc() { bazel_proves wasm_encode; }
         refuse leb_u32-or-64 "$out/wasm_leb/src/lib.rt" 's/out.push(b | 128);/out.push(b | 64);/' chk_leb
         refuse leb_u32-shift-6 "$out/wasm_leb/src/lib.rt" 's/x = x >> 7;/x = x >> 6;/' chk_leb
         refuse leb_s64-sign-bit "$out/wasm_encode/src/lib.rt" 's/let sign = (b & 64) != 0;/let sign = (b \& 32) != 0;/' chk_enc
         refuse encode_instr-i32-tag "$out/wasm_encode/src/lib.rt" 's/Instr::I32Const(v) => { out.push(0x41);/Instr::I32Const(v) => { out.push(0x42);/' chk_enc
         refuse encode_instr-i64-mask "$out/wasm_encode/src/lib.rt" 's/v & 0x7FFF_FFFF_FFFF_FFFF/v \& 0x3FFF_FFFF_FFFF_FFFF/' chk_enc
-        # The real src/encode.rt, inside client_wasm (its full verified build is `./verify.sh
-        # //client/wasm:client_wasm`; a `.dev` trial limited to one function is faster): it must
-        # pass unmutated and fail mutated.
-        root=$(cd "$wasm/../.." && pwd)
-        chk_cw() { (cd "$root" && "$bazel" run //client/wasm:client_wasm.dev -- --threads 4 --only "$1"); }
-        chk_cw encode-leb_u32 > "$out/cw-leb-base.log" 2>&1 || fail "client_wasm trial --only encode-leb_u32 (unmutated)"
-        chk_cw encode-encode_instr > "$out/cw-instr-base.log" 2>&1 || fail "client_wasm trial --only encode-encode_instr (unmutated)"
-        refuse_cw() {  # like refuse, but keeps the backup out of src/ (Bazel globs src/**)
-            local name=$1 file=$2 expr=$3; shift 3
-            cp "$file" "$out/cw-backup"; sed -i "$expr" "$file"
-            if cmp -s "$file" "$out/cw-backup"; then fail "mutant $name: the edit did not apply"
-            elif "$@" > "$out/mutant-$name.log" 2>&1; then fail "mutant $name was ACCEPTED"
-            else echo "refused: $name ($(grep -oE 'goal [a-z-]+|error: `[^`]*`' "$out/mutant-$name.log" | head -1))"; fi
-            cp "$out/cw-backup" "$file"
-        }
-        refuse_cw cw-leb_u32-or-64 "$wasm/src/encode.rt" 's/out.push(b | 128);/out.push(b | 64);/' chk_cw encode-leb_u32
-        refuse_cw cw-encode_instr-i32-tag "$wasm/src/encode.rt" 's/Instr::I32Const(v) => { out.push(0x41);/Instr::I32Const(v) => { out.push(0x42);/' chk_cw encode-encode_instr
+        # The real src/encode.rt, inside client_wasm: in a module of its own, because the script needs a copy of the crate
+        # that it can change. The other folders are those of this checkout. This folder is this script's own: its files at
+        # the top are written anew. A folder that somebody else put in the place of a link stays, and stops the mutants.
+        root=$(cd "$wasm/../.." && pwd); m=$out/client_wasm; mkdir -p "$m/client"
+        cp "$root/MODULE.bazel" "$root/.bazelrc" "$root/.bazelversion" "$m/"
+        { cat "$root/.bazelrc.user" 2>/dev/null; [ -z "${RATTLE_CHECKOUT:-}" ] || printf 'common --override_module=rattle=%s\n' "$RATTLE_CHECKOUT"; } > "$m/.bazelrc.user"
+        for dep in core client/expr client/wasm_spec; do ln -sfnT "$root/$dep" "$m/$dep"; done
+        BAZEL=$bazel python3 -B "$here/encode_mutants.py" "$m" || fail "the mutants of src/encode.rt"
     fi
+    # The files are as they were: a check that fails now could have failed on something else than a mutant.
+    for check in "${!passes[@]}"; do
+        "$check" > "$out/baseline-$check.log" 2>&1 || fail "$check fails on the unchanged files after the mutants ($out/baseline-$check.log)"
+    done
 fi
 if [ $bazel_on = 1 ]; then
     (cd "$out/wasm_leb" && "$bazel" shutdown) >/dev/null 2>&1
     (cd "$out/wasm_encode" && "$bazel" shutdown) >/dev/null 2>&1
+    [ $mutants = 0 ] || (cd "$out/client_wasm" && "$bazel" shutdown) >/dev/null 2>&1
 fi
+python3 -B "$sources" check "$began" "$out" || fail "a source changed during this run"
+rm -f "$began"
 [ $status = 0 ] && echo "check-proofs: all passed" || echo "check-proofs: FAILED"
 exit $status

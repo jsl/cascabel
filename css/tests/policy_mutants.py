@@ -2,15 +2,22 @@
 """Test-only mutants of the resource policy (css/src/policy.rt, link.rt).
 
 The main pass of `resource_policy` has no contract that would refuse these bugs (that needs a
-model of CSS tokenization), so planted.json cannot hold them; instead each is applied to the
-source in place, the css binaries are rebuilt unproved, and `css_check` must fail. The source
-is restored after each one (try/finally). Exit status 1 if any mutant is not caught.
+model of CSS tokenization), so planted.json cannot hold them; instead each is applied to a copy
+of the crate (and of the crates it needs), css_check is rebuilt unproved from the copy, and it must
+print a failed check. The checkout itself is only read. The unchanged copy is built first and last and must pass:
+without that, a failure says nothing about a mutant. Exit status 0 only if every mutant is caught; one
+that does not compile is not.
 
     CASCABEL_AGENT_OUT=$CASCABEL_SCRATCH/... python3 css/tests/policy_mutants.py
+
+The copy is policy-mutants/copy in that folder. While it exists, another run there stops with 2; a killed run leaves it.
 """
-import subprocess, sys, os
+import os, subprocess, sys
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-out = os.path.join(os.environ.get("CASCABEL_AGENT_OUT", os.path.join(root, "build", "agent")), "policy-mutants")
+sys.path.insert(0, os.path.join(root, "tools/evidence"))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+from planted import OwnCopy, same_sources
+out = os.path.join(os.path.abspath(os.environ.get("CASCABEL_AGENT_OUT", os.path.join(root, "build", "agent"))), "policy-mutants")
 if out.startswith("/tmp/"):
     sys.exit("CASCABEL_AGENT_OUT must not be under /tmp")
 M = [
@@ -34,24 +41,52 @@ M = [
  ("expression-allowed", "css/src/policy.rt", "bytes_equal(name.as_slice(), b\"expression\") || top == F_TYPE", "top == F_TYPE"),
  ("finalize-skips-policy", "css/src/link.rt", "        let policy = match resource_policy(css) {\n            Ok(p) => p,\n            Err(e) => return Err(refuse(e)),\n        };\n", "        let policy = match resource_policy(b\"\") {\n            Ok(p) => p,\n            Err(e) => return Err(refuse(e)),\n        };\n"),
 ]
+
+
+def fails_check(copy):
+    """None if css_check, built from COPY, passes, else what went wrong: "caught ..." only if it printed a failed check."""
+    program = os.path.join(out, "css_check")
+    if os.path.lexists(program):
+        os.unlink(program)   # never that of an earlier mutant
+    b = subprocess.run([os.path.join(root, "tools/agent/build"), os.path.join(copy.path, "css"), "--only", "css_check"],
+                       env=dict(os.environ, CASCABEL_AGENT_OUT=out, PYTHONDONTWRITEBYTECODE="1"), capture_output=True, text=True, errors="replace")
+    copy.check()   # it was built from what this run made
+    if b.returncode != 0 or not os.path.isfile(program):
+        return "NOT TESTED (does not compile)", b.stdout + b.stderr
+    r = subprocess.run([program], capture_output=True, text=True, errors="replace")
+    if r.returncode == 0:
+        return None, r.stdout
+    fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+    return "caught (%d failed checks)" % len(fails) if fails else "NOT TESTED (css_check: exit %d without a failed check)" % r.returncode, r.stdout + r.stderr
+
+
+def fill(copy):
+    copy.fill(root, ignore=("build", "target", ".tmp", "*.log"), only=("build.sh", "tools", "core", "crypto", "assets", "css"))
+
+
+def unchanged(copy, when):
+    fill(copy)
+    why, said = fails_check(copy)
+    same_sources()   # each copy is of the same checkout
+    if why:
+        sys.exit("%s\nERROR: the unchanged source fails %s the mutants, so nothing is known about them: %s" % (said[-2000:], when, why))
+
+
+os.makedirs(out, exist_ok=True)
+copy = OwnCopy(os.path.join(out, "copy"))
+unchanged(copy, "before")
 res = []
 for name, f, old, new in M:
-    p = os.path.join(root, f)
-    src = open(p).read()
+    fill(copy)
+    with open(os.path.join(copy.path, f), encoding="utf-8") as fh:
+        src = fh.read()
     if src.count(old) != 1:
         res.append((name, "STALE")); continue
-    open(p, "w").write(src.replace(old, new))
-    try:
-        b = subprocess.run([root + "/tools/agent/build", root + "/css"], env=dict(os.environ, CASCABEL_AGENT_OUT=out), capture_output=True, text=True)
-        if b.returncode != 0:
-            res.append((name, "does not compile")); continue
-        r = subprocess.run([out + "/css_check"], capture_output=True, text=True)
-        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-        res.append((name, "caught (%d failed checks)" % len(fails) if r.returncode != 0 else "NOT CAUGHT"))
-    finally:
-        open(p, "w").write(src)
+    copy.write(f, src.replace(old, new))
+    res.append((name, fails_check(copy)[0] or "NOT CAUGHT"))
+unchanged(copy, "after")
 for n, r in res:
     print(f"{n:32s} {r}")
-missed = [n for n, r in res if r in ("NOT CAUGHT", "STALE")]
-print(f"policy mutants: {len(res) - len(missed)} of {len(res)} caught")
-sys.exit(1 if missed else 0)
+caught = [n for n, r in res if r.startswith("caught")]
+print(f"policy mutants: {len(caught)} of {len(res)} caught")
+sys.exit(0 if res and len(caught) == len(res) else 1)

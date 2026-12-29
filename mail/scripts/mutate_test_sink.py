@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Test-level mutation sweep of the in-memory test sink (mailer/src/testing.rs and its routes
-in deliver.rs, decl.rs): each mutant must make `mail_test_sink_check` fail (or not compile).
+in deliver.rs, decl.rs): each mutant must compile and make `mail_test_sink_check` print a failed check.
 
 These are TESTED-level mutants, not planted bugs for a verified build: the mailer shell is
 Rust dialect and unproved, so `planted.json` (refused by `bazel build`) does not list them.
 
   OUT=/some/scratch/dir python3 mail/scripts/mutate_test_sink.py
-Copies the crates it needs into $OUT/mut, applies one mutation at a time, builds unproved,
-runs. Prints `MUTANTS k/n killed`; exit 0 only if every mutant is killed.
+Copies the crates it needs into a new folder $OUT/mut.*, applies one mutation at a time, builds unproved,
+runs. The unchanged copy is built first and last and must pass. Prints `MUTANTS k/n killed`; exit 0 only if
+every mutant is killed.
 """
-import os, shutil, subprocess, sys
+import os, subprocess, sys, tempfile
 W = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(W, "tools/evidence"))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+from planted import OwnCopy, same_sources
 OUT = os.environ.get("OUT") or sys.exit("set OUT to a scratch directory (not /tmp, not a checkout)")
-S = os.path.join(OUT, "mut")
 R = os.environ.get("RATTLE", os.path.join(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle")), "build/rattle"))
 L = os.environ.get("RATTLE_LIBRARY", os.path.join(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle")), "library"))
 M = [
@@ -53,25 +56,64 @@ def build(root, name, out):
      f"cascabel_jobs_worker={root}/jobs/worker/src/lib.rs,core,std,cascabel_jobs,cascabel_json,cascabel_observe,db_schema,db_query,db_runtime",
      f"cascabel_mail_queue={root}/mail/queue/src/lib.rs,core,std,cascabel_mail,cascabel_mailer,cascabel_jobs,cascabel_jobs_worker",
      f"{name}={root}/mail/tests/test_sink_check.rs,core,std,cascabel_core,cascabel_mail,cascabel_mailer,cascabel_mail_queue,cascabel_jobs,cascabel_jobs_worker,db_schema,db_query,db_runtime,db_sqlite"]
-    return subprocess.run([R,"build","--unproved","--crate-name",name,"--output",out,"--library-crates","core,os,access,heap,global,alloc,std"]+c, capture_output=True, text=True)
-killed = 0
-for (label, f, old, new) in M:
-    if os.path.exists(S): shutil.rmtree(S)
-    os.makedirs(S)
-    for d in ["core","json","authz","observe","mail","db","jobs"]:
-        shutil.copytree(os.path.join(W,d), os.path.join(S,d), ignore=shutil.ignore_patterns("build","*.log"))
-    p = os.path.join(S,f); s = open(p).read()
-    assert s.count(old) == 1, label
-    open(p,"w").write(s.replace(old,new))
-    b = build(S, "m", os.path.join(S,"m.bin"))
-    if b.returncode != 0:
-        print("KILLED (does not compile):", label); killed += 1; continue
-    r = subprocess.run([os.path.join(S,"m.bin")], capture_output=True, text=True)
+    return subprocess.run([R,"build","--unproved","--crate-name",name,"--output",out,"--library-crates","core,os,access,heap,global,alloc,std"]+c, capture_output=True, text=True, errors="replace")
+
+
+def check(copy, programs):
+    """(None, "") if the check of COPY passes, ("KILLED", its first failed check) if it prints one, and else
+    ("NOT TESTED", why): that says nothing about a mutant."""
+    program = os.path.join(programs, "m.bin")
+    if os.path.lexists(program):
+        os.unlink(program)   # never that of an earlier mutant
+    try:
+        b = build(copy.path, "m", program)
+        copy.check()   # the program is of what this run made
+        if b.returncode != 0:
+            return "NOT TESTED", "does not compile: " + b.stderr.strip()[-2000:]
+        r = subprocess.run([program], capture_output=True, text=True, errors="replace")
+    except OSError as e:
+        return "NOT TESTED", str(e)
+    if r.returncode == 0:
+        return None, ""
     fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-    if r.returncode != 0:
-        killed += 1; print("KILLED:", label, "|", fails[0] if fails else r.stderr.strip()[:80])
-    else:
-        print("SURVIVED:", label)
-print(f"MUTANTS {killed}/{len(M)} killed")
-shutil.rmtree(S)
-sys.exit(0 if killed == len(M) else 1)
+    return ("KILLED", fails[0]) if fails else ("NOT TESTED", "exit %d without a failed check: %s" % (r.returncode, r.stderr.strip()[:80]))
+
+
+def run(copy, programs):
+    fill = lambda: copy.fill(W, ignore=("build", "*.log"), only=("core", "json", "authz", "observe", "mail", "db", "jobs"))
+    def unchanged(when):
+        fill()
+        how, why = check(copy, programs)
+        same_sources()   # each copy is of the same checkout
+        if how:
+            sys.exit("ERROR: the unchanged crates do not pass %s the mutants, so nothing is known about them: %s" % (when, why))
+    unchanged("before")
+    killed = 0
+    for label, f, old, new in M:
+        fill()
+        with open(os.path.join(copy.path, f), encoding="utf-8") as fh:
+            s = fh.read()
+        if s.count(old) != 1:
+            sys.exit("ERROR: the text of this mutant is not in %s exactly once: %s" % (f, label))
+        copy.write(f, s.replace(old, new))
+        how, why = check(copy, programs)
+        killed += how == "KILLED"
+        print("%s: %s" % (how or "SURVIVED", label) + (" | " + why if why else ""))
+    unchanged("after")
+    print(f"MUTANTS {killed}/{len(M)} killed")
+    return 0 if M and killed == len(M) else 1
+
+
+os.makedirs(OUT, exist_ok=True)
+own = OwnCopy(tempfile.mktemp(prefix="mut.", dir=OUT))   # its mkdir decides whether the name is free
+made = tempfile.mkdtemp(prefix="bin.", dir=OUT)          # the compiler writes here, not into the copy
+try:
+    status = run(own, made)
+finally:
+    try:   # only what we made
+        if os.path.lexists(os.path.join(made, "m.bin")):
+            os.unlink(os.path.join(made, "m.bin"))
+        os.rmdir(made)
+    except OSError as e:
+        print("not removed: %s" % e, file=sys.stderr)
+sys.exit(status)
