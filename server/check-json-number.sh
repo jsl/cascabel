@@ -3,7 +3,8 @@
 # compiler, unproved (`rattle build --unproved`: types and linearity only):
 #   1. build and run check/json_number.rs (json_number_check: counted checks);
 #   2. build and run examples/json_number.rs; its output must equal
-#      examples/json_number.out and USAGE.md must quote it;
+#      examples/json_number.out, and the first ```rust block after the "## Example" heading of
+#      USAGE.md must be that file, exactly (later blocks of USAGE.md are about other features);
 #   3. broken/: each file must be refused with exactly one error, the expected one;
 #   4. planted bugs (planted.json): each is applied to a copy of src/ and the self-check
 #      must fail on it.
@@ -69,7 +70,7 @@ grep -q '^json_number_check: [0-9]* checks, 0 failed$' "$OUT/json_number_check.o
 echo "== the USAGE example"
 "$OUT/json_number_example" > "$OUT/json_number.out"
 diff -u "$here/examples/json_number.out" "$OUT/json_number.out" || { echo "FAIL: example output changed" >&2; exit 1; }
-awk '/^```rust$/ {on=1; next} /^```$/ {on=0} on' "$here/USAGE.md" > "$OUT/usage-example.rs"
+awk '/^## Example/{f=1} f&&/^```rust$/{p=1; next} p&&/^```$/{exit} p' "$here/USAGE.md" > "$OUT/usage-example.rs"
 diff -u "$here/examples/json_number.rs" "$OUT/usage-example.rs" || { echo "FAIL: USAGE.md does not quote examples/json_number.rs" >&2; exit 1; }
 echo "examples/json_number.rs: built, ran, output and USAGE.md match"
 
