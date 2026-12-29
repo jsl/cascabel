@@ -20,6 +20,69 @@ def check(name, status, detail, fix=None, needed_for=None):
     return {"name": name, "status": status, "detail": detail, "fix": fix, "needed_for": needed_for or []}
 
 
+def executable(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def check_bazel():
+    """Absent, found but failing `--version`, or working: only the last is ok."""
+    needed, get = ["verify", "check"], "put Bazel 9.3.1 on PATH, or set BAZEL to its executable"
+    bazel = hp.tool("BAZEL", "bazel")
+    if not bazel or not shutil.which(bazel):
+        return check("bazel", "missing", "no Bazel found" + (f": BAZEL={bazel} names no executable file" if bazel else " on PATH"), get, needed)
+    try:
+        r = subprocess.run([bazel, "--version"], capture_output=True, text=True, errors="replace", timeout=20)
+        said = r.stdout.strip()
+        if r.returncode == 0 and said:
+            return check("bazel", "ok", f"{bazel}: {said}", get, needed)
+        why = f"exits {r.returncode}" if r.returncode else "exits 0 and prints no version"
+        last = (r.stderr.strip() or said).splitlines()[-1:]
+        why += "".join(f": {ln.strip()[:200]}" for ln in last)
+    except subprocess.TimeoutExpired as e:
+        why = f"gives no answer in {e.timeout:g} s"
+    except OSError as e:
+        why = f"does not start: {e.strerror}"
+    return check("bazel", "missing", f"{bazel} is there, but `--version` {why}",
+                 f"make `{bazel} --version` work, or set BAZEL to a Bazel 9.3.1 that does", needed)
+
+
+def check_verify_compiler(root, rc):
+    """Where the verified build gets its compiler; it never reads RATTLE. verify.sh hands Bazel
+    RATTLE_CHECKOUT, which wins over .bazelrc.user. With neither, cascabel passes it the default RC.
+    Bazel alone, and `check --planted`, read .bazelrc.user when it is there: with RATTLE_CHECKOUT a
+    bad one is only a warning."""
+    needed, rcu, given = ["verify", "check"], os.path.join(root, ".bazelrc.user"), os.environ.get("RATTLE_CHECKOUT")
+
+    def has_compiler(checkout):   # verify.sh runs in ROOT, so a relative path starts there
+        return executable(os.path.join(root, checkout, "build", "rattle"))
+
+    line = f"`common --override_module=rattle={rc}`"
+    wrong = named = None
+    if os.path.exists(rcu):
+        with open(rcu, encoding="utf-8") as fh:
+            named = re.findall(r"^[^#\n]*--override_module=rattle=(\S+)", fh.read(), re.M)[-1:]
+        if not named:
+            wrong, fix = "has no --override_module=rattle=...", f"add {line} to {rcu}"
+        elif not has_compiler(named[0]):
+            wrong, fix = f"points at {named[0]}, which has no build/rattle", f"fix {rcu}: {line} (a checkout with build/rattle)"
+        if not given:
+            return check("bazelrc-user", "missing", f"{rcu} {wrong}", fix, needed) if wrong else \
+                check("bazelrc-user", "ok", f"{rcu}: rattle = {named[0]}", None, needed)
+    if not has_compiler(rc):
+        seen = "" if os.path.isabs(rc) else f" (seen from {root}, where verify.sh runs)"
+        return check("bazelrc-user", "missing", f"verify.sh gets its compiler from RATTLE_CHECKOUT={rc}, which has no executable build/rattle{seen}",
+                     "set RATTLE_CHECKOUT to the absolute path of a checkout with build/rattle (the verified build does not read RATTLE)", needed)
+    if wrong:
+        return check("bazelrc-user", "warn", f"verify.sh uses RATTLE_CHECKOUT={rc}, but {rcu} {wrong}: a plain `bazel build` and `check --planted` find no compiler",
+                     fix, needed)
+    if named:
+        return check("bazelrc-user", "ok", f"verify.sh uses RATTLE_CHECKOUT={rc}; {rcu}: rattle = {named[0]}", None, needed)
+    if given:
+        return check("bazelrc-user", "ok", "no .bazelrc.user; RATTLE_CHECKOUT is passed to verify.sh instead", None, ["verify"])
+    return check("bazelrc-user", "warn", f"no {rcu}; cascabel passes RATTLE_CHECKOUT={rc} to verify.sh",
+                 f"write {line} to {rcu} (untracked; docs/building.md)", needed)
+
+
 def cmd_doctor(a):
     root = cx.find_root(None, a.root)
     checks = []
@@ -33,36 +96,12 @@ def cmd_doctor(a):
                         f"set RATTLE_CHECKOUT to a Rattle checkout's `rattle` folder, the one holding library/ and build/rattle (default {hp.DEFAULT_CHECKOUT_TEXT})",
                         ["build", "dev", "test", "check", "verify"]))
     comp = cx.compiler()
-    ok = os.path.isfile(comp) and os.access(comp, os.X_OK)
+    ok = executable(comp)
     checks.append(check("compiler", "ok" if ok else "missing", comp + ("" if ok else " (not an executable file)"),
                         "set RATTLE to the compiler, or RATTLE_CHECKOUT to a checkout whose build/rattle exists (a bootstrap takes ~95 min; never build inside a shared checkout)",
                         ["build", "dev", "test", "check", "migrate"]))
-    bazel = hp.tool("BAZEL", "bazel")
-    bver = None
-    if bazel:
-        try:
-            bver = subprocess.run([bazel, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
-        except (OSError, subprocess.TimeoutExpired):
-            bver = None
-    checks.append(check("bazel", "ok" if bver else "missing", f"{bazel}: {bver}" if bver else "no Bazel found",
-                        "put Bazel 9.3.1 on PATH, or set BAZEL to its executable", ["verify", "check"]))
-    rcu = os.path.join(root, ".bazelrc.user")
-    if os.path.exists(rcu):
-        text = open(rcu, encoding="utf-8").read()
-        mo = re.search(r"--override_module=rattle=(\S+)", text)
-        if mo and os.access(os.path.join(mo.group(1), "build", "rattle"), os.X_OK):
-            checks.append(check("bazelrc-user", "ok", f"{rcu}: rattle = {mo.group(1)}", None, ["verify", "check"]))
-        elif mo:
-            checks.append(check("bazelrc-user", "missing", f"{rcu} points at {mo.group(1)}, which has no build/rattle",
-                                f"fix {rcu}: `common --override_module=rattle={rc}` (a checkout with build/rattle)", ["verify", "check"]))
-        else:
-            checks.append(check("bazelrc-user", "missing", f"{rcu} has no --override_module=rattle=...",
-                                f"add `common --override_module=rattle={rc}` to {rcu}", ["verify", "check"]))
-    elif os.environ.get("RATTLE_CHECKOUT"):
-        checks.append(check("bazelrc-user", "ok", "no .bazelrc.user; RATTLE_CHECKOUT is passed to verify.sh instead", None, ["verify"]))
-    else:
-        checks.append(check("bazelrc-user", "warn", f"no {rcu}; cascabel passes RATTLE_CHECKOUT={rc} to verify.sh",
-                            f"write `common --override_module=rattle={rc}` to {rcu} (untracked; docs/building.md)", ["verify", "check"]))
+    checks.append(check_bazel())
+    checks.append(check_verify_compiler(root, rc))
     node = hp.tool("NODE", "node")
     nver = None
     if node:

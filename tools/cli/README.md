@@ -87,6 +87,26 @@ needs, dependencies first), `stepped`, `failed`, `diagnostics[]` (agentkit's dia
 `stderr_tail`, `build`. `status` → `crates[]` (`tools/agent/status` rows), `manifests[]`.
 `doctor` → `checks[]` (`name`, `status` ok/warn/missing, `detail`, `fix`, `needed_for`), `can_run`.
 
+What `doctor` says of the compiler and Bazel (anything `missing` makes it exit 1, and
+`can_run` is false for the commands that need it). CHECKOUT is `RATTLE_CHECKOUT`, or the
+default checkout when neither it nor `.bazelrc.user` is there:
+
+| Host | Check that is `missing` | `can_run` is false for |
+|---|---|---|
+| compiler and Bazel work | none (exit 0) | none |
+| the same with `RATTLE_CHECKOUT` set, and a `.bazelrc.user` that names no checkout or one without a compiler | none (exit 0); `bazelrc-user` is a `warn` | none |
+| `RATTLE_CHECKOUT` unset, and such a `.bazelrc.user` | `bazelrc-user` | `verify`, `check` |
+| `RATTLE` names no compiler, CHECKOUT`/build/rattle` is there | `compiler` | all but `verify`, which does not read `RATTLE` |
+| `RATTLE` names a compiler, CHECKOUT`/build/rattle` is not there | `bazelrc-user` (where the verified build gets its compiler) | `verify`, `check` |
+| no compiler | `compiler`, `bazelrc-user` | all |
+| no Bazel | `bazel`: `no Bazel found ...` | `verify`, `check` |
+| Bazel is there, `--version` fails, prints nothing or takes over 20 s | `bazel`: `PATH is there, but ...`, with what the call did | `verify`, `check` |
+
+`verify.sh` prefers `RATTLE_CHECKOUT` to `.bazelrc.user`, and reads a relative one from the
+Cascabel checkout. Only when `RATTLE_CHECKOUT` is unset does the compiler that `.bazelrc.user`
+names count for `verify`. A plain `bazel build` and `check --planted` do read the file when it
+is there, hence the warning.
+
 ### Error codes
 
 | Code | Exit | When |
@@ -247,22 +267,25 @@ Also note: `buildtable.merged` still only reads `build.sh` plus the target folde
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tools/cli/tests -v                     # 31 tests, ~20-30 s warm
+python3 -m unittest discover -s tools/cli/tests -v                     # 45 tests, ~20-30 s warm
 CASCABEL_CLI_VERIFY=1 python3 -m unittest discover -s tools/cli/tests  # + verified builds (Bazel)
 ```
 
 Unit: every `crates.txt` read identically by both parsers; the extensions; manifest errors;
 resolution (order across `build.sh` and library `crates.txt`, `unknown-crate` with line and
 suggestion, transitive unknown, cycle, missing source); envelopes against the schema; `/tmp`
-refusal; `doctor` with a missing compiler; usage errors as JSON; `status`; the migrate
-convention against the fake app. End to end (needs the compiler; scaffolds into a scratch
-module of symlinks under `$CASCABEL_SCRATCH/cli/tests`, never the repository): `new app`,
-`build` (from inside the app) and `test` (from elsewhere); a compile error located; `dev`:
-edit → rebuild → restart with the old pid gone and new text served, a build error keeping the
-old pid serving, a fix restarting, Ctrl-C leaving no process and no copy; a taken port refused;
-SIGTERM; SIGKILL of `dev` taking the app with it; `--max-cycles`; `migrate` building a real
-binary; an app outside the checkout (`$app`) using `cascabel_mail_queue`; `new crate` → `test`
-(demo refused) → (`CASCABEL_CLI_VERIFY=1`) `verify` proved, a planted bug `verify-failed`,
+refusal; `doctor` on a made-up host, in each state of the table above; usage errors as JSON;
+`status`; the migrate convention against the fake app. These run without a compiler too: they
+resolve crate graphs against a stand-in Rattle checkout.
+
+End to end: these compile, so without a compiler they are skipped, with the reason. They scaffold
+into a scratch module of symlinks under `$CASCABEL_SCRATCH/cli/tests`, never the repository:
+`new app`, `build` (from inside the app) and `test` (from elsewhere); a compile error located;
+`dev`: edit → rebuild → restart with the old pid gone and new text served, a build error keeping
+the old pid serving, a fix restarting, Ctrl-C leaving no process and no copy; a taken port
+refused; SIGTERM; SIGKILL of `dev` taking the app with it; `--max-cycles`; `migrate` building a
+real binary; an app outside the checkout (`$app`) using `cascabel_mail_queue`; `new crate` →
+`test` (demo refused) → (`CASCABEL_CLI_VERIFY=1`) `verify` proved, a planted bug `verify-failed`,
 `check --only BINARY` → `verify-not-covered`, `check` proved. Ports 4810-4812
 (`CASCABEL_CLI_PORTS`).
 

@@ -8,7 +8,9 @@ CASCABEL_CLI_SCRATCH (default CASCABEL_SCRATCH/cli/tests, CASCABEL_SCRATCH defau
 ~/.cache/cascabel), never in the repository tree and never under /tmp; builds go to
 CASCABEL_CLI_TEST_OUT (default CASCABEL_SCRATCH/cli/out-tests). The compiler is RATTLE, else
 RATTLE_CHECKOUT/build/rattle (default ~/src/rattle/rattle); Bazel is BAZEL, else from PATH.
-Ports: CASCABEL_CLI_PORTS (default 4810-4812). They need the Rattle compiler and skip without it.
+Ports: CASCABEL_CLI_PORTS (default 4810-4812). Tests that run the compiler are marked
+`needs_compiler` and skip without it, with the reason. Every other test runs on any machine: where
+one needs a Rattle checkout to exist, it uses the stand-in that setUpModule writes.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import sys
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI = os.path.dirname(HERE)
@@ -39,20 +42,39 @@ from agentkit import schema as js  # noqa: E402
 from cascabelcli import commands as cli_cmds  # noqa: E402
 from cascabelcli import context as cx  # noqa: E402
 from cascabelcli import dev as dv  # noqa: E402
+from cascabelcli import doctor as doc_cmd  # noqa: E402
 from cascabelcli import manifest as mf  # noqa: E402
 
 SCRATCH = os.path.abspath(os.environ.get("CASCABEL_CLI_SCRATCH") or hp.scratch("cli", "tests"))
 OUT = os.path.abspath(os.environ.get("CASCABEL_CLI_TEST_OUT") or hp.scratch("cli", "out-tests"))
 CHECKOUT = hp.checkout()
 LIBRARY = hp.library(CHECKOUT)
-HAVE_COMPILER = os.access(rb.compiler(CHECKOUT), os.X_OK)
+COMPILER = rb.compiler(CHECKOUT)
+needs_compiler = unittest.skipUnless(os.path.isfile(COMPILER) and os.access(COMPILER, os.X_OK),
+                                     f"needs a Rattle compiler; there is none at {os.environ.get('RATTLE') or os.path.join(CHECKOUT, 'build', 'rattle')}")
 PORTS = [int(p) for p in (os.environ.get("CASCABEL_CLI_PORTS") or "4810-4812").split("-")]
 PORT_DEV, PORT_KILL = PORTS[0], PORTS[0] + 1
 SCHEMA = json.load(open(os.path.join(CLI, "cli.schema.json"), encoding="utf-8"))
 FAKE = os.path.join(HERE, "fixtures", "fake_migrate_app.py")
 
+# A stand-in Rattle checkout, for the tests that resolve a crate graph but compile nothing. An empty
+# RATTLE or RATTLE_LIBRARY counts as unset.
+STANDIN = os.path.join(SCRATCH, "standin-rattle", "rattle")
+STANDIN_LIBRARY = os.path.join(STANDIN, "library")
+STANDIN_ENV = {"RATTLE_CHECKOUT": STANDIN, "RATTLE": "", "RATTLE_LIBRARY": ""}
+
 for p in (SCRATCH, OUT):
     assert not hp.under_tmp(p), f"scratch {p} must not be under /tmp"
+
+
+def setUpModule():
+    """The stand-in: an empty root file for every library crate build.sh names, and a compiler
+    that fails when it is run, so no test can pass by building with it."""
+    shutil.rmtree(os.path.dirname(STANDIN), ignore_errors=True)
+    for c in bt.read_build_sh(ROOT, STANDIN_LIBRARY).crates.values():
+        if c.root.startswith(STANDIN_LIBRARY + "/"):
+            write(c.root, "")
+    write_program(os.path.join(STANDIN, "build", "rattle"), "echo 'the stand-in compiler was run' >&2; exit 1")
 
 
 def run(*args, cwd=None, env=None, timeout=900):
@@ -99,6 +121,11 @@ def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def write_program(path, script):
+    write(path, f"#!/bin/sh\n{script}\n")
+    os.chmod(path, 0o755)
 
 
 def alive(pid: int) -> bool:
@@ -190,7 +217,7 @@ class Resolution(unittest.TestCase):
         # cascabel_mail_queue is declared only in mail/crates.txt (not yet in build.sh), and the
         # folder's own crate is listed after the binary that uses it.
         self.manifest("bin app DIR/src/main.rs core std mine cascabel_mail_queue\ncrate mine DIR/lib/src/lib.rt core std cascabel_json\n")
-        r = mf.resolve(self.d, ROOT, LIBRARY)
+        r = mf.resolve(self.d, ROOT, STANDIN_LIBRARY)
         order = r.order
         for a, b in [("std", "cascabel_json"), ("cascabel_json", "mine"), ("cascabel_jobs", "cascabel_jobs_worker"),
                      ("cascabel_observe", "cascabel_mailer"), ("cascabel_mailer", "cascabel_mail_queue")]:
@@ -207,7 +234,7 @@ class Resolution(unittest.TestCase):
     def test_unknown_crate_names_the_line_and_suggests(self):
         self.manifest("# comment\nbin app DIR/src/main.rs core std cascabel_jsn\n")
         with self.assertRaises(mf.ManifestError) as e:
-            mf.resolve(self.d, ROOT, LIBRARY)
+            mf.resolve(self.d, ROOT, STANDIN_LIBRARY)
         x = e.exception
         self.assertEqual(x.code, "unknown-crate")
         self.assertEqual((x.details["crate"], x.details["needed_by"], x.details["line"]), ("cascabel_jsn", "app", 2))
@@ -218,26 +245,26 @@ class Resolution(unittest.TestCase):
     def test_unknown_transitive_crate_names_the_crate_that_needs_it(self):
         self.manifest("bin app DIR/src/main.rs core std mine\ncrate mine DIR/lib/src/lib.rt core std no_such_lib\n")
         with self.assertRaises(mf.ManifestError) as e:
-            mf.resolve(self.d, ROOT, LIBRARY)
+            mf.resolve(self.d, ROOT, STANDIN_LIBRARY)
         self.assertEqual((e.exception.code, e.exception.details["needed_by"], e.exception.details["line"]), ("unknown-crate", "mine", 2))
 
     def test_cycle_and_missing_source(self):
         write(os.path.join(self.d, "other", "src", "lib.rt"), "\n")
         self.manifest("crate mine DIR/lib/src/lib.rt core std other\ncrate other DIR/other/src/lib.rt core std mine\n")
         with self.assertRaises(mf.ManifestError) as e:
-            mf.resolve(self.d, ROOT, LIBRARY)
+            mf.resolve(self.d, ROOT, STANDIN_LIBRARY)
         self.assertEqual(e.exception.code, "crate-cycle")
         self.manifest("bin app DIR/src/nope.rs core std\n")
         with self.assertRaises(mf.ManifestError) as e:
-            mf.resolve(self.d, ROOT, LIBRARY)
+            mf.resolve(self.d, ROOT, STANDIN_LIBRARY)
         self.assertEqual(e.exception.code, "missing-source")
 
     def test_runnable(self):
         self.manifest("bin app DIR/src/main.rs core std\nbin app_check DIR/src/main.rs core std\n")
-        self.assertEqual(mf.runnable(mf.resolve(self.d, ROOT, LIBRARY)), ("app", []))
+        self.assertEqual(mf.runnable(mf.resolve(self.d, ROOT, STANDIN_LIBRARY)), ("app", []))
         self.manifest("bin one DIR/src/main.rs core std\nbin two DIR/src/main.rs core std\n")
         with self.assertRaises(mf.ManifestError) as e:
-            mf.runnable(mf.resolve(self.d, ROOT, LIBRARY))
+            mf.runnable(mf.resolve(self.d, ROOT, STANDIN_LIBRARY))
         self.assertEqual(e.exception.code, "ambiguous-binary")
 
 
@@ -256,52 +283,6 @@ class CommandLine(unittest.TestCase):
         for c in doc["data"]["checks"]:
             if c["status"] != "ok":
                 self.assertTrue(c["fix"], c)
-
-    def test_doctor_names_a_missing_compiler(self):
-        """On a made-up host that lacks nothing doctor requires, then lacks only the compiler.
-        The checkout, compiler and Bazel are stand-ins, so what this machine has plays no part."""
-        host = os.path.join(SCRATCH, "doctor-host")
-        shutil.rmtree(host, ignore_errors=True)
-        self.addCleanup(shutil.rmtree, host, ignore_errors=True)
-        root, rattle = os.path.join(host, "cascabel"), os.path.join(host, "rattle-src", "rattle")
-        compiler, bazel = os.path.join(rattle, "build", "rattle"), os.path.join(host, "bazel")
-        write(os.path.join(root, "build.sh"), "")
-        os.makedirs(os.path.join(rattle, "library"))
-        write(compiler, "#!/bin/sh\nexit 0\n")
-        write(bazel, "#!/bin/sh\necho 'bazel 9.3.1'\n")
-        os.chmod(compiler, 0o755)
-        os.chmod(bazel, 0o755)
-        # An empty RATTLE or RATTLE_LIBRARY counts as unset.
-        env = {"RATTLE_CHECKOUT": rattle, "RATTLE": "", "RATTLE_LIBRARY": "", "BAZEL": bazel}
-
-        def doctor(**more):
-            doc = run_json(self, "doctor", "--root", root, env={**env, **more})
-            return doc, next(c for c in doc["data"]["checks"] if c["name"] == "compiler")
-
-        doc, check = doctor()
-        self.assertEqual((doc["exit"], check["status"], check["detail"]), (0, "ok", compiler))
-        self.assertEqual([c for c, can in doc["data"]["can_run"].items() if not can], [])
-
-        def assert_named(doc, check):
-            self.assertEqual((doc["code"], doc["exit"], doc["message"]), ("doctor-missing", 1, "missing: compiler"))
-            self.assertEqual(check["status"], "missing")
-            self.assertIn("set RATTLE to the compiler", check["fix"])
-            self.assertEqual(doc["next"], check["fix"])
-            for command in ("build", "dev", "test", "check", "migrate"):
-                self.assertFalse(doc["data"]["can_run"][command], command)
-
-        # RATTLE names no file. verify runs the checkout's own compiler, which is there.
-        absent = os.path.join(host, "no-such-rattle")
-        doc, check = doctor(RATTLE=absent)
-        assert_named(doc, check)
-        self.assertIn(absent, check["detail"])
-        self.assertTrue(doc["data"]["can_run"]["verify"])
-
-        # RATTLE is unset and the checkout was never given a compiler.
-        os.remove(compiler)
-        doc, check = doctor()
-        assert_named(doc, check)
-        self.assertIn(os.path.join(rattle, "build"), check["detail"])
 
     def test_usage_errors_are_json(self):
         doc = run_json(self, "build", "--no-such-flag")
@@ -334,8 +315,174 @@ class CommandLine(unittest.TestCase):
         doc = run_json(self, "status")
         dirs = {r["dir"] for r in doc["data"]["crates"]}
         self.assertTrue({"mail", "jobs", "core"} <= dirs, dirs)
-        doc = run_json(self, "status", os.path.join(ROOT, "mail"))
+        doc = run_json(self, "status", os.path.join(ROOT, "mail"), env=STANDIN_ENV)
         self.assertEqual(doc["data"]["manifests"][0]["own_crates"], ["cascabel_mail", "cascabel_mailer", "cascabel_mail_queue"])
+
+
+class Doctor(unittest.TestCase):
+    """`doctor` on a made-up host that lacks nothing it requires, then lacks one thing at a time.
+    The checkout, compiler and Bazel are stand-ins, so what this machine has plays no part."""
+
+    ALL = {"build", "dev", "test", "check", "verify", "migrate"}
+
+    def setUp(self):
+        self.host = os.path.join(SCRATCH, "doctor-host")
+        shutil.rmtree(self.host, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, self.host, ignore_errors=True)
+        self.root, self.rattle = os.path.join(self.host, "cascabel"), os.path.join(self.host, "rattle-src", "rattle")
+        self.compiler, self.bazel = os.path.join(self.rattle, "build", "rattle"), os.path.join(self.host, "bin", "bazel")
+        self.rcu = os.path.join(self.root, ".bazelrc.user")
+        write(os.path.join(self.root, "build.sh"), "")
+        os.makedirs(os.path.join(self.rattle, "library"))
+        write_program(self.compiler, "exit 0")
+        write_program(self.bazel, "echo 'bazel 9.3.1'")
+        # An empty RATTLE or RATTLE_LIBRARY counts as unset.
+        self.env = {"RATTLE_CHECKOUT": self.rattle, "RATTLE": "", "RATTLE_LIBRARY": "", "BAZEL": self.bazel}
+
+    def doctor(self, missing, cannot, **more):
+        """Runs doctor; it must call exactly MISSING missing and exactly CANNOT impossible.
+        Returns the checks by name."""
+        doc = run_json(self, "doctor", "--root", self.root, env={**self.env, **more})
+        checks = {c["name"]: c for c in doc["data"]["checks"]}
+        self.assertEqual([n for n, c in checks.items() if c["status"] == "missing"], missing)
+        self.assertEqual({c for c, can in doc["data"]["can_run"].items() if not can}, set(cannot))
+        self.assertEqual(set(doc["data"]["can_run"]), self.ALL)
+        if missing:
+            self.assertEqual((doc["code"], doc["exit"], doc["message"]), ("doctor-missing", 1, "missing: " + ", ".join(missing)))
+            self.assertEqual(doc["next"], checks[missing[0]]["fix"])
+        else:
+            self.assertEqual((doc["code"], doc["exit"]), (None, 0))
+        return checks
+
+    def test_nothing_missing(self):
+        checks = self.doctor([], [])
+        self.assertEqual((checks["compiler"]["status"], checks["compiler"]["detail"]), ("ok", self.compiler))
+        self.assertEqual((checks["bazel"]["status"], checks["bazel"]["detail"]), ("ok", f"{self.bazel}: bazel 9.3.1"))
+        self.assertEqual(checks["bazelrc-user"]["status"], "ok")
+
+    def test_rattle_names_no_file(self):
+        """verify runs the checkout's own compiler, which is there."""
+        absent = os.path.join(self.host, "no-such-rattle")
+        compiler = self.doctor(["compiler"], self.ALL - {"verify"}, RATTLE=absent)["compiler"]
+        self.assertIn(absent, compiler["detail"])
+        self.assertIn("set RATTLE to the compiler", compiler["fix"])
+
+    def assert_verify_has_no_compiler(self, checks):
+        self.assertIn(f"RATTLE_CHECKOUT={self.rattle}, which has no executable build/rattle", checks["bazelrc-user"]["detail"])
+        self.assertIn("set RATTLE_CHECKOUT to the absolute path of a checkout with build/rattle", checks["bazelrc-user"]["fix"])
+
+    def test_the_checkout_has_no_compiler(self):
+        """Nothing can run: verify.sh stops at RATTLE_CHECKOUT without build/rattle."""
+        os.remove(self.compiler)
+        checks = self.doctor(["compiler", "bazelrc-user"], self.ALL)
+        self.assertIn(os.path.join(self.rattle, "build"), checks["compiler"]["detail"])
+        self.assertIn("set RATTLE to the compiler", checks["compiler"]["fix"])
+        self.assert_verify_has_no_compiler(checks)
+        # .bazelrc.user does not help: verify.sh prefers RATTLE_CHECKOUT.
+        good = os.path.join(self.host, "other", "rattle")
+        write_program(os.path.join(good, "build", "rattle"), "exit 0")
+        write(self.rcu, f"common --override_module=rattle={good}\n")
+        self.assert_verify_has_no_compiler(self.doctor(["compiler", "bazelrc-user"], self.ALL))
+        # Without RATTLE_CHECKOUT it does. The default checkout, under a made-up HOME, has no compiler.
+        os.makedirs(os.path.join(self.host, "src", "rattle", "rattle", "library"))
+        home = {"HOME": self.host, "RATTLE_CHECKOUT": ""}
+        checks = self.doctor(["compiler"], self.ALL - {"verify"}, **home)
+        self.assertEqual(checks["bazelrc-user"]["status"], "ok")
+        # With neither, verify.sh gets the default checkout.
+        os.remove(self.rcu)
+        self.doctor(["compiler", "bazelrc-user"], self.ALL, **home)
+
+    def test_a_compiler_verify_does_not_use(self):
+        """RATTLE, or a compiler in build/stage2, serves the unproved build and not verify.sh."""
+        os.remove(self.compiler)
+        other = os.path.join(self.host, "rattle-elsewhere")
+        write_program(other, "exit 0")
+        checks = self.doctor(["bazelrc-user"], ["check", "verify"], RATTLE=other)
+        self.assertEqual((checks["compiler"]["status"], checks["compiler"]["detail"]), ("ok", other))
+        self.assert_verify_has_no_compiler(checks)
+        write_program(os.path.join(self.rattle, "build", "stage2", "rattle"), "exit 0")
+        self.assert_verify_has_no_compiler(self.doctor(["bazelrc-user"], ["check", "verify"]))
+
+    def bad_bazelrc_users(self):
+        """Each .bazelrc.user that gives Bazel no compiler, and what doctor says of it."""
+        stale = os.path.join(self.host, "stale", "rattle")
+        os.makedirs(os.path.join(stale, "library"))
+        return (("build --jobs=8\n", "has no --override_module=rattle=..."),
+                (f"# common --override_module=rattle={self.rattle}\n", "has no --override_module=rattle=..."),
+                (f"common --override_module=rattle={stale}\n", f"points at {stale}, which has no build/rattle"))
+
+    def test_a_bad_bazelrc_user_beside_a_good_rattle_checkout(self):
+        """verify can run: verify.sh uses RATTLE_CHECKOUT. The file is a warning, for Bazel alone."""
+        for text, wrong in self.bad_bazelrc_users():
+            with self.subTest(bazelrc_user=text):
+                write(self.rcu, text)
+                row = self.doctor([], [])["bazelrc-user"]
+                self.assertEqual(row["status"], "warn")
+                self.assertIn(f"verify.sh uses RATTLE_CHECKOUT={self.rattle}, but {self.rcu} {wrong}: a plain `bazel build`", row["detail"])
+                self.assertIn(f"`common --override_module=rattle={self.rattle}`", row["fix"])
+
+    def test_a_bad_bazelrc_user_alone(self):
+        """verify cannot run: without RATTLE_CHECKOUT the file decides, though the default checkout has a compiler."""
+        os.makedirs(os.path.join(self.host, "src"))
+        os.symlink(os.path.dirname(self.rattle), os.path.join(self.host, "src", "rattle"))
+        for text, wrong in self.bad_bazelrc_users():
+            with self.subTest(bazelrc_user=text):
+                write(self.rcu, text)
+                row = self.doctor(["bazelrc-user"], ["check", "verify"], HOME=self.host, RATTLE_CHECKOUT="")["bazelrc-user"]
+                self.assertEqual(row["detail"], f"{self.rcu} {wrong}")
+        os.remove(self.rcu)
+        row = self.doctor([], [], HOME=self.host, RATTLE_CHECKOUT="")["bazelrc-user"]
+        self.assertEqual(row["status"], "warn")
+        self.assertIn("cascabel passes RATTLE_CHECKOUT=", row["detail"])
+
+    def test_a_relative_rattle_checkout(self):
+        """verify.sh runs in the Cascabel checkout, so a path relative to another folder has no compiler there."""
+        near, far = os.path.relpath(self.rattle, ROOT), os.path.relpath(self.rattle, self.root)
+        row = self.doctor(["bazelrc-user"], ["check", "verify"], RATTLE_CHECKOUT=near)["bazelrc-user"]
+        self.assertIn(f"RATTLE_CHECKOUT={near}, which has no executable build/rattle (seen from {self.root}", row["detail"])
+        self.assertEqual(self.doctor(["rattle-checkout", "compiler"], self.ALL, RATTLE_CHECKOUT=far)["bazelrc-user"]["status"], "ok")
+
+    def test_no_bazel(self):
+        absent = os.path.join(self.host, "no-such-bazel")
+        bazel = self.doctor(["bazel"], ["check", "verify"], BAZEL=absent)["bazel"]
+        self.assertEqual(bazel["detail"], f"no Bazel found: BAZEL={absent} names no executable file")
+        self.assertIn("put Bazel 9.3.1 on PATH", bazel["fix"])
+        empty = os.path.join(self.host, "empty")
+        os.makedirs(empty)
+        bazel = self.doctor(["bazel"], ["check", "verify"], BAZEL="", PATH=empty)["bazel"]
+        self.assertEqual(bazel["detail"], "no Bazel found on PATH")
+
+    def test_bazel_fails_its_version_call(self):
+        """Bazel is there, and doctor says so, with what the call did."""
+        for script, why in (("echo 'cannot download Bazel' >&2; exit 3", "exits 3: cannot download Bazel"),
+                            ("echo 'bazel 9.3.1'; exit 3", "exits 3: bazel 9.3.1"),      # an answer, but a failed call
+                            ("exit 0", "exits 0 and prints no version")):
+            write_program(self.bazel, script)
+            path = os.path.dirname(self.bazel) + os.pathsep + os.environ.get("PATH", "")
+            for more in ({}, {"BAZEL": "", "PATH": path}):      # named by BAZEL, then found on PATH
+                bazel = self.doctor(["bazel"], ["check", "verify"], **more)["bazel"]
+                self.assertEqual(bazel["detail"], f"{self.bazel} is there, but `--version` {why}")
+                self.assertIn(f"make `{self.bazel} --version` work", bazel["fix"])
+        write(self.bazel, "")
+        with open(self.bazel, "wb") as fh:
+            fh.write(b"\x7fELF, but not a program")
+        bazel = self.doctor(["bazel"], ["check", "verify"])["bazel"]
+        self.assertIn(f"{self.bazel} is there, but `--version` does not start: ", bazel["detail"])
+
+    def test_bazel_gives_no_answer(self):
+        real = subprocess.run
+
+        def run_but_bazel_hangs(argv, *args, **kw):
+            if argv[0] == self.bazel:
+                raise subprocess.TimeoutExpired(argv, kw["timeout"])
+            return real(argv, *args, **kw)
+
+        a = type("Args", (), {"root": self.root, "out": OUT})()
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(subprocess, "run", run_but_bazel_hangs):
+            env, _ = doc_cmd.cmd_doctor(a)
+        bazel = next(c for c in env["data"]["checks"] if c["name"] == "bazel")
+        self.assertEqual((env["message"], env["exit"]), ("missing: bazel", 1))
+        self.assertEqual(bazel["detail"], f"{self.bazel} is there, but `--version` gives no answer in 20 s")
 
 
 class HostPaths(unittest.TestCase):
@@ -410,7 +557,7 @@ class NoMonkeyPatch(unittest.TestCase):
         d = os.path.join(SCRATCH, "no-monkey-app")
         write(os.path.join(d, "src", "main.rs"), "fn main() {}\n")
         write(os.path.join(d, "crates.txt"), "bin nm $app/src/main.rs core std\n")
-        res = mf.resolve(d, ROOT, LIBRARY)
+        res = mf.resolve(d, ROOT, STANDIN_LIBRARY)
         saved_merged = bt.merged
         saved_repo_root = ak_check.repo_root
         saved_rb_build = rb.build
@@ -474,7 +621,7 @@ class Migrate(unittest.TestCase):
         write(self.db, json.dumps({"version": 1}))
 
     def m(self, *args, env=None):
-        return run_json(self, "migrate", *args, "--bin", FAKE, "--db", self.db, cwd=self.d, env=env)
+        return run_json(self, "migrate", *args, "--bin", FAKE, "--db", self.db, cwd=self.d, env={**STANDIN_ENV, **(env or {})})
 
     def test_status_plan_apply(self):
         doc = self.m("status")
@@ -499,27 +646,26 @@ class Migrate(unittest.TestCase):
         self.assertEqual((doc["message"], doc["next"]), ("up to date", None))
 
     def test_dir_argument_and_cwd_elsewhere(self):
-        doc = run_json(self, "migrate", self.d, "status", "--bin", FAKE, "--db", self.db, cwd=ROOT)
+        doc = run_json(self, "migrate", self.d, "status", "--bin", FAKE, "--db", self.db, cwd=ROOT, env=STANDIN_ENV)
         self.assertTrue(doc["ok"], doc)
 
     def test_broken_apps(self):
         for mode, code in (("garbage", "migrate-bad-output"), ("unsupported", "migrate-unsupported"), ("fail", "migrate-failed")):
             doc = self.m("plan", env={"FAKE_MODE": mode})
             self.assertEqual(doc["code"], code, (mode, doc))
-        doc = run_json(self, "migrate", "plan", "--bin", FAKE, "--timeout", "2", cwd=self.d, env={"FAKE_MODE": "hang"})
+        doc = run_json(self, "migrate", "plan", "--bin", FAKE, "--timeout", "2", cwd=self.d, env={**STANDIN_ENV, "FAKE_MODE": "hang"})
         self.assertEqual(doc["code"], "migrate-timeout")
 
     def test_an_app_must_declare_the_contract(self):
         write(os.path.join(self.d, "crates.txt"), "bin fakeapp $app/src/main.rs core std\n")
-        doc = run_json(self, "migrate", "status", cwd=self.d)
+        doc = run_json(self, "migrate", "status", cwd=self.d, env=STANDIN_ENV)
         self.assertEqual((doc["code"], doc["exit"]), ("migrate-not-declared", 2))
-        doc = run_json(self, "migrate", "rollback", cwd=self.d)
+        doc = run_json(self, "migrate", "rollback", cwd=self.d, env=STANDIN_ENV)
         self.assertEqual(doc["code"], "usage")
 
 
 # ============================================================================ end to end (real compiler)
 
-@unittest.skipUnless(HAVE_COMPILER, "no Rattle compiler")
 class EndToEndApp(unittest.TestCase):
     """`new app` in a scratch module, then build, test, dev (edit -> rebuild -> restart; a
     build error keeps the old process; Ctrl-C leaves nothing behind; SIGKILL of dev takes the
@@ -543,6 +689,7 @@ class EndToEndApp(unittest.TestCase):
         cs, bs = bt.read_crates_txt(self.app, self.mod, LIBRARY)      # tools/agent still reads it
         self.assertEqual([b.name for b in bs], ["shop"])
 
+    @needs_compiler
     def test_2_build_and_test(self):
         doc = run_json(self, "build", cwd=os.path.join(self.app, "src"))         # from inside the app
         self.assertTrue(doc["ok"], doc)
@@ -560,6 +707,7 @@ class EndToEndApp(unittest.TestCase):
         doc = run_json(self, "test", self.app, "--only", "sho")                  # a prefix is not a name
         self.assertEqual(doc["code"], "unknown-target")
 
+    @needs_compiler
     def test_3_a_compile_error_is_located(self):
         src = os.path.join(self.app, "src", "main.rs")
         with open(src) as fh:
@@ -597,6 +745,7 @@ class EndToEndApp(unittest.TestCase):
                 self.fail(f"envelope before {want}: {ev}")
         self.fail(f"no {want} event in {timeout} s")
 
+    @needs_compiler
     def test_4_dev_rebuilds_restarts_and_cleans_up(self):
         src = os.path.join(self.app, "src", "main.rs")
         with open(src) as fh:
@@ -664,6 +813,7 @@ class EndToEndApp(unittest.TestCase):
                 if alive(pid):
                     os.kill(pid, signal.SIGKILL)
 
+    @needs_compiler
     def test_5_dev_refuses_a_taken_port_and_sigterm_stops_it(self):
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -682,6 +832,7 @@ class EndToEndApp(unittest.TestCase):
         self.assertEqual((final["ok"], final["data"]["leftover"], final["data"]["stats"]["reason"]), (True, [], "SIGTERM"))
         self.assertFalse(alive(ev["pid"]))
 
+    @needs_compiler
     def test_6_sigkill_of_dev_takes_the_app_with_it(self):
         p = self.dev(PORT_KILL)
         ev = self.next_event(p, {"started"})
@@ -696,11 +847,13 @@ class EndToEndApp(unittest.TestCase):
             if alive(ev["pid"]):
                 os.kill(ev["pid"], signal.SIGKILL)
 
+    @needs_compiler
     def test_7_dev_max_cycles(self):
         doc = run_json(self, "dev", self.app, "--port", str(PORT_KILL), "--max-cycles", "1", timeout=120)
         self.assertTrue(doc["ok"], doc)
         self.assertEqual((doc["data"]["stats"]["starts"], doc["data"]["stats"]["reason"], doc["data"]["leftover"]), (1, "max-cycles", []))
 
+    @needs_compiler
     def test_8_migrate_builds_the_declared_binary(self):
         """A real Rattle binary implementing the convention (status only), built from the manifest."""
         d = os.path.join(self.mod, "migr")
@@ -733,7 +886,7 @@ MIGRATE_APP = r'''fn main() {
 '''
 
 
-@unittest.skipUnless(HAVE_COMPILER, "no Rattle compiler")
+@needs_compiler
 class EndToEndOutside(unittest.TestCase):
     def test_an_app_outside_the_checkout_uses_app_paths(self):
         d = os.path.join(SCRATCH, "outside-app")
@@ -750,7 +903,6 @@ class EndToEndOutside(unittest.TestCase):
             shutil.rmtree(d, ignore_errors=True)
 
 
-@unittest.skipUnless(HAVE_COMPILER, "no Rattle compiler")
 class EndToEndCrate(unittest.TestCase):
     """`new crate`, `test` (its demo is refused), and with CASCABEL_CLI_VERIFY=1 `verify`:
     proved as generated, a planted bug fails it, and `check` is the full gate."""
@@ -771,6 +923,7 @@ class EndToEndCrate(unittest.TestCase):
                 pass
         shutil.rmtree(cls.mod, ignore_errors=True)
 
+    @needs_compiler
     def test_1_test(self):
         doc = run_json(self, "test", self.dir)
         self.assertTrue(doc["ok"], doc)
@@ -778,13 +931,14 @@ class EndToEndCrate(unittest.TestCase):
         self.assertEqual(broken["counts"]["refused"], 1)
 
     def test_2_verify_guards_names(self):
-        doc = run_json(self, "verify", self.dir, "--only", "cascabel_gau")
+        doc = run_json(self, "verify", self.dir, "--only", "cascabel_gau", env=STANDIN_ENV)
         self.assertEqual((doc["code"], doc["exit"]), ("unknown-target", 2))
-        doc = run_json(self, "verify", self.dir, "--only", "gauge_check")       # a binary, not a Bazel target
+        doc = run_json(self, "verify", self.dir, "--only", "gauge_check", env=STANDIN_ENV)       # a binary, not a Bazel target
         self.assertEqual(doc["code"], "unknown-target")
-        doc = run_json(self, "verify", os.path.join(ROOT, "docs"))
+        doc = run_json(self, "verify", os.path.join(ROOT, "docs"), env=STANDIN_ENV)
         self.assertIn(doc["code"], ("no-manifest", "nothing-to-verify"))
 
+    @needs_compiler
     @unittest.skipUnless(os.environ.get("CASCABEL_CLI_VERIFY") == "1", "set CASCABEL_CLI_VERIFY=1 for verified builds")
     def test_3_verify_proved_then_refused(self):
         doc = run_json(self, "verify", self.dir, "--wait", "600", timeout=3600)
@@ -812,7 +966,7 @@ class EndToEndCrate(unittest.TestCase):
 
 
 def tearDownModule():
-    for name in ("manifest-ext", "manifest-bad", "migrate-app", "outside-app"):
+    for name in ("manifest-ext", "manifest-bad", "migrate-app", "outside-app", "standin-rattle"):
         shutil.rmtree(os.path.join(SCRATCH, name), ignore_errors=True)
 
 
