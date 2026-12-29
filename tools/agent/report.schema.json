@@ -29,6 +29,24 @@
           "diagnostics": {"type": "array", "items": {"$ref": "#/$defs/diagnostic"}},
           "log": {"type": "string"},
           "results": {"type": "array", "items": {"type": "object"}},
+          "left_out": {
+            "description": "selfcheck step only: checks of the folder that this command does not run (`#! left-out` in crates.txt)",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["what", "why", "status"],
+              "properties": {"what": {"type": "string"}, "why": {"type": "string"}, "status": {"const": "skipped"}}
+            }
+          },
+          "ignored_lines": {
+            "description": "build step only: `#!` lines of the folder's crates.txt that do nothing (an unknown directive, or one for a binary without a `bin` line)",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["file", "line", "text", "why"],
+              "properties": {"file": {"type": "string"}, "line": {"type": "integer"}, "text": {"type": "string"}, "why": {"type": "string"}}
+            }
+          },
           "crates": {"type": "array"},
           "command": {"type": "array", "items": {"type": "string"}},
           "counts": {
@@ -91,7 +109,7 @@
         "type": "object",
         "required": ["action", "text"],
         "properties": {
-          "action": {"enum": ["nothing-to-build", "fix-compile-error", "fix-build", "fix-selfcheck", "demo-accepted",
+          "action": {"enum": ["nothing-to-build", "fix-compile-error", "fix-build-script", "fix-build", "fix-selfcheck", "ignored-line", "demo-accepted",
                               "demo-wrong-error", "demo-unchecked", "demo-bad-header", "demo-error", "open-goals", "false-goal", "step-fails", "blocked", "not-analysed",
                               "review-trust", "verify-not-run", "planted-accepted", "planted-invalid", "planted-stale",
                               "tool-error", "review-contract-change", "lint-warning", "adopt-lock"]},
@@ -130,7 +148,7 @@
       "type": "object",
       "required": ["tool", "severity", "file", "line", "column", "kind", "message", "hint"],
       "properties": {
-        "tool": {"enum": ["rattle", "antt", "bazel"]},
+        "tool": {"enum": ["rattle", "antt", "bazel", "rustc", "cargo", "script"]},
         "severity": {"enum": ["error", "warning"]},
         "file": {"type": ["string", "null"]},
         "line": {"type": ["integer", "null"]},

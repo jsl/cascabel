@@ -28,17 +28,19 @@ Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the d
 
 | `name` | What runs | `failed` when |
 |---|---|---|
-| `build` | The unproved build: `build.sh core_check` for the standard library, then `interface`/`bodies`/`object` for each crate the folder needs (build.sh's table plus the folder's `crates.txt`) and `rattle build --unproved` for each binary | any compiler step exits non-zero (`error`: the environment is broken, e.g. no compiler) |
-| `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, or a `#! expect` text missing |
+| `build` | The unproved build: `build.sh core_check` for the standard library, then `interface`/`bodies`/`object` for each crate the folder needs (build.sh's table plus the folder's `crates.txt`) and `rattle build --unproved` (or the script of its `#! link` line) for each binary | any compiler step exits non-zero (`error`: the environment is broken, e.g. no compiler) |
+| `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, a `#! expect` text missing, or no check counted for a binary with `#! count-lines` |
 | `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`: also when a crate it needs does not build). Crates the demos need and the `build` step did not step are stepped first |
 | `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
 | `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` |
 | `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
 
 Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line
-`summary`, its `diagnostics`, and step-specific fields: `build.log` and `build.commands`;
-`selfcheck.results[]` (`binary`, `args`, `exit`, `checks` (null when the binary prints no
-`N checks, M failed` line), `failed`, `failures`, `log`); `broken.results[]` (`file`, `status`
+`summary`, its `diagnostics`, and step-specific fields: `build.log`, `build.commands` and, only when there are any, `build.ignored_lines[]` (`file`, `line`,
+`text`, `why`: a `#!` line of the folder's `crates.txt` that does nothing);
+`selfcheck.results[]` (`binary`, `args`, `exit`, `checks` (null when no check was counted), `failed`, `failures`, `log`; a `{fixture}` in `args` stands for the folder of that run) and
+`selfcheck.left_out[]` (`what`, `why`, `status` `skipped`: the folder's checks that this command
+does not run; also named in `summary` and `gate.meaning`); `broken.results[]` (`file`, `status`
 `refused`/`accepted`/`wrong-error`/`unchecked`/`bad-header`/`error`, `expect`, `missing`,
 `first_error`, `reason`), `broken.crates` (stepped for the demos only; their commands are in
 `broken.log`) and `broken.counts` (`total` and one count per status, `-` as `_`);
@@ -50,8 +52,8 @@ A skipped step says why in `summary` (`--fast`, no BUILD.bazel, the build failed
 
 | Field | Meaning |
 |---|---|
-| `tool` | `rattle` (compiler, and the `contracts`/`theorem` steps inside Bazel), `antt`, `bazel` |
-| `file`, `line`, `column` | From the `-->` line (relative to the repository or module root); null when the tool printed none |
+| `tool` | `rattle` (compiler, and the `contracts`/`theorem` steps inside Bazel), `antt`, `bazel`, and from the output of a `#! link` script `rustc`, `cargo` (an error in a Cargo file) or `script` (the script failed, and no compiler refused any code) |
+| `file`, `line`, `column` | From the `-->` line (relative to the repository or module root); null when the tool printed none. `rustc` prints paths from its own folder: they are changed to the file they mean, and null when no such file is found |
 | `kind` | Stable classification, below |
 | `code` | The tool's own code where it prints one (antt: `TypeMismatch`, `Scope`, ...) |
 | `message` | The first line, verbatim |
@@ -84,8 +86,10 @@ from text.
 ## Next actions
 
 Objects `{action, text}` plus `file`, `line`, `function`, `goals`, `kind` where they apply.
-`action` codes, stable for tooling: `nothing-to-build`, `fix-compile-error`, `fix-build`,
-`fix-selfcheck`, `demo-accepted`, `demo-wrong-error`, `demo-unchecked`, `demo-bad-header`,
+`action` codes, stable for tooling: `nothing-to-build`, `fix-compile-error`,
+`fix-build-script` (the script of a `#! link` line failed and no compiler refused any code), `fix-build`,
+`fix-selfcheck`, `ignored-line` (a `#!` line of `crates.txt` that does nothing: misspelt, or for a binary
+without a `bin` line), `demo-accepted`, `demo-wrong-error`, `demo-unchecked`, `demo-bad-header`,
 `demo-error`, `false-goal` (the checker printed
 values that break a goal), `open-goals`, `step-fails`, `blocked`, `not-analysed`,
 `review-trust` (axioms or unproved modules), `verify-not-run`, `planted-accepted`,
@@ -96,5 +100,5 @@ approve, then `lock.py` re-locks), `lint-warning`, `adopt-lock`.
 
 `gate.passed` is true when the build passed and no step `failed` or ended in `error`.
 Lint warnings and a missing lock do not fail it (they become next actions) unless
-`--strict-lint`. In `--fast` mode `gate.meaning` says that no contract was checked: a fast
+`--strict-lint`. An `ignored-line` action does not fail it either. In `--fast` mode `gate.meaning` says that no contract was checked: a fast
 pass is evidence of types and linearity only.

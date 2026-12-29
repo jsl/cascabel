@@ -96,8 +96,28 @@ def run_build(s, root, directory, out, checkout, only, table=None):
         s["summary"] = r.get("reason", "")
     else:
         s["summary"] = r.get("reason") or f"{len(r['diagnostics'])} compiler errors in {', '.join(r.get('failed', []))}"
+    if r["table"].ignored:
+        s["ignored_lines"] = [dict(x, file=rel(x["file"], root)) for x in r["table"].ignored]
     s["log"] = write_log(out, "build.log", r["commands"])
     return r
+
+
+def run_with_fixture(b, argv, out, timeout):
+    """One run of self-check B. Its `#! fixture` script first fills a new folder, which is
+    `{fixture}` in ARGV and is removed afterwards; if the script fails, B does not run."""
+    if not b.fixture:
+        return rb.run(argv, cwd=out, timeout=timeout), None
+    top = os.path.join(out, "agent-fixtures")
+    os.makedirs(top, exist_ok=True)
+    folder = tempfile.mkdtemp(prefix=b.name + "-", dir=top)
+    try:
+        made = rb.run([b.fixture, folder], cwd=out, timeout=timeout)
+        if made["exit"] != 0:
+            last = (made["output"].strip().splitlines() or ["(no output)"])[-1][:300]
+            return made, f"not run: its fixture script {os.path.basename(b.fixture)} failed (exit {made['exit']}): {last}"
+        return rb.run([a.replace("{fixture}", folder) for a in argv], cwd=out, timeout=timeout), None
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def run_selfchecks(s, root, out, table, binaries):
@@ -108,10 +128,15 @@ def run_selfchecks(s, root, out, table, binaries):
         if not bt.is_selfcheck(b, root):
             continue
         args = bt.default_args(b, root)
-        r = rb.run([os.path.join(out, name), *args], cwd=out, timeout=int(os.environ.get("CHECK_TIMEOUT", "900")))
-        parsed = diag.parse_selfcheck(r["output"])
+        r, not_run = run_with_fixture(b, [os.path.join(out, name), *args], out, int(os.environ.get("CHECK_TIMEOUT", "900")))
+        parsed = diag.parse_selfcheck(r["output"], b.count_lines) if not not_run else \
+            {"checks": None, "failed": None, "failures": [not_run]}
+        nothing = b.count_lines and not not_run and not parsed["checks"]   # it says it prints its checks
+        if nothing:
+            parsed["failures"].append(f"it printed no check to count (`#! count-lines`), exit {r['exit']}: "
+                                      + (r["output"].strip().splitlines() or ["(no output)"])[-1][:300])
         missing = [e for e in b.expect if e not in r["output"]]
-        ok = r["exit"] == 0 and (parsed["failed"] or 0) == 0 and not missing
+        ok = r["exit"] == 0 and (parsed["failed"] or 0) == 0 and not missing and not nothing
         log = os.path.join(out, "agent-logs", f"selfcheck-{name}.log")
         with open(log, "w", encoding="utf-8") as fh:
             fh.write(r["output"])
@@ -128,7 +153,8 @@ def run_selfchecks(s, root, out, table, binaries):
         s["status"] = "passed" if all(x["passed"] for x in results) else "failed"
         n = sum(x["checks"] or 0 for x in results)
         bad = [x for x in results if not x["passed"]]
-        uncounted = [x["binary"] for x in results if x["checks"] is None]
+        uncounted = [x["binary"] for x in results if x["checks"] is None and not table.binaries[x["binary"]].count_lines
+                     and x["failed"] is not None]
         s["summary"] = (f"{len(results)} self-check binaries, {n} counted checks, "
                         f"{sum(x['failed'] or 0 for x in results)} failed checks, {len(bad)} binaries failed"
                         + (f"; {', '.join(uncounted)} printed no `N checks, M failed` line (judged by exit status)" if uncounted else ""))
@@ -470,19 +496,28 @@ def next_actions(report) -> list:
     by = {s["name"]: s for s in report["steps"]}
     b = by.get("build")
     if b and b["status"] in ("failed", "error"):
-        ds = b["diagnostics"]
+        ds = [d for d in b["diagnostics"] if d["tool"] not in ("script", "cargo")]
+        others = [d for d in b["diagnostics"] if d["tool"] in ("script", "cargo")]   # no compiler refused any code
         if ds:
             d = ds[0]
-            add("fix-compile-error", f"fix {len(ds)} compiler error(s) first; the first: {d.get('file')}:{d.get('line')}: {d['message']}"
+            where = f"{d.get('file')}:{d.get('line')}" if d.get("file") else f"({d['tool']} named no file)"
+            add("fix-compile-error", f"fix {len(ds)} compiler error(s) first; the first: {where}: {d['message']}"
                         + (f" (hint: {d['hint']})" if d.get("hint") and d["hint"] not in d["message"] else ""),
                 file=d.get("file"), line=d.get("line"), kind=d.get("kind"))
-        else:
+        for d in others:
+            place = f"{d['file']}:{d['line']}" if d["file"] else "a Cargo file"
+            add("fix-build-script", f"cargo refused {place}: {d['message']}" if d["tool"] == "cargo" else
+                f"the script {d['file']}, which builds {d['binary'].replace(' ', ' and ')}, failed: {d['message']} (log: {b.get('log')})",
+                file=d["file"], line=d["line"])
+        if not ds and not others:
             add("fix-build", f"the unproved build failed: {b['summary']} (log: {b.get('log')})")
     sc = by.get("selfcheck")
     for x in (sc or {}).get("results", []):
         if not x["passed"]:
             why = x["failures"][0] if x["failures"] else (f"missing expected output {x['missing_expected'][0]!r}" if x["missing_expected"] else f"exit {x['exit']}: {x['last_line']}")
             add("fix-selfcheck", f"self-check {x['binary']} failed ({x['failed'] or 0} failed checks): {why}")
+    for x in (b or {}).get("ignored_lines", []):
+        add("ignored-line", f"{x['file']}:{x['line']}: `{x['text']}` does nothing: {x['why']}", file=x["file"], line=x["line"])
     for x in (by.get("broken") or {}).get("results", []):
         if x["status"] == "accepted":
             add("demo-accepted", f"{x['file']} compiled but must not: the type that was the guarantee no longer refuses it")
@@ -581,6 +616,10 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
         if unbuilt:
             ss["status"] = "failed" if ss["status"] == "passed" else ss["status"]
             ss["summary"] = (ss["summary"] + "; " if ss.get("results") else "") + f"not built, so not run: {', '.join(unbuilt)}"
+    if table.left_out:
+        ss["left_out"] = [dict(x, status="skipped") for x in table.left_out]
+        names = ", ".join(x["what"] for x in table.left_out)
+        ss["summary"] += ("; " if ss["summary"] else "") + f"skipped, not run by this command: {names}"
     sk = step("broken")
     report["steps"].append(sk)
     if sb["status"] == "passed":
@@ -626,7 +665,8 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
                       "proved_only_if_verify_ran": True,
                       "meaning": ("unproved build, self-checks and demos only (--fast): no contract was checked" if fast else
                                   "every step that ran passed" if not failed else "a step failed: see next_actions")
-                      + (f"; {skipped}" if skipped and not fast else "")}
+                      + (f"; {skipped}" if skipped and not fast else "")
+                      + (f"; checks left out: {names}" if table.left_out else "")}
     if sb["status"] == "skipped":
         report["gate"]["passed"] = False
         report["gate"]["failed_steps"] = ["build"]
@@ -675,6 +715,9 @@ def render_md(report) -> str:
            "| Step | Status | Seconds | Summary |", "|---|---|---|---|"]
     for s in report["steps"]:
         out.append(f"| {s['name']} | {s['status']} | {s['seconds']} | {s['summary'].replace('|', '/')} |")
+    left_out = [x for s in report["steps"] for x in s.get("left_out", [])]
+    if left_out:
+        out += ["", "## Checks left out", ""] + [f"- {x['what']}: {x['why']}" for x in left_out]
     out += ["", "## Proof status", "", "| Crate | Verdict | Proved | Open | Axioms | Unproved modules |", "|---|---|---|---|---|---|"]
     for p in report["proof"]:
         verdict = p["verdict"] + (f" ({p['failed_step']})" if p["failed_step"] else "") + (f" by {' '.join(p['blocked_by'])}" if p["blocked_by"] else "")
@@ -683,8 +726,7 @@ def render_md(report) -> str:
     if report["diagnostics"]:
         out += ["", "## Diagnostics", ""]
         for d in report["diagnostics"][:40]:
-            loc = f"{d.get('file')}:{d.get('line')}:{d.get('column')}" if d.get("file") else "(no location)"
-            out.append(f"- [{d['phase']}/{d['kind']}] {loc}: {d['message']}" + (f" -- {d['hint']}" if d.get("hint") else ""))
+            out.append(f"- [{d['phase']}/{d['kind']}] {diag.place(d)}: {d['message']}" + (f" -- {d['hint']}" if d.get("hint") else ""))
             for gl in d.get("goals", []) or []:
                 out.append(f"  - goal `{gl['name']}` line {gl['line']}: {gl['statement'][:200]}")
     out += ["", "## Next actions", ""] + ([f"{i}. {a['text']}" for i, a in enumerate(report["next_actions"], 1)] or ["None."])

@@ -161,7 +161,7 @@ crate cascabel_hours examples/shop/hours/src/lib.rt core std
 |---|---|
 | `[crate\|bin\|binary] NAME PATH DEP...` | A crate or binary; `PATH` from the checkout root (`$here`, `$lib`, `$db` as in `build.sh`). Without the keyword, a path ending in `src/lib.rt`/`src/lib.rs` is a crate. `DEP...` are the crates its root **uses directly** |
 | `$app/...` in `PATH` | (cascabel only) the folder holding this `crates.txt`: an app outside the checkout. `tools/agent/check` cannot read such a line; `cascabel build/test/check` can |
-| `#! selfcheck`, `#! expect` | as in [tools/agent](../agent/README.md#what-a-folder-declares-for-the-tools) |
+| `#! selfcheck`, `#! expect`, `#! count-lines`, `#! link`, `#! fixture`, `#! left-out` | as in [tools/agent](../agent/README.md#what-a-folder-declares-for-the-tools). `build`, `test`, `check`, `dev` and `migrate` run the scripts of `link` lines, and `test` and `check` those of `fixture` lines; each must be a file inside the checkout or the app's own folder (`$app/...`) |
 | `#! run NAME [ARG...]` | the binary `dev` runs; default: the only non-`*check*` binary, or the one named like the folder |
 | `#! port N` | `PORT` for `dev` (after `--port` and the environment's `PORT`) |
 | `#! dev-env KEY=VALUE` | environment for `dev` and `migrate`; the caller's environment wins; values are never printed (`random-hex:N`, `hex:TEXT`) |
@@ -267,7 +267,7 @@ Also note: `buildtable.merged` still only reads `build.sh` plus the target folde
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tools/cli/tests -v                     # 45 tests, ~20-30 s warm
+python3 -m unittest discover -s tools/cli/tests -v                     # 46 tests, ~20-30 s warm
 CASCABEL_CLI_VERIFY=1 python3 -m unittest discover -s tools/cli/tests  # + verified builds (Bazel)
 ```
 

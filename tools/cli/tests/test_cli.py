@@ -185,6 +185,23 @@ class ManifestFormat(unittest.TestCase):
         self.assertEqual(env["P"], b"ab c".hex())
         self.assertEqual(used, ["K", "P"])
 
+    def test_the_scripts_of_an_app_outside_the_checkout_are_its_own(self):
+        """`build` and `test` run what `#! link` and `#! fixture` name: a file of the app or of the checkout."""
+        d = os.path.join(SCRATCH, "manifest-scripts")
+        for f in ("src/main.rs", "app/src/main.rs", "app/link.sh", "outside.sh"):
+            write(os.path.join(d, f), "")
+        app = os.path.join(d, "app")
+        for named, script in (("$app/link.sh", os.path.join(app, "link.sh")), ("tls/scripts/build.sh", os.path.join(ROOT, "tls/scripts/build.sh"))):
+            write(os.path.join(app, "crates.txt"), f"bin app $app/src/main.rs core std\n#! link app {named}\n#! fixture app {named}\n")
+            b = mf.resolve(app, ROOT, LIBRARY).table.binaries["app"]
+            self.assertEqual((b.link, b.fixture), (script, script))
+        for named in ("$app/../outside.sh", os.path.join(d, "outside.sh"), "link.sh"):
+            write(os.path.join(app, "crates.txt"), f"bin app $app/src/main.rs core std\n#! link app {named}\n")
+            with self.assertRaises(mf.ManifestError, msg=named) as e:
+                mf.resolve(app, ROOT, LIBRARY)
+            self.assertEqual(e.exception.code, "manifest-syntax")
+            self.assertIn(f"refused, {named} is ", e.exception.message)
+
     def test_errors_carry_codes(self):
         d = os.path.join(SCRATCH, "manifest-bad")
         cases = [("bin app\n", "manifest-syntax"), ("#! port 99999\nbin app a/src/main.rs core\n", "manifest-syntax"),
@@ -966,7 +983,7 @@ class EndToEndCrate(unittest.TestCase):
 
 
 def tearDownModule():
-    for name in ("manifest-ext", "manifest-bad", "migrate-app", "outside-app", "standin-rattle"):
+    for name in ("manifest-ext", "manifest-bad", "migrate-app", "outside-app", "standin-rattle", "manifest-scripts"):
         shutil.rmtree(os.path.join(SCRATCH, name), ignore_errors=True)
 
 

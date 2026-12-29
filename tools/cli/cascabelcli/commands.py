@@ -12,6 +12,7 @@ import re
 import time
 
 from agentkit import check as ak_check
+from agentkit import diag
 from agentkit import new as ak_new
 from agentkit import rattlebuild as rb
 from agentkit import status as ak_status
@@ -81,7 +82,9 @@ def run_build(root, d, out, res, only=None, log_name="build.log"):
         return data, cx.CliError("toolchain-failed", r.get("reason", "the build could not start"),
                                  f"read {data['log']}; `cascabel doctor` checks the compiler", 2), r
     ds = r["diagnostics"]
-    if ds:
+    if r.get("reason"):   # a `#! link` script failed for another reason than a compiler error
+        msg, nxt = f"the unproved build failed: {r['reason']}", f"read {data['log']}"
+    elif ds:
         dg = ds[0]
         where = f"{cx.rel(dg.get('file'), root)}:{dg.get('line')}" if dg.get("file") else (dg.get("crate") or dg.get("binary") or "?")
         msg = f"{len(ds)} compiler error(s); first: {where}: {dg['message']}"
@@ -98,7 +101,7 @@ def human_build(data, err) -> str:
         if c["exit"] != 0:
             lines.append(f"FAIL {c['what']}")
     for dg in data["diagnostics"][:10]:
-        loc = f"{dg.get('file')}:{dg.get('line')}" if dg.get("file") else "(no location)"
+        loc = diag.place(dict(dg, column=None))
         lines.append(f"  {loc}: {dg['message']}")
     for b in data["binaries"]:
         lines.append(f"built {b['path']}")

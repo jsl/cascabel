@@ -13,6 +13,17 @@ any other is a binary. Directives for the tools (ignored by an integrator copyin
 
     #! selfcheck NAME ARG...   run binary NAME with these arguments as its self-check
     #! expect NAME TEXT        the self-check's output must contain TEXT
+    #! count-lines NAME        NAME prints no total: its `ok ...` and `FAIL ...` lines are its checks
+    #! link NAME SCRIPT        NAME joins foreign code, which `rattle build` cannot do: `SCRIPT NAME...`
+                               builds it into $OUT
+    #! fixture NAME SCRIPT     `SCRIPT DIR` fills a new folder for one run of NAME's self-check;
+                               `{fixture}` in its arguments is that folder
+                               (SCRIPT, for both: a file inside the checkout, or inside the application's
+                               own folder, `$app`; see script_path())
+    #! left-out WHAT: WHY      checks of this directory that the self-check step does not run (reported)
+
+The directives of `cascabel` (tools/cli/README.md) are passed over. Any other `#!` line, and a `selfcheck`
+or `expect` line that is malformed or names no `bin` line of the file, does nothing and is reported.
 """
 
 from __future__ import annotations
@@ -21,6 +32,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+SCRIPT_DIRECTIVES = ("link", "fixture")
+CLI_DIRECTIVES = ("run", "port", "dev-env", "watch", "migrate")   # read by tools/cli only
 STD = ["core", "os", "access", "heap", "global", "alloc", "std"]
 
 
@@ -40,6 +53,9 @@ class Binary:
     origin: str = "build.sh"
     args: list | None = None          # self-check arguments, when known
     expect: list = field(default_factory=list)
+    count_lines: bool = False         # count the `ok`/`FAIL` lines: it prints no total
+    link: str | None = None           # absolute path of the script that builds it
+    fixture: str | None = None        # absolute path of the script that fills its {fixture} folder
 
 
 @dataclass
@@ -47,6 +63,8 @@ class Table:
     crates: dict                      # name -> Crate, in the order the lines were read (closure() orders)
     binaries: dict                    # name -> Binary
     library: str
+    left_out: list = field(default_factory=list)   # [{"what", "why"}] of the directory's crates.txt
+    ignored: list = field(default_factory=list)    # [{"file", "line", "text", "why"}]: its `#!` lines without effect
 
 
 def _subst(path: str, root: str, library: str, db: str) -> str:
@@ -76,13 +94,36 @@ def read_build_sh(root: str, library: str) -> Table:
     return Table(crates, binaries, library)
 
 
+def is_inside(path: str, folder: str) -> bool:
+    return (os.path.realpath(path) + "/").startswith(os.path.realpath(folder).rstrip("/") + "/")
+
+
+def script_path(words: list, path: str, directory: str, root: str, library: str) -> str:
+    """The script that a `#! link NAME SCRIPT` or `#! fixture NAME SCRIPT` line (WORDS, of the file PATH)
+    names: from the repository root like every PATH, or from `$app`, the folder DIRECTORY. The tools run
+    it, so links and `..` are followed first, and only a file inside ROOT or DIRECTORY is taken."""
+    where, (kind, name, named) = f"{path}: `#! {' '.join(words)}`", words
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):   # it becomes a file name in the output folder
+        raise ValueError(f"{where}: `{name}` is not a binary name (letters, digits and _)")
+    at = os.path.join(root, _subst(named.replace("${app}", directory).replace("$app", directory),
+                                   root, library, os.path.join(root, "db")))
+    real = os.path.realpath(at)
+    if not is_inside(real, root) and not is_inside(real, directory):
+        raise ValueError(f"{where}: refused, {named} is outside the checkout"
+                         + (" and outside the application's folder" if not is_inside(directory, root) else "")
+                         + (f" (it leads to {real})" if real != os.path.normpath(at) else ""))
+    if not os.path.isfile(real):
+        raise ValueError(f"{where}: refused, {named} is not a file (a path starts at the repository root, or at $app)")
+    return at
+
+
 def read_crates_txt(directory: str, root: str, library: str = "") -> tuple:
     """(crates, binaries) declared in DIRECTORY/crates.txt; paths made absolute from ROOT."""
     path = os.path.join(directory, "crates.txt")
     crates, binaries = [], []
     if not os.path.exists(path):
         return crates, binaries
-    args, expect = {}, {}
+    args, expect, counted, scripts = {}, {}, set(), {k: {} for k in SCRIPT_DIRECTIVES}
     for raw in open(path, encoding="utf-8").read().splitlines():
         ln = raw.strip()
         if ln.startswith("#!"):
@@ -91,6 +132,12 @@ def read_crates_txt(directory: str, root: str, library: str = "") -> tuple:
                 args[words[1]] = words[2:]
             elif len(words) >= 3 and words[0] == "expect":
                 expect.setdefault(words[1], []).append(ln.split(None, 3)[3] if len(ln.split(None, 3)) > 3 else "")
+            elif len(words) == 2 and words[0] == "count-lines":
+                counted.add(words[1])
+            elif len(words) == 3 and words[0] in scripts:
+                scripts[words[0]][words[1]] = script_path(words, path, directory, root, library)
+            elif words and words[0] in ("count-lines", *scripts):
+                raise ValueError(f"{path}: malformed `#! {words[0]}` line: {raw!r}")
             continue
         if not ln or ln.startswith("#"):
             continue
@@ -109,11 +156,59 @@ def read_crates_txt(directory: str, root: str, library: str = "") -> tuple:
             crates.append(Crate(name, absolute, deps, origin="crates.txt"))
         else:
             binaries.append(Binary(name, absolute, deps, origin="crates.txt"))
+    declared = {b.name for b in binaries}
+    for kind, names in (("count-lines", counted), *scripts.items()):
+        for name in names:
+            if name not in declared:
+                raise ValueError(f"{path}: `#! {kind} {name}`: this file has no `bin {name}` line, which it needs")
     for b in binaries:
         if b.name in args:
             b.args = args[b.name]
         b.expect = expect.get(b.name, [])
+        b.count_lines = b.name in counted
+        b.link = scripts["link"].get(b.name)
+        b.fixture = scripts["fixture"].get(b.name)
     return crates, binaries
+
+
+def read_left_out(directory: str) -> list:
+    """The `#! left-out WHAT: WHY` lines of DIRECTORY/crates.txt, as [{"what", "why"}]."""
+    path = os.path.join(directory, "crates.txt")
+    if not os.path.exists(path):
+        return []
+    out = []
+    for ln in open(path, encoding="utf-8").read().splitlines():
+        m = re.match(r"\s*#!\s*left-out\b(.*)", ln)
+        if m:
+            what, _, why = m.group(1).strip().partition(": ")
+            if not what or not why.strip():
+                raise ValueError(f"{path}: the form is `#! left-out WHAT: WHY`: {ln!r}")
+            out.append({"what": what, "why": why.strip()})
+    return out
+
+
+def read_ignored(directory: str, declared: set) -> list:
+    """The `#!` lines of DIRECTORY/crates.txt that do nothing, as [{"file", "line", "text", "why"}]:
+    an unknown directive, a malformed `selfcheck` or `expect`, or one for a binary not in DECLARED, the
+    names of its `bin` lines. (The other directives of these tools are errors when they are wrong.)"""
+    path = os.path.join(directory, "crates.txt")
+    if not os.path.exists(path):
+        return []
+    out = []
+    for no, ln in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+        words = ln.strip()[2:].split() if ln.strip().startswith("#!") else []
+        if not words or words[0] in ("count-lines", "left-out", *SCRIPT_DIRECTIVES, *CLI_DIRECTIVES):
+            continue
+        if words[0] not in ("selfcheck", "expect"):
+            why = f"unknown directive `{words[0]}`"
+        elif len(words) < (2 if words[0] == "selfcheck" else 3):
+            why = "malformed"
+        elif words[1] not in declared:
+            why = f"this file has no `bin {words[1]}` line"
+        else:
+            continue
+        out.append({"file": path, "line": no, "text": ln.strip(), "why": why})
+    return out
 
 
 def merged(root: str, library: str, directory: str | None) -> Table:
@@ -127,6 +222,8 @@ def merged(root: str, library: str, directory: str | None) -> Table:
             t.crates[c.name] = c
         for b in bs:
             t.binaries[b.name] = b
+        t.left_out = read_left_out(directory)
+        t.ignored = read_ignored(directory, {b.name for b in bs})
     return t
 
 

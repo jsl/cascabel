@@ -132,6 +132,13 @@ class VerifyAndSelfChecks(unittest.TestCase):
         self.assertEqual((c["checks"], c["failed"]), (1983, 0))
         self.assertEqual(diag.parse_selfcheck(fx("selfcheck-ratelimit.txt"))["checks"], 972)
         self.assertEqual(diag.parse_selfcheck(fx("selfcheck-testkit.txt"))["checks"], 74)
+        lines = "ok   a\nFAIL b: why\nokay\n  ok   c\n"                 # only when asked to, and never beside a total
+        self.assertEqual([diag.parse_selfcheck(lines, x)["checks"] for x in (False, True)], [None, 2])
+        self.assertEqual(diag.parse_selfcheck(lines + "9 checks, 1 failed\n", True)["checks"], 9)
+        for line in ("FAIL: b", "  FAIL b", "FAIL\tb", "FAIL"):            # each is listed as a failure, so each counts as one
+            for total, checks in (("", 2), ("9 checks, 0 failed\n", 9)):
+                c = diag.parse_selfcheck(f"ok   a\n{line}\n{total}", True)
+                self.assertEqual((c["checks"], c["failed"], c["failures"]), (checks, 1, [line.strip()]), line)
         f = diag.parse_selfcheck("x_check: 10 passed, 2 failed\n")
         self.assertEqual((f["checks"], f["failed"]), (12, 2))
 
@@ -175,13 +182,13 @@ class Tables(unittest.TestCase):
         listed = subprocess.run(["git", "-C", ROOT, "ls-files", "*crates.txt"], capture_output=True, text=True).stdout.split()
         folders = [os.path.dirname(f) for f in listed if "/templates/" not in f]
         self.assertGreater(len(folders), 30)
-        moved, said = 0, {}
+        moved, said, absent = 0, {}, set()
         for d in folders:
             t = bt.merged(ROOT, lib, os.path.join(ROOT, d))
             for n, c in t.crates.items():
                 self.assertEqual(said.setdefault(n, (c.root, c.deps)), (c.root, c.deps), f"{d}: {n}")  # a repeated line says the same
                 if not all(x in t.crates for x in c.deps):
-                    self.assertEqual(d, "tls/client", f"{n} needs a crate in no table that check reads")   # cascabel_tls
+                    absent.add((d, n))
                     continue
                 order = bt.closure(t, [n])
                 self.assertEqual((order[-1], len(set(order))), (n, len(order)), d)
@@ -189,6 +196,99 @@ class Tables(unittest.TestCase):
                     self.assertLessEqual(set(t.crates[x].deps), set(order[:i]), f"{d}: {x}")
                 moved += order != [x for x in t.crates if x in order]
         self.assertGreater(moved, 0)                                        # table order alone would not do
+        self.assertEqual(absent, set())                                     # no folder is passed over
+
+    def test_a_binary_that_joins_foreign_code_names_its_scripts(self):
+        lib = os.path.join(CHECKOUT, "library")
+        listed = subprocess.run(["git", "-C", ROOT, "ls-files", "*crates.txt"], capture_output=True, text=True).stdout.split()
+        linked = {}
+        for d in [os.path.dirname(f) for f in listed if "/templates/" not in f]:
+            t = bt.merged(ROOT, lib, os.path.join(ROOT, d))
+            for x in t.left_out:
+                self.assertTrue(os.path.exists(os.path.join(ROOT, x["what"])), f"{d}: {x['what']}")
+            for b in t.binaries.values():
+                for script in filter(None, (b.link, b.fixture)):
+                    self.assertTrue(os.access(script, os.X_OK), f"{d}: {script}")
+                if b.link:
+                    linked[b.name] = d
+                self.assertEqual("{fixture}" in " ".join(b.args or []), b.fixture is not None, f"{d}: {b.name}")
+        # Every binary that a script builds is below cascabel_tls_ffi; `rattle build` makes all the others.
+        self.assertEqual(linked, {"tls_self_check": "tls", "tls_client": "tls", "tls_client_check": "tls/client"})
+
+    def test_malformed_script_lines_are_errors(self):
+        d = os.path.join(TMP, "badlines")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        os.makedirs(d, exist_ok=True)
+        for line in ("link x", "link x a.sh b", "fixture x", "count-lines", "left-out no reason", "left-out what:",
+                     "count-lines y", "link y tls/scripts/build.sh", "fixture y tls/scripts/make-certs.sh"):   # y has no `bin` line
+            with open(os.path.join(d, "crates.txt"), "w") as fh:
+                fh.write(f"bin x x/main.rs core\n#! {line}\n")
+            with self.assertRaises(ValueError, msg=line):
+                bt.merged(ROOT, "", d)
+
+    def test_lines_without_effect_are_found(self):
+        d = os.path.join(TMP, "ignoredlines")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        os.makedirs(d, exist_ok=True)
+        lines = (("bin x x/main.rs core", None), ("#! links x a.sh", "unknown directive `links`"), ("#! LINK x a.sh", "unknown directive `LINK`"),
+                 ("  #!count-line x", "unknown directive `count-line`"), ("#! selfcheck y", "no `bin y` line"), ("#! expect y t", "no `bin y` line"),
+                 ("#! expect x", "malformed"), ("#! selfcheck", "malformed"), ("#! selfcheck x", None), ("#! expect x t", None),
+                 ("#! count-lines x", None), ("#! left-out a: b", None), ("#! run x", None), ("#! port 1", None), ("#! dev-env A=1", None),
+                 ("#! watch a", None), ("#! migrate x", None), ("#!", None), ("# links x", None))
+        with open(os.path.join(d, "crates.txt"), "w") as fh:
+            fh.write("".join(ln + "\n" for ln, _ in lines))
+        found = {x["line"]: x for x in bt.merged(ROOT, "", d).ignored}
+        for no, (ln, why) in enumerate(lines, 1):
+            self.assertEqual(no in found, why is not None, ln)
+            if why:
+                self.assertIn(why, found[no]["why"])
+                self.assertEqual(found[no]["text"], ln.strip())
+        listed = subprocess.run(["git", "-C", ROOT, "ls-files", "*crates.txt"], capture_output=True, text=True).stdout.split()
+        for f in listed:                                                    # none in the repository
+            if "/templates/" not in f:
+                self.assertEqual(bt.merged(ROOT, "", os.path.join(ROOT, os.path.dirname(f))).ignored, [])
+
+    def test_a_script_is_a_file_inside_the_checkout_or_the_application(self):
+        os.makedirs(TMP, exist_ok=True)
+        top = tempfile.mkdtemp(dir=TMP)
+        self.addCleanup(shutil.rmtree, top, ignore_errors=True)
+        root, app = os.path.join(top, "root"), os.path.join(top, "app")
+        for path in ("root/build.sh", "root/pkg/link.sh", "root-other/link.sh", "app/link.sh", "outside.sh"):
+            os.makedirs(os.path.dirname(os.path.join(top, path)), exist_ok=True)
+            with open(os.path.join(top, path), "w") as fh:
+                fh.write("#!/bin/sh\n")
+        os.symlink("../../outside.sh", os.path.join(root, "pkg", "away.sh"))
+        os.symlink("../..", os.path.join(root, "pkg", "up"))
+        os.symlink("link.sh", os.path.join(root, "pkg", "near.sh"))
+        os.symlink("../outside.sh", os.path.join(app, "away.sh"))
+
+        def script(directory, named, kind="link", name="x"):
+            with open(os.path.join(directory, "crates.txt"), "w") as fh:
+                fh.write(f"bin x x/main.rs core\n#! {kind} {name} {named}\n")
+            b = bt.merged(root, "", directory).binaries["x"]
+            return os.path.relpath(os.path.realpath(b.link if kind == "link" else b.fixture), top)
+        pkg = os.path.join(root, "pkg")
+        for kind in ("link", "fixture"):
+            for directory, named, real in ((pkg, "pkg/link.sh", "root/pkg/link.sh"), (pkg, "$here/pkg/link.sh", "root/pkg/link.sh"),
+                                           (pkg, "pkg/../pkg/link.sh", "root/pkg/link.sh"), (pkg, "pkg/near.sh", "root/pkg/link.sh"),
+                                           (pkg, "$app/link.sh", "root/pkg/link.sh"), (app, "$app/link.sh", "app/link.sh"),
+                                           (app, "${app}/link.sh", "app/link.sh"), (app, "pkg/link.sh", "root/pkg/link.sh")):
+                self.assertEqual(script(directory, named, kind), real, named)
+            outside = os.path.join(top, "outside.sh")
+            for directory, named, why in ((pkg, outside, "outside the checkout"), (pkg, "../outside.sh", "outside the checkout"),
+                                          (pkg, "../root-other/link.sh", "outside the checkout"), (pkg, "/bin/sh", "outside the checkout"),
+                                          (pkg, "pkg/away.sh", "it leads to "), (pkg, "pkg/up/outside.sh", "it leads to "),
+                                          (pkg, "../app/link.sh", "outside the checkout"),
+                                          (app, outside, "outside the checkout and outside the application's folder"),
+                                          (app, "$app/../outside.sh", "outside the application's folder"), (app, "$app/away.sh", "it leads to "),
+                                          (pkg, "pkg", "is not a file"), (pkg, "pkg/none.sh", "is not a file"), (app, "link.sh", "is not a file")):
+                with self.assertRaises(ValueError, msg=named) as e:
+                    script(directory, named, kind)
+                self.assertIn(why, str(e.exception), named)
+                self.assertIn(f"`#! {kind} x {named}`", str(e.exception))
+            for name in ("../x", "/x", "-x"):                                # it becomes a file name in the output folder
+                with self.assertRaises(ValueError, msg=name):
+                    script(pkg, "pkg/link.sh", kind, name)
 
     def test_closure_keeps_a_good_order_and_refuses_a_cycle(self):
         def table(*lines):
@@ -578,6 +678,190 @@ for c in core std; do for e in rti rtc rtb rtg rts; do : > "$OUT/crates/$c.$e"; 
         self.assertEqual(steps.count("interface low"), 1)
         self.assertNotIn("interface top", steps)           # above the failed crate: not tried
         self.assertEqual(steps.count("build demo"), 1)     # only the demo that does not need it
+
+
+class ForeignBinaries(unittest.TestCase):
+    """A binary that a `#! link` script builds, its `#! fixture` folder and the `#! left-out` lines,
+    with the stand-ins of DemoDependencies for the compiler and build.sh."""
+
+    RATTLE, BUILD_SH, FORGE = DemoDependencies.RATTLE, DemoDependencies.BUILD_SH, DemoDependencies.FORGE
+    write = DemoDependencies.write
+    LINES = ("bin joined mine/tests/check.rs core std mine\n#! link joined mine/link.sh\n#! fixture joined mine/fill.sh\n"
+             "#! selfcheck joined {fixture}/key\n#! count-lines joined\n#! left-out mine/live.sh: needs a server\n")
+    LINK = "#!/bin/sh\necho \"link $*\" >> \"$OUT/calls\"\nfor n; do cp mine/joined.sh \"$OUT/$n\"; done\n"
+    JOINED = '#!/bin/sh\necho "ok   reads $(cat "$1")"\necho "ok   second"\n'
+
+    def setUp(self):
+        DemoDependencies.setUp(self)
+        shutil.rmtree(os.path.join(self.root, "mine/broken"))
+        self.write("mine/tests/check.rs", "")
+        self.write("mine/crates.txt", self.LINES)
+        self.write("mine/link.sh", self.LINK.replace("mine/joined.sh", os.path.join(self.root, "mine/joined.sh")), 0o755)
+        self.write("mine/fill.sh", '#!/bin/sh\n[ -z "$(ls -A "$1")" ] || exit 1\necho made > "$1/key"\n', 0o755)
+        self.write("mine/joined.sh", self.JOINED, 0o755)
+
+    def check(self):
+        """(exit status, report, its steps by name)."""
+        out = os.path.join(self.root, "out")
+        env = dict(os.environ, RATTLE=os.path.join(self.root, "rattle"), CASCABEL_AGENT_OUT=out)
+        r = subprocess.run([sys.executable, os.path.join(AGENT, "check"), os.path.join(self.root, "mine"), "--fast"],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertTrue(r.stdout, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual(js.errors(rep, json.load(open(os.path.join(AGENT, "report.schema.json")))), [])
+        fixtures = os.path.join(out, "agent-fixtures")
+        self.assertEqual(os.listdir(fixtures) if os.path.isdir(fixtures) else [], [])      # removed after every run
+        return r.returncode, rep, {s["name"]: s for s in rep["steps"]}
+
+    def test_the_script_builds_it_and_it_runs_on_its_fixture(self):
+        self.write("mine/crates.txt", self.LINES + "bin second mine/tests/check.rs core std mine\n"
+                   "#! link second mine/link.sh\n#! selfcheck second skip\n")
+        code, rep, st = self.check()
+        self.assertEqual((code, st["build"]["binaries"]), (0, ["joined", "second"]), rep["next_actions"])
+        with open(os.path.join(self.root, "out", "calls"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "link joined second\n")                            # one run for both
+        with open(self.log, encoding="utf-8") as fh:
+            self.assertNotIn("build ", fh.read())                                          # never `rattle build`
+        [x] = st["selfcheck"]["results"]
+        self.assertEqual((x["binary"], x["passed"], x["checks"], x["failed"]), ("joined", True, 2, 0))
+        with open(x["log"], encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "ok   reads made\nok   second\n")
+
+    def test_what_is_left_out_is_named(self):
+        _, rep, st = self.check()
+        self.assertEqual(st["selfcheck"]["left_out"], [{"what": "mine/live.sh", "why": "needs a server", "status": "skipped"}])
+        self.assertIn("skipped, not run by this command: mine/live.sh", st["selfcheck"]["summary"])
+        self.assertIn("checks left out: mine/live.sh", rep["gate"]["meaning"])
+        self.assertIn("- mine/live.sh: needs a server", render_md(rep))
+
+    def test_a_failed_check_fails_the_gate(self):
+        for tail in ("exit 1", "exit 0"):
+            self.write("mine/joined.sh", self.JOINED + f'echo "FAIL third: why"\n{tail}\n', 0o755)
+            code, rep, st = self.check()
+            [x] = st["selfcheck"]["results"]
+            self.assertEqual((code, x["checks"], x["failed"], rep["gate"]["failed_steps"]), (1, 3, 1, ["selfcheck"]), tail)
+            self.assertIn("FAIL third: why", rep["next_actions"][0]["text"])
+
+    def test_a_script_that_fails_or_skips_never_passes(self):
+        self.assertEqual(self.check()[0], 0)                                               # leaves a good binary behind
+        for script, why in (("echo 'no cargo; skipped' >&2\nexit 3", "exit 3: no cargo; skipped"), ("exit 0", "did not write joined")):
+            self.write("mine/link.sh", "#!/bin/sh\n" + script + "\n", 0o755)
+            code, rep, st = self.check()
+            self.assertEqual((code, st["build"]["status"], rep["gate"]["failed_steps"]), (1, "failed", ["build"]), script)
+            self.assertIn(why, rep["next_actions"][0]["text"])
+            self.assertIn("not built, so not run: joined", st["selfcheck"]["summary"])
+
+    def test_a_check_that_prints_nothing_to_count_fails_and_says_so(self):
+        for text, why in (("echo hello", "exit 0: hello"), (":", "exit 0: (no output)"), ("echo '0 checks, 0 failed'", "exit 0: 0 checks, 0 failed"),
+                          ("echo crash\nexit 7", "exit 7: crash")):
+            self.write("mine/joined.sh", f"#!/bin/sh\n{text}\n", 0o755)
+            code, rep, st = self.check()
+            self.assertEqual((code, rep["gate"]["failed_steps"]), (1, ["selfcheck"]), text)
+            self.assertIn("printed no check to count (`#! count-lines`), " + why, rep["next_actions"][0]["text"])
+            self.assertNotIn("judged by exit status", st["selfcheck"]["summary"])
+
+    def test_a_compiler_error_of_the_script_names_its_file_and_its_compiler(self):
+        folder = os.path.join(self.root, "mine", "rust")
+        self.write("mine/rust/src/lib.rs", "// one\npub fn a() -> u8 { nope }\n")
+        self.write("mine/other/src/lib.rs", "// one\n// two\n")
+        self.write("mine/src/lib.rt", "\n// the crate's own file\n")
+        self.write("mine/rust/Cargo.toml", "bad bad\n")
+        rustc = "error[E0425]: cannot find value `nope` in this scope\n --> {}:2:23\n  |\n2 | pub fn a() -> u8 {{ nope }}\n  |                    ^^^^\n\n"
+        cargo = (f"   Compiling other v0.1.0 ({self.root}/mine/other)\n   Compiling wrapper v0.1.0 ({folder})\nwarning: unused\n --> src/lib.rs:1:1\n\n"
+                 + rustc.format("src/lib.rs") + "error: could not compile `wrapper` (lib) due to 1 previous error\n"
+                 "warning: build failed, waiting for other jobs to finish...\nmine: cargo build failed\n")
+        shims = f"   Compiling wrapper v0.1.0 ({folder})\n" + rustc.format(folder + "/src/lib.rs") + "error: aborting due to 1 previous error\n"
+        rattle = f"error: nothing named `nope` is in scope\n --> {folder}/src/lib.rs:2:23\n  |\n2 | pub fn a() -> u8 {{ nope }}\n\nfound 1 error\n"
+        member = cargo.replace(f"({folder})", f"({folder}/src)")               # a member of a workspace: paths from the folder above
+        for text, tool in ((cargo, "rustc"), (member, "rustc"), (shims, "rustc"), (rattle, "rattle")):
+            self.write("mine/link.sh", f"#!/bin/sh\ncat >&2 <<'END'\n{text}END\nexit 1\n", 0o755)
+            code, rep, st = self.check()
+            [d] = st["build"]["diagnostics"]
+            self.assertEqual((code, d["tool"], d["file"], d["line"], d["column"]), (1, tool, "mine/rust/src/lib.rs", 2, 23), text)
+            self.assertEqual(st["build"]["summary"], "1 compiler errors in joined")
+            self.assertIn("fix 1 compiler error(s) first; the first: mine/rust/src/lib.rs:2: ", rep["next_actions"][0]["text"])
+        # A path that leads to no file with that line is not given as the place.
+        self.write("mine/link.sh", f"#!/bin/sh\ncat >&2 <<'END'\n{cargo.replace('2 | pub fn a', '2 | pub fn b')}END\nexit 1\n", 0o755)
+        _, rep, st = self.check()
+        [d] = st["build"]["diagnostics"]
+        self.assertEqual((d["tool"], d["file"], d["line"]), ("rustc", None, None))
+        self.assertIn("(printed for src/lib.rs:2)", d["message"])
+
+    def test_a_place_that_does_not_exist_is_never_named(self):
+        self.write("mine/a.sh", "one\ntwo\n")
+        for number, place in ((2, ("mine/a.sh", 2)), (9999, (None, None)), (0, (None, None))):      # no source line is quoted
+            [d] = diag.parse_script(f"error: bad\n --> mine/a.sh:{number}:1\n\nfound 1 error\n", self.root)
+            self.assertEqual((d["file"], d["line"]), place)
+        self.assertIn("(printed for mine/a.sh:0)", d["message"])
+        self.write("mine/link.sh", "#!/bin/sh\nprintf 'error: bad key\\n --> gone/Cargo.toml:3:1\\n' >&2\nexit 1\n", 0o755)
+        code, rep, _ = self.check()
+        self.assertEqual((code, rep["next_actions"][0]["action"]), (1, "fix-build-script"))
+        self.assertEqual(rep["next_actions"][0]["text"], "cargo refused a Cargo file: bad key (printed for gone/Cargo.toml:3)")
+        self.assertNotIn("None", json.dumps(rep["next_actions"]))
+
+    def test_a_binary_named_like_a_folder_of_the_output_folder_is_refused(self):
+        for name in ("crates", "agent_things"):
+            os.makedirs(os.path.join(self.root, "out", name), exist_ok=True)
+            self.write("mine/crates.txt", self.LINES.replace("joined", name))
+            code, rep, st = self.check()
+            self.assertEqual((code, st["build"]["status"], rep["gate"]["failed_steps"]), (1, "failed", ["build"]))
+            self.assertIn(f"not started: the output folder holds a folder named {name}; give the binary another name", rep["next_actions"][0]["text"])
+            self.assertTrue(os.path.isdir(os.path.join(self.root, "out", name)))
+            self.assertFalse(os.path.exists(os.path.join(self.root, "out", "calls")))      # the script did not run
+
+    def test_a_line_that_does_nothing_is_a_next_action(self):
+        self.write("mine/crates.txt", self.LINES + "#! counts-lines joined\n")
+        code, rep, st = self.check()
+        n = self.LINES.count("\n") + 1
+        self.assertEqual(code, 0, rep["next_actions"])
+        self.assertEqual(st["build"]["ignored_lines"], [{"file": "mine/crates.txt", "line": n, "text": "#! counts-lines joined",
+                                                         "why": "unknown directive `counts-lines`"}])
+        [a] = [x for x in rep["next_actions"] if x["action"] == "ignored-line"]
+        self.assertEqual((a["file"], a["line"]), ("mine/crates.txt", n))
+        self.assertIn("`#! counts-lines joined` does nothing", render_md(rep))
+
+    def test_a_script_that_fails_for_another_reason_is_not_a_compiler_error(self):
+        toml = "error: key with no value, expected `=`\n --> mine/rust/Cargo.toml:1:5\n  |\n1 | bad bad\n  |     ^\nmine: cargo fetch failed\n"
+        self.write("mine/rust/Cargo.toml", "bad bad\n")
+        for text, tools, why in (("mine: no cargo; skipped\n", ["script"], "exit 3: mine: no cargo; skipped"),
+                                 ("error: no such command: `x`\n", ["script"], "exit 3: error: no such command: `x`"),
+                                 (toml, ["cargo", "script"], "exit 3: mine: cargo fetch failed")):
+            self.write("mine/link.sh", f"#!/bin/sh\ncat >&2 <<'END'\n{text}END\nexit 3\n", 0o755)
+            code, rep, st = self.check()
+            ds = st["build"]["diagnostics"]
+            self.assertEqual((code, [d["tool"] for d in ds]), (1, tools), text)
+            self.assertEqual((ds[-1]["file"], ds[-1]["message"]), ("mine/link.sh", why))
+            self.assertEqual(st["build"]["summary"], f"the script mine/link.sh, which builds joined, failed: {why}")
+            acts = rep["next_actions"][:len(ds)]
+            self.assertEqual({a["action"] for a in acts}, {"fix-build-script"})
+            self.assertIn(f"mine/link.sh: {why}", render_md(rep))                          # a file without a line
+            self.assertNotIn("compiler error", json.dumps([acts, st["build"]["summary"]]))
+        self.assertEqual((ds[0]["file"], ds[0]["line"]), ("mine/rust/Cargo.toml", 1))
+
+    def test_a_refused_script_is_reported_and_nothing_runs(self):
+        ran = os.path.join(self.root, "ran")
+        with tempfile.TemporaryDirectory(dir=TMP) as away:
+            for name in ("link", "fixture"):
+                with open(os.path.join(away, "x.sh"), "w") as fh:
+                    fh.write(f"#!/bin/sh\n: > {ran}\n")
+                os.chmod(fh.name, 0o755)
+                self.write("mine/crates.txt", self.LINES.replace(f"#! {name} joined mine/{'link' if name == 'link' else 'fill'}.sh", f"#! {name} joined {fh.name}"))
+                code, rep, st = self.check()
+                self.assertEqual((code, st["build"]["status"], st["build"]["commands"], os.path.exists(ran)), (1, "error", [], False))
+                self.assertIn(f"refused, {fh.name} is outside the checkout", rep["next_actions"][0]["text"])
+
+    def test_a_script_is_run_without_a_shell(self):
+        os.rename(os.path.join(self.root, "mine/link.sh"), os.path.join(self.root, "mine/link;$(touch${IFS}ran).sh"))
+        self.write("mine/crates.txt", self.LINES.replace("mine/link.sh", "mine/link;$(touch${IFS}ran).sh"))
+        code, rep, _ = self.check()
+        self.assertEqual((code, os.path.exists(os.path.join(self.root, "ran"))), (0, False), rep["next_actions"])
+
+    def test_without_its_fixture_the_check_fails_and_does_not_run(self):
+        self.write("mine/fill.sh", "#!/bin/sh\necho 'no openssl' >&2\nexit 3\n", 0o755)
+        code, rep, st = self.check()
+        [x] = st["selfcheck"]["results"]
+        self.assertEqual((code, x["passed"], x["checks"]), (1, False, None))
+        self.assertIn("fill.sh failed (exit 3): no openssl", rep["next_actions"][0]["text"])
 
 
 class PlantedBuild(unittest.TestCase):
