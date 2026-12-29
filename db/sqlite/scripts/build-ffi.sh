@@ -8,8 +8,8 @@
 #   3. `cc imports.o c/cascabel_sqlite.c <sqlite> -o image` builds the C side,
 #   4. `rattle link --unproved --image image` joins the Rattle program to it.
 # db_sqlite is compiled with `--feature db_sqlite/sqlite`, which turns the SQLite backend on.
-# RUN 2026-12-21 with build/rattle (SQLITE=system, SQLITE=amalgamation, MODE=o3): the binary
-# prints `self-check: all passed (7275 checks)`, as the proxy and //db/sqlite/check do.
+# RUN 2026-12-29 with build/rattle (SQLITE=system, SQLITE=amalgamation, MODE=o3): the binary
+# prints `self-check: all passed (7540 checks)`, as the proxy and //db/sqlite/check do.
 # For a CONDITIONAL verdict on the same program use Bazel: //db/sqlite/check:check
 # (docs/sqlite-verification.md); this script's output is unproved.
 #

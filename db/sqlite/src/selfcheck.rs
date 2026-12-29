@@ -96,6 +96,8 @@ pub fn self_check_counted() -> (usize, Vec<String>) {
     }
     #[cfg(feature = "sqlite")]
     all.absorb(crate::migration_tests::migration_checks());
+    #[cfg(feature = "sqlite")]
+    all.absorb(crate::lost_tx_tests::lost_tx_checks());
     (all.count, all.failures)
 }
 

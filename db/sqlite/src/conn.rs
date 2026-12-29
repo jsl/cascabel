@@ -46,7 +46,17 @@ struct StatementCache {
 pub struct SqliteConn {
     db: u64,
     mode: OpenMode,
+    /// The caller's transaction: set until the caller ends it, also when it is `lost`.
     tx: Option<TxMode>,
+    /// The caller's transaction is open on this side only (`give_up`).
+    pub(crate) lost: bool,
+    /// The last ROLLBACK failed, so SQLite may still be in a transaction that this side has ended,
+    /// and hold its lock. It is sent again when the caller ends a `lost` transaction, and before
+    /// anything else runs.
+    pub(crate) unfinished: bool,
+    /// SQLite's extended result code for the last `run`; SQLITE_OK if it did not fail, or if this side
+    /// found the error.
+    code: c_int,
     cache: StatementCache,
 }
 
@@ -97,6 +107,30 @@ fn error_message(db: u64) -> String {
 
 fn misuse(text: &str) -> DbError {
     DbError::Misuse(text.to_string())
+}
+
+fn rolled_back() -> DbError {
+    DbError::Io("the transaction had failed and was rolled back".to_string())
+}
+
+/// More primary result codes (sqlite3.h). They are only compared with, so no declaration needs them.
+const SQLITE_NOMEM: c_int = 7;
+const SQLITE_INTERRUPT: c_int = 9;
+const SQLITE_IOERR: c_int = 10;
+const SQLITE_FULL: c_int = 13;
+
+/// Does SQLite document that it may roll the whole transaction back when a statement fails with
+/// this code? These five, with their extended codes, are the ones that the comment on
+/// `sqlite3_get_autocommit` in sqlite3.h names. lang_transaction.html lists four of them, not
+/// SQLITE_BUSY, and says that an application might want to answer them with an explicit ROLLBACK.
+/// After every other code `SqliteConn` asks SQLite (`still_open`).
+pub(crate) fn may_end_transaction(code: c_int) -> bool {
+    matches!(code & 0xff, SQLITE_FULL | SQLITE_IOERR | SQLITE_NOMEM | SQLITE_BUSY | SQLITE_INTERRUPT)
+}
+
+/// Does this answer to BEGIN say that SQLite is in a transaction already?
+pub(crate) fn says_open(answer: &Result<(), DbError>) -> bool {
+    matches!(answer, Err(DbError::Io(message)) if message.contains("within a transaction"))
 }
 
 fn to_c_int(n: usize) -> Result<c_int, DbError> {
@@ -383,6 +417,9 @@ impl SqliteConn {
             db,
             mode,
             tx: None,
+            lost: false,
+            unfinished: false,
+            code: SQLITE_OK,
             cache: StatementCache { entries: Vec::new(), capacity: config.statement_cache, clock: 0 },
         };
         // `conn` closes the handle on drop if a pragma fails.
@@ -412,6 +449,53 @@ impl SqliteConn {
         self.run(schema, None, sql, &[], false, Collect::Nothing).map(|_| ())
     }
 
+    /// Runs one statement of the caller. Refused in a `lost` transaction. If it fails inside a
+    /// transaction, the transaction is lost when SQLite documents that it may have ended it, and
+    /// otherwise when SQLite does not say that it is still open. If it is, it goes on. SQLite has
+    /// undone what the statement did, with a limit for SQL that writes several rows (README, "Errors
+    /// inside a transaction").
+    fn statement(&mut self, schema: &Schema, statement: Option<&Statement>, sql: &str, params: &[Value], cache: bool, collect: Collect) -> Result<Vec<Vec<Value>>, DbError> {
+        if self.lost {
+            return Err(rolled_back());
+        }
+        self.finish()?;
+        let result = self.run(schema, statement, sql, params, cache, collect);
+        if result.is_err() && self.tx.is_some() && (may_end_transaction(self.code) || !self.still_open()) {
+            self.give_up();
+        }
+        result
+    }
+
+    /// Is SQLite in a transaction? BEGIN inside one is an error that changes nothing. If it succeeds,
+    /// the transaction was gone (a table or a trigger that another program made can say ROLLBACK), and
+    /// the caller ends the new one with `give_up`. Any other answer counts as no.
+    fn still_open(&mut self) -> bool {
+        says_open(&self.fixed(&Schema::empty(), "BEGIN"))
+    }
+
+    /// The caller's transaction cannot go on: ends it in SQLite, if SQLite has not. `tx` stays set
+    /// until the caller ends the transaction too: without it, the caller's next statement would
+    /// run, and commit, on its own.
+    fn give_up(&mut self) {
+        self.lost = true;
+        let _ = self.end();
+    }
+
+    /// Sends ROLLBACK. That there is no transaction is no error: SQLite may have rolled back on its own.
+    fn end(&mut self) -> Result<(), DbError> {
+        let result = match self.fixed(&Schema::empty(), "ROLLBACK") {
+            Err(DbError::Io(message)) if message.contains("no transaction is active") => Ok(()),
+            other => other,
+        };
+        self.unfinished = result.is_err();
+        result
+    }
+
+    /// Sends a ROLLBACK that failed again, so that nothing joins the transaction it should have ended.
+    fn finish(&mut self) -> Result<(), DbError> {
+        if self.unfinished { self.end() } else { Ok(()) }
+    }
+
     fn prepare(&mut self, schema: &Schema, statement: Option<&Statement>, sql: &str) -> Result<u64, DbError> {
         to_c_int(sql.len())?;
         let db = self.db;
@@ -422,6 +506,7 @@ impl SqliteConn {
         let rc = unsafe { cascabel_sqlite_prepare(db, sql.as_bytes(), &mut stmt) };
         if rc != SQLITE_OK {
             let (code, message) = self.last_error();
+            self.code = code;
             finalize(stmt);
             return Err(map_error(code, message, schema, statement));
         }
@@ -431,7 +516,7 @@ impl SqliteConn {
         Ok(stmt)
     }
 
-    fn bind(&self, stmt: u64, params: &[Value]) -> Result<(), DbError> {
+    fn bind(&mut self, stmt: u64, params: &[Value]) -> Result<(), DbError> {
         if stmt == 0 {
             return Err(misuse("no prepared statement"));
         }
@@ -456,7 +541,8 @@ impl SqliteConn {
                 }
             };
             if rc != SQLITE_OK {
-                let (_, message) = self.last_error();
+                let (code, message) = self.last_error();
+                self.code = code;
                 return Err(DbError::Io(message));
             }
         }
@@ -492,6 +578,7 @@ impl SqliteConn {
     /// Prepares (or reuses), binds, steps to completion, and always resets. The error code
     /// is taken after `reset`, which is where SQLite reports a failed step's real code.
     fn run(&mut self, schema: &Schema, statement: Option<&Statement>, sql: &str, params: &[Value], cache: bool, collect: Collect) -> Result<Vec<Vec<Value>>, DbError> {
+        self.code = SQLITE_OK;
         let cached = if cache { self.cache.get(sql) } else { None };
         let (stmt, keep) = match cached {
             Some(s) => (s, true),
@@ -526,7 +613,15 @@ impl SqliteConn {
             let rc = unsafe { cascabel_sqlite_step(stmt) };
             if rc == SQLITE_ROW {
                 if let Collect::Rows = collect {
-                    rows.push(self.read_row(stmt)?);
+                    match self.read_row(stmt) {
+                        Ok(row) => rows.push(row),
+                        Err(e) => {
+                            if let DbError::Io(_) = e {
+                                self.code = SQLITE_NOMEM; // too few bytes for a column (`column_copy`)
+                            }
+                            return Err(e);
+                        }
+                    }
                 }
                 continue;
             }
@@ -535,6 +630,7 @@ impl SqliteConn {
             }
             unsafe { cascabel_sqlite_reset(stmt) };
             let (code, message) = self.last_error();
+            self.code = code;
             return Err(map_error(code, message, schema, statement));
         }
     }
@@ -550,7 +646,7 @@ impl SqliteConn {
     /// Runs one statement to completion, uncached; clears the statement cache (it may be DDL).
     pub(crate) fn raw_execute(&mut self, sql: &str, params: &[Value]) -> Result<(), DbError> {
         let empty = Schema::empty();
-        let result = self.run(&empty, None, sql, params, false, Collect::Nothing);
+        let result = self.statement(&empty, None, sql, params, false, Collect::Nothing);
         self.cache.clear();
         result.map(|_| ())
     }
@@ -558,7 +654,7 @@ impl SqliteConn {
     /// Runs one query, uncached, and returns its rows.
     pub(crate) fn raw_query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, DbError> {
         let empty = Schema::empty();
-        self.run(&empty, None, sql, params, false, Collect::Rows)
+        self.statement(&empty, None, sql, params, false, Collect::Rows)
     }
 }
 
@@ -587,7 +683,7 @@ impl Connection for SqliteConn {
         }
         let rendered = render(schema, statement)?;
         let ddl = is_ddl(statement);
-        let result = self.run(schema, Some(statement), &rendered.sql, &rendered.params, !ddl, Collect::Nothing);
+        let result = self.statement(schema, Some(statement), &rendered.sql, &rendered.params, !ddl, Collect::Nothing);
         if ddl {
             // Cached statements would only be re-prepared by SQLite; drop them instead.
             self.cache.clear();
@@ -613,27 +709,28 @@ impl Connection for SqliteConn {
         if let Statement::MetaGet = statement {
             // Before MetaInit the table does not exist: zero rows, not an error.
             let probe = "SELECT count(*) FROM \"sqlite_master\" WHERE \"type\" = 'table' AND \"name\" = '_cascabel_meta'";
-            let found = self.run(schema, None, probe, &[], true, Collect::Rows)?;
+            let found = self.statement(schema, None, probe, &[], true, Collect::Rows)?;
             let exists = matches!(found.first().and_then(|r| r.first()), Some(Value::Int(n)) if *n > 0);
             if !exists {
                 return Ok(Vec::new());
             }
         }
         let rendered = render(schema, statement)?;
-        self.run(schema, Some(statement), &rendered.sql, &rendered.params, true, Collect::Rows)
+        self.statement(schema, Some(statement), &rendered.sql, &rendered.params, true, Collect::Rows)
     }
 
     fn begin(&mut self, mode: TxMode) -> Result<(), DbError> {
         if self.tx.is_some() {
             return Err(misuse("begin inside a transaction"));
         }
+        self.finish()?;
         let empty = Schema::empty();
         match mode {
             TxMode::Read => {
                 self.fixed(&empty, "BEGIN DEFERRED")?;
                 // Start the read now, so the snapshot is pinned at `begin` (as MemBackend's is).
                 if let Err(e) = self.run(&empty, None, "SELECT count(*) FROM \"sqlite_master\"", &[], true, Collect::Rows) {
-                    let _ = self.fixed(&empty, "ROLLBACK");
+                    let _ = self.end();
                     return Err(e);
                 }
             }
@@ -652,6 +749,13 @@ impl Connection for SqliteConn {
         if self.tx.is_none() {
             return Err(misuse("commit outside a transaction"));
         }
+        if self.lost {
+            // Nothing is left to commit, and no COMMIT is sent.
+            self.tx = None;
+            self.lost = false;
+            let _ = self.finish(); // the caller gets the same answer; a failure stays marked
+            return Err(rolled_back());
+        }
         let empty = Schema::empty();
         match self.fixed(&empty, "COMMIT") {
             Ok(()) => {
@@ -660,7 +764,7 @@ impl Connection for SqliteConn {
             }
             Err(DbError::Busy) => Err(DbError::Busy), // the transaction stays open
             Err(e) => {
-                let _ = self.fixed(&empty, "ROLLBACK");
+                let _ = self.end();
                 self.tx = None;
                 Err(e)
             }
@@ -672,13 +776,11 @@ impl Connection for SqliteConn {
             return Err(misuse("rollback outside a transaction"));
         }
         self.tx = None;
-        let empty = Schema::empty();
-        match self.fixed(&empty, "ROLLBACK") {
-            Ok(()) => Ok(()),
-            // SQLite may already have rolled back on its own (e.g. after SQLITE_FULL).
-            Err(DbError::Io(message)) if message.contains("no transaction is active") => Ok(()),
-            Err(e) => Err(e),
+        if self.lost {
+            self.lost = false;
+            return self.finish(); // `give_up` has sent ROLLBACK; again only if that failed
         }
+        self.end()
     }
 
     fn in_transaction(&self) -> bool {

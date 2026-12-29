@@ -51,6 +51,43 @@ extended code:
 
 Anything else becomes `Io(message)`.
 
+### Errors inside a transaction
+
+A failed statement leaves the transaction open and without that statement's effects, as the `Backend`
+contract says, with these exceptions:
+
+- **SQLite documents that it may have rolled the whole transaction back.** The comment on `sqlite3_get_autocommit`
+  in `sqlite3.h` names `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM`, `SQLITE_BUSY` and `SQLITE_INTERRUPT`. SQLite's
+  [page on transactions](https://www.sqlite.org/lang_transaction.html) lists four of them, not `SQLITE_BUSY`, and says
+  that an application might want to answer them with an explicit `ROLLBACK`. After these codes
+  and their extended codes the transaction is lost.
+- **SQLite did roll it back.** The documentation says that later versions may add codes, and a trigger or a table that
+  another program made can say `ROLLBACK`. So after every other error `SqliteConn` asks SQLite: it sends `BEGIN`,
+  which must fail inside a transaction. If it does not fail with that answer, the transaction is lost.
+
+When the transaction is lost, the statement returns its own error, and `SqliteConn` sends `ROLLBACK`. Every
+later statement that reaches SQLite, and `commit`, returns `Io("the transaction had failed and was rolled back")` and stores
+nothing. `in_transaction()` stays true until the caller ends the transaction with `commit` or `rollback`, and
+`rollback` is `Ok`. Then the connection works for the next transaction. `Db::transaction_reported` reports
+such a commit as on PostgreSQL: `commit_tried` true, `session_lost` false, nothing written. With store rules, the
+first query of a rule is refused before that, and `commit_tried` is false; nothing is written either.
+
+A `Busy` from `commit` itself still leaves the transaction open. `SQLITE_LOCKED` is `Busy` too, but is not one of the
+five codes.
+
+**Rows that the failed statement had already written.** SQLite undoes them with a statement journal. It keeps one
+for a statement that writes several rows, if it expects that the statement can fail: because of a constraint on
+what is written, or a function call. Without a journal, a row that is too big can leave the rows before it in the
+open transaction: seen with SQLite 3.53.4 for `INSERT .. SELECT` into a table without constraints, also a `STRICT` one. 3.55.0
+undoes them, or ends the whole transaction, which `SqliteConn` then notices. The statements of the public API do not
+need the journal for this: an insert or an update writes one row, and a delete writes no value. The SQL of a migration
+can write many rows, and a migration returns at the first error and rolls back.
+
+**Changed behaviour.** Before, the connection did not notice SQLite's own rollback: each later write of
+the same work was stored on its own. And after one of the five codes above the transaction now always ends, also where
+SQLite had kept it (a `Busy` for a write in an old snapshot, for example). Work that returns the error, as `?` does,
+is not affected.
+
 ## How to run the checks
 
 ```sh
@@ -88,6 +125,13 @@ The self-check runs these, in order:
 2. `conformance` against a fresh `SqliteBackend` file with a 100 ms busy timeout.
 3. `differential(MemBackend, SqliteBackend)`.
 4. `stress` with 4 writers × 100 transactions and 3 snapshot readers, on each backend.
+5. With SQLite: the migration and recovery checks, then `lost_tx_tests`: a full database
+   (`PRAGMA max_page_count`), a trigger and a statement that say `ROLLBACK`, and `SQLITE_BUSY_SNAPSHOT` lose the
+   transaction; a missing table, `SQLITE_LOCKED`, a value and a row that are too big, an integer overflow, a duplicate
+   rowid and a constraint do not, and nothing of the failed statement stays.
+
+A file that cannot grow (`SQLITE_IOERR`), through the pool and the jobs worker, is tested by
+`jobs_sqlite full` in `../../jobs/check-with-rattle.sh`.
 
 The conformance scenarios cover:
 
@@ -137,7 +181,7 @@ Other scripts:
 | Script | Status |
 |---|---|
 | `scripts/build-unproved.sh` | `rattle build --unproved` of the check binary with all crates from source, **without** `feature = "sqlite"`: MemBackend, conformance, differential(mem, mem) and stress. `self-check: all passed (6811 checks)` (last run 2026-12-19). |
-| `scripts/build-ffi.sh` | The full Rattle route with `--feature db_sqlite/sqlite`: per-crate `interface`, `codegen-interface`, `bodies` and `object`, then `rattle imports`, `cc` of the image (`SQLITE=amalgamation`, the default, or `SQLITE=system`) together with `c/cascabel_sqlite.c`, then `rattle link --unproved --foreign-stack 1048576 --image image`. `MODE=dev` (default), `baseline` or `o3`. Unproved: no verdict. `self-check: all passed (7275 checks)` (last run 2026-12-21). |
+| `scripts/build-ffi.sh` | The full Rattle route with `--feature db_sqlite/sqlite`: per-crate `interface`, `codegen-interface`, `bodies` and `object`, then `rattle imports`, `cc` of the image (`SQLITE=amalgamation`, the default, or `SQLITE=system`) together with `c/cascabel_sqlite.c`, then `rattle link --unproved --foreign-stack 1048576 --image image`. `MODE=dev` (default), `baseline` or `o3`. Unproved: no verdict. `self-check: all passed (7540 checks)` (last run 2026-12-29). |
 | `scripts/fetch-sqlite.sh` | Fetches the amalgamation (default 3.55.0) and checks the size and SHA3-256 that sqlite.org publishes, into `vendor/` (git-ignored) or a given folder. The Bazel targets need it in `vendor/`. |
 | `scripts/verdict-report.sh` | Builds `//db/sqlite:db_sqlite`, `//db/query:db_query`, `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, checks the verdict's axiom inventory against `axioms.bzl` (26 per-function paths, no wildcard, no logical axiom), runs both verified executables and writes `VERDICT.txt`. `--check` fails if `VERDICT.txt` or `verdict/sqlite_verdict.verdict.axioms` is stale. |
 | `BUILD.bazel` | `rattle_library` (proved, `const_eval = True`) with `crate_features = ["sqlite"]` and `cc_deps = [":sqlite3_c"]`; `:sqlite3_c` is the amalgamation plus `c/cascabel_sqlite.c`. `verdict/` and `check/` hold the two conditional-verdict binaries. |
@@ -149,8 +193,8 @@ See `PROOF-STATUS.md` for what is proved and `RATTLE-COMPILE.md` for the first u
 > **Superseded in part (2026-12-19).** The list below is the record of the first, unproved
 > builds. The crate is now proved under Bazel, and two programs that link it get conditional
 > verdicts: see `PROOF-STATUS.md`, `VERDICT.txt` and `../../docs/sqlite-verification.md`. The
-> self-check count is now 7275 with SQLite (6963 then; 7257 before the WAL backup and
-> restore regression), 6811 with MemBackend only.
+> self-check count is now 7540 with SQLite (6963 then; 7275 before the lost-transaction
+> checks), 6811 with MemBackend only.
 
 What was run, and with what:
 
@@ -217,8 +261,8 @@ What was not run:
    For an unnamed inline CHECK (`AddColumn`), SQLite reports the expression text as the name,
    where `MemBackend` reports `cf_..`. The test checks only the kind there.
 9. **Rollback.** `rollback` ignores SQLite's "no transaction is active" (SQLite may already have
-   rolled back), and always leaves the connection outside a transaction. A non-Busy `commit`
-   failure rolls back. A Busy `commit` leaves the transaction open.
+   rolled back), and always leaves the connection outside a transaction. If SQLite refuses a `ROLLBACK`, it
+   is sent again when the caller ends a transaction that was lost, and before the next statement or `begin`. A non-Busy `commit` failure rolls back. A Busy `commit` leaves the transaction open.
 10. **C strings.** Rattle code never reads a pointer that SQLite returns. The version is
     `sqlite3_libversion_number` (an `int`, formatted as `X.Y.Z`), and the text of `sqlite3_errmsg`,
     `sqlite3_column_text` and `sqlite3_column_blob` is copied into a Rattle-owned buffer by
