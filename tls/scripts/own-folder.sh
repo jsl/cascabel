@@ -9,9 +9,10 @@
 is_empty() { local n; n=$(find "/dev/fd/$1/" -mindepth 1 -maxdepth 1 -printf x) && [ -z "$n" ]; }
 
 # new_folder TEMPLATE: makes a folder with mktemp; $folder is its path and $folder_fd holds it open. If it fails, the
-# caller must stop, without drop_folder.
+# caller must stop, without drop_folder. "command" is for a shell in POSIX mode (POSIXLY_CORRECT is set, or bash --posix): there
+# a failed redirection of a plain exec ends the script at once with 1, whatever the caller has after new_folder.
 new_folder() {
-    folder=$(mktemp -d "$1") && exec {folder_fd}<"$folder/" || return 1
+    folder=$(mktemp -d "$1") && command exec {folder_fd}<"$folder/" || return 1
     is_empty "$folder_fd" || { echo "$folder was replaced before it was opened" >&2; return 1; }
 }
 

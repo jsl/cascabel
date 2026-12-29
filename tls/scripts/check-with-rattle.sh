@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs the full TLS test suite:
-#   0. tls/scripts/test-make-certs.sh (the test certificates never replace a file)
+#   0. tls/scripts/test-make-certs.sh (the test certificates never replace a file), and
+#      tls/scripts/test-own-folder.sh (the folders that the scripts make and remove, also in the POSIX mode of bash)
 #   1. tls/scripts/test-hello-tls.sh (in-memory self-check + live HTTPS server checks)
 #   2. tls/client/check-with-rattle.sh (end-to-end fetch HTTPS + mail STARTTLS/SMTPS + negative checks)
 #
@@ -19,5 +20,6 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     "$tls/scripts/build.sh" hello_tls tls_self_check tls_client tls_client_check
 fi
 "$tls/scripts/test-make-certs.sh" "$OUT"
+"$tls/scripts/test-own-folder.sh" "$OUT"
 SKIP_BUILD=1 "$tls/scripts/test-hello-tls.sh" "${TLS_PORT:-4840}"
 SKIP_BUILD=1 "$tls/client/check-with-rattle.sh"
