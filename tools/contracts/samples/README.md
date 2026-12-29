@@ -10,7 +10,17 @@ tool does and its limits: [docs/contract-tools.md](../../../docs/contract-tools.
 | `lock/core-check-after-edit.txt` | `lock.py core --check` against `core.CONTRACTS.lock`, run on a scratch copy of `core` with `MAX_PAIRS` changed from 256 to 512 and `&& free_of 62 xs` removed from `specs.text_safe` |
 | `diff/d0fcd8a..91fbcfd.md` | `python3 tools/contracts/diff.py d0fcd8a 91fbcfd core json` (real history: core and json before and after their proofs) |
 | `lint/` | `python3 tools/contracts/lint.py CRATE --format md` |
-| `mutate/core.md`, `mutate/core.jsonl` | see below |
+| `mutate/` | superseded, see below |
+
+## `mutate/` is superseded
+
+**Superseded.** The script that made this did not check that the refused proof was the named
+target's, and the log does not name the target. Do not quote these counts.
+
+This holds for all eight reports in `mutate/`, for the run on `core` below, and for every count
+in this repository that links here (some of those have no committed log at all). Nobody has shown
+that the counts are wrong; the evidence does not show that they are right. The `.jsonl` files are
+the unchanged record of the runs.
 
 ## Mutation run on `core`
 

@@ -151,7 +151,7 @@ Nothing is weakened. Every new `requires` is discharged at every call site.
 
 ## Mutation checks: break the body, confirm refusal
 
-Automated run via `tools/contracts/mutate.py` on `parse_string`, `scan_number`, `decode_with`, and `encode` (`--max 8`, saved to `../tools/contracts/samples/mutate/json.md` and `json.jsonl`):
+Automated run via `tools/contracts/mutate.py` on `parse_string`, `scan_number`, `decode_with`, and `encode` (`--max 8`, saved to `../tools/contracts/samples/mutate/json.md` and `json.jsonl`). **Superseded, do not quote these counts** ([why](../tools/contracts/samples/README.md#mutate-is-superseded)):
 - **31 mutants tested**: **17 killed** (0 survived, 14 refused without a goal, 0 timeout; **100% kill rate**, **94% strict kill rate**).
 
 Historical manual mutation runs against the trial:

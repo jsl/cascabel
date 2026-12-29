@@ -14,7 +14,7 @@ is the one tool that runs that build.
 | `surface` | What does this crate promise? | [samples/surface](../tools/contracts/samples/surface/) |
 | `lock` | Did any contract change, including through a constant or spec it cites? | [samples/lock](../tools/contracts/samples/lock/) |
 | `diff` | What changed in the contracts between two revisions, and does any of it look like weakening? | [samples/diff](../tools/contracts/samples/diff/) |
-| `mutate` | Does the verified build refuse a broken body? | [samples/mutate](../tools/contracts/samples/mutate/) |
+| `mutate` | Does the verified build refuse a broken body? | [samples/mutate](../tools/contracts/samples/mutate/): superseded, do not quote their counts: the script did not check that the refused proof was the named target's ([more](../tools/contracts/samples/README.md#mutate-is-superseded)) |
 | `lint` | Does any clause have a form that says less than it seems? | [samples/lint](../tools/contracts/samples/lint/) |
 
 They follow recommendations 1, 3 and 4 of
