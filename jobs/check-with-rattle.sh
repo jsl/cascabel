@@ -2,7 +2,7 @@
 # Builds cascabel_jobs (pure, plain Rattle) and cascabel_jobs_worker (shell, Rust dialect)
 # with the real compiler, unproved; runs every self-check; checks that each demo in broken/
 # is refused with its expected error; builds the worker against the system SQLite and runs
-# the suite there plus a process that ends without cleaning up while holding a claim (exit 9) and restart;
+# the suite there, work that goes on after a disk error, plus a process that ends without cleaning up while holding a claim (exit 9) and restart;
 # then (unless PROVE=0) runs the verified build of the pure crate, and (with MUTATE=1) the
 # planted bugs. Last, it writes jobs/status.json from what actually ran.
 #
@@ -168,6 +168,8 @@ EOF
     chmod +x "$out/jobs_sqlite"
     mkdir "$res/sqlite"
     "$out/jobs_sqlite" suite "$res/sqlite" | tee "$res/jobs_sqlite.out"
+    echo "== a file that cannot grow, on SQLite (file size limit 1 MiB, SIGXFSZ ignored)"
+    (trap '' XFSZ; ulimit -f 1024; exec "$out/jobs_sqlite" full "$res/sqlite") | tee "$res/jobs_sqlite_full.out"
     echo "== real crash and restart on SQLite"
     f=$res/crash.sqlite3
     t=1700000000000

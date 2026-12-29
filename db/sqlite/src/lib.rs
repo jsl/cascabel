@@ -25,6 +25,8 @@ mod ffi;
 pub mod migration;
 #[cfg(feature = "sqlite")]
 pub mod migration_tests;
+#[cfg(feature = "sqlite")]
+mod lost_tx_tests;
 mod mem;
 pub mod conformance;
 pub mod selfcheck;

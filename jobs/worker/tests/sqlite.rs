@@ -6,7 +6,9 @@
 //!                                  kills the process while it holds the claim
 //!   jobs_sqlite resume FILE T      a restarted process at time T: one step of work; prints
 //!                                  what it did, and the job's row
+//!   jobs_sqlite full DIR           full_disk.rs; needs a file size limit (see there)
 
+mod full_disk;
 mod outbox_suite;
 mod suite;
 mod writing_suite;
@@ -50,6 +52,12 @@ fn main() {
         }
         return;
     }
+    if mode == "full" {
+        let mut c = suite::Checks::new();
+        full_disk::run_all(&mut c, &arg(2));
+        println!("jobs worker full disk (sqlite {}): {} passed, {} failed", db_sqlite::sqlite_version(), c.passed, c.failed);
+        std::process::exit(if c.failed > 0 { 1 } else { 0 });
+    }
     let file = arg(2);
     let t: u64 = arg(3).parse().unwrap_or(0);
     let clock = ManualClock::at(t);
@@ -81,6 +89,6 @@ fn main() {
         db.shutdown();
         return;
     }
-    println!("usage: jobs_sqlite suite DIR | crash FILE T | resume FILE T");
+    println!("usage: jobs_sqlite suite DIR | full DIR | crash FILE T | resume FILE T");
     std::process::exit(2);
 }

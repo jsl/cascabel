@@ -64,6 +64,7 @@ tested = {
     "jobs_check": passed("jobs_check.out", r"(\d+) passed, 0 failed"),
     "jobs_worker_check_memory": passed("jobs_worker_check.out", r"(\d+) passed, 0 failed"),
     "jobs_worker_check_sqlite": passed("jobs_sqlite.out", r"(\d+) passed, 0 failed"),
+    "sqlite_full_disk": passed("jobs_sqlite_full.out", r"(\d+) passed, 0 failed"),
     "broken_refused": len((read("broken.out") or "").strip().splitlines()) or None,
     "sqlite_crash_restart": 1 if read("crash.summary") else None,
     "example_runs": 1 if (read("jobs_example.out") or "").startswith("jobs example: sent 1") else None,
