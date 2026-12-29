@@ -408,6 +408,130 @@ class BrokenStepNeverSkipsADemo(unittest.TestCase):
             shutil.rmtree(mod, ignore_errors=True)
 
 
+class DemoDependencies(unittest.TestCase):
+    """The crates a demo needs and its folder's build does not step, with stand-ins for the
+    compiler and build.sh: these tests say nothing about Rattle, only what the tool asks of it."""
+
+    # Steps write their outputs and stop at an input that is missing, as the compiler does.
+    # A crate whose source says BAD-CRATE fails; a demo whose source says FORGES is refused.
+    RATTLE = """#!{python}
+import os, sys
+a = sys.argv[1:]
+def die(m):
+    print("error: " + m); sys.exit(1)
+def need(p):
+    os.path.exists(p) or die("can't read " + p + ": No such file or directory (os error 2)")
+opt = lambda k: [a[i + 1] for i, x in enumerate(a) if x == k]
+with open({log!r}, "a") as fh:
+    fh.write(a[0] + " " + opt("--crate-name")[0] + "\\n")
+src = a[-1]
+if a[0] == "build":
+    for x in a:
+        if x.endswith(".rti"):
+            need(x.split("=")[1]); need(x.split("=")[1][:-1] + "s")
+    src = src.split("=")[1].split(",")[0]
+    "FORGES" in open(src).read() and die("no visible field `x`")
+for p in opt("--interface") + opt("--codegen-interface"):
+    need(p)
+if a[0] == "object":
+    [need(p) for p in a if p.endswith((".rtb", ".rtg"))]
+elif "BAD-CRATE" in open(src).read():
+    die("this crate is bad")
+for p in opt("--output") + opt("--codegen-output") + opt("--export-output"):
+    open(p, "w").close()
+"""
+    # `mine` is the folder checked; its demos use `top`, which needs `low` and `mine`.
+    BUILD_SH = """#!/usr/bin/env bash
+CRATES=(
+    "core $lib/core"
+    "std $lib/std core"
+    "mine $here/mine/src/lib.rt core std"
+    "low $here/low/src/lib.rt core std"
+    "top $here/top/src/lib.rt core std low mine"
+    "other $here/other/src/lib.rt core std"
+)
+mkdir -p "$OUT/crates"
+for c in core std; do for e in rti rtc rtb rtg rts; do : > "$OUT/crates/$c.$e"; done; done
+"""
+    FORGE = "// expect: no visible field `x`\n// errors: 1\n// deps: core std top\nFORGES\n"
+
+    def setUp(self):
+        os.makedirs(TMP, exist_ok=True)
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.log = os.path.join(self.root, "steps.txt")
+        self.write("build.sh", self.BUILD_SH, 0o755)
+        os.makedirs(os.path.join(self.root, "tools"))
+        self.write("rattle", self.RATTLE.replace("{python}", sys.executable).replace("{log!r}", repr(self.log)), 0o755)
+        for c in ("mine", "low", "top", "other"):
+            self.write(c + "/src/lib.rt", "")
+        self.write("mine/broken/forge.rs", self.FORGE)
+
+    def write(self, path, text, mode=0o644):
+        path = os.path.join(self.root, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(path, mode)
+
+    def check(self, *args):
+        """(exit status, report, broken step, steps the compiler was asked for)."""
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        env = dict(os.environ, RATTLE=os.path.join(self.root, "rattle"), CASCABEL_AGENT_OUT=os.path.join(self.root, "out"))
+        r = subprocess.run([sys.executable, os.path.join(AGENT, "check"), os.path.join(self.root, "mine"), "--fast", *args],
+                           capture_output=True, text=True, env=env, timeout=120)
+        self.assertTrue(r.stdout, r.stderr)
+        rep = json.loads(r.stdout)
+        self.assertEqual(js.errors(rep, json.load(open(os.path.join(AGENT, "report.schema.json")))), [])
+        self.assertEqual(rep["steps"][0]["status"], "passed", rep["steps"][0])
+        with open(self.log, encoding="utf-8") as fh:
+            return r.returncode, rep, next(s for s in rep["steps"] if s["name"] == "broken"), fh.read().splitlines()
+
+    def test_what_a_demo_needs_is_stepped_first(self):
+        self.write("mine/broken/second.rs", self.FORGE)
+        code, rep, st, steps = self.check()
+        self.assertEqual((code, st["status"], st["counts"]["refused"]), (0, "passed", 2), st)
+        self.assertEqual((rep["steps"][0]["crates"], st["crates"]), (["mine"], ["low", "top"]))
+        # Each crate once, dependencies first; `other`, which nothing needs, never.
+        self.assertEqual(steps, [f"{s} {c}" for c in ("mine", "low", "top") for s in ("interface", "bodies", "object")]
+                         + ["build demo"] * 2)
+        with open(st["log"], encoding="utf-8") as fh:
+            self.assertEqual(fh.read().count("# exit 0"), 6)
+
+    def test_nothing_more_is_stepped_when_the_build_made_it_all(self):
+        self.write("mine/broken/forge.rs", self.FORGE.replace(" top", " mine"))
+        code, _, st, steps = self.check()
+        self.assertEqual((code, st["crates"], len(steps)), (0, [], 4), st)
+
+    def test_a_demo_still_needs_its_own_error(self):
+        self.write("mine/broken/forge.rs", self.FORGE.replace("field `x`", "field `y`"))
+        self.write("mine/broken/compiles.rs", self.FORGE.replace("FORGES", ""))
+        code, _, st, _ = self.check()
+        self.assertEqual((code, [x["status"] for x in st["results"]]), (1, ["accepted", "wrong-error"]))
+
+    def test_a_dependency_that_does_not_build_is_an_error_and_never_a_refusal(self):
+        self.assertEqual(self.check()[0], 0)               # leaves good, now stale, files of `low` behind
+        self.write("low/src/lib.rt", "BAD-CRATE")
+        # Expecting the dependency's own error, or the missing file's, must not make it a refusal.
+        self.write("mine/broken/greedy.rs", "// expect: this crate is bad\n// deps: core std low\nFORGES\n")
+        self.write("mine/broken/greedy2.rs", "// expect: can't read\n// deps: core std top\nFORGES\n")
+        self.write("mine/broken/apart.rs", self.FORGE.replace(" top", " other"))
+        code, rep, st, steps = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual({os.path.basename(x["file"]): x["status"] for x in st["results"]},
+                         {"apart.rs": "refused", "forge.rs": "error", "greedy.rs": "error", "greedy2.rs": "error"})
+        self.assertIn("broken", rep["gate"]["failed_steps"])
+        self.assertIn("crates that do not build: low", st["summary"])
+        acts = [a["text"] for a in rep["next_actions"] if a["action"] == "demo-error"]
+        self.assertEqual(len(acts), 3)
+        self.assertTrue(all("low (this crate is bad)" in t for t in acts), acts)
+        self.assertEqual([(d["crate"], d["step"], d["phase"]) for d in rep["diagnostics"]], [("low", "interface", "broken")])
+        self.assertEqual(steps.count("interface low"), 1)
+        self.assertNotIn("interface top", steps)           # above the failed crate: not tried
+        self.assertEqual(steps.count("build demo"), 1)     # only the demo that does not need it
+
+
 class PlantedBuild(unittest.TestCase):
     """What `--planted` counts as built, refused and accepted, with a stand-in for Bazel."""
 

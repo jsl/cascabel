@@ -64,6 +64,10 @@ column 0 with `//`, then optional spaces or tabs, then the keyword **in lower ca
 nothing else is. The value must not be empty, and `N` is decimal digits. A `.rt` demo without
 `fn main` gets an empty one appended before it is built. The demo is built as a binary with
 `rattle build --unproved` against the folder's unproved build, so the folder must build first.
+A crate the demo needs (its `// deps:` and all they need, from the crate table) that the folder's
+own build did not step is stepped into the same output folder before the demo; nothing has to be
+built by hand. `authz`, for example, is below the `server` crate its demos use, so its check
+steps that too, on every run. If such a crate does not build, the demo is an `error` that names it.
 
 Each demo ends in one status (`broken.results[].status`), counted in `broken.counts`:
 
@@ -74,7 +78,7 @@ Each demo ends in one status (`broken.results[].status`), counted in `broken.cou
 | `wrong-error` | refused, but a TEXT is missing or the error count differs | fails (`demo-wrong-error`) |
 | `unchecked` | no `// expect:` line | fails (`demo-unchecked`) |
 | `bad-header` | a line that looks like a header but is not in the exact form (`// EXPECT:`, `// expect :`, `// expect:` with nothing after it, `// errors: one`, two `errors`/`deps` lines, `errors`/`deps` without `expect`) | fails (`demo-bad-header`) |
-| `error` | the demo could not be built (a `// deps:` crate that is not in the table) | fails (`demo-error`) |
+| `error` | the demo could not be built (a crate it needs is not in the table, or does not build) | fails (`demo-error`) |
 
 The `broken` step passes only when **every** demo is `refused`; it is `skipped` only when the
 folder has no demo at all, or the build failed first (its summary then says how many demos
@@ -112,7 +116,7 @@ distinctive part of it, the part that names the guarantee, never a file path or 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tools/agent/tests -v          # 31 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
+python3 -m unittest discover -s tools/agent/tests -v          # 40 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
 AGENTKIT_E2E=1 python3 -m unittest discover -s tools/agent/tests   # + new crate -> full check in a scratch module
 ```
 

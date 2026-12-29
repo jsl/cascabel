@@ -85,6 +85,29 @@ class Builder:
                 break
         return results
 
+    def step_crates(self, table: bt.Table, names: list, failed: set) -> tuple:
+        """Steps NAMES (dependencies first); one that needs a crate in FAILED is not tried. Adds
+        every crate that has no usable output to FAILED. Returns (crates tried, diagnostics)."""
+        tried, diagnostics = [], []
+        for n in names:
+            if any(d in failed for d in bt.closure(table, table.crates[n].deps)):
+                failed.add(n)
+                continue
+            steps = self.step_crate(table, n)
+            tried.append(n)
+            for r in steps:
+                if r["exit"] != 0:
+                    failed.add(n)
+                    ds = diag.parse_rattle(r["output"], self.root)
+                    for d in ds:
+                        d["crate"] = n
+                        d["step"] = r["what"].split()[0]
+                    diagnostics += ds or [{"tool": "rattle", "severity": "error", "file": None, "line": None,
+                                           "column": None, "code": None, "kind": "error",
+                                           "message": (r["output"].strip().splitlines() or ["(no output)"])[-1],
+                                           "hint": None, "crate": n, "step": r["what"].split()[0]}]
+        return tried, diagnostics
+
     def link(self, table: bt.Table, b: bt.Binary) -> dict:
         below = bt.closure(table, b.deps)
         args = [f"{n}={self.crates_dir}/{n}.rti" for n in below]
@@ -130,23 +153,7 @@ def build(root: str, directory: str, out: str, checkout: str, only: list | None 
         res["reason"] = str(e)
         return res
     failed = set()
-    for n in names:
-        if any(d in failed for d in bt.closure(table, table.crates[n].deps)):
-            failed.add(n)
-            continue
-        steps = b.step_crate(table, n)
-        res["crates"].append(n)
-        for r in steps:
-            if r["exit"] != 0:
-                failed.add(n)
-                ds = diag.parse_rattle(r["output"], root)
-                for d in ds:
-                    d["crate"] = n
-                    d["step"] = r["what"].split()[0]
-                res["diagnostics"] += ds or [{"tool": "rattle", "severity": "error", "file": None, "line": None,
-                                              "column": None, "code": None, "kind": "error",
-                                              "message": (r["output"].strip().splitlines() or ["(no output)"])[-1],
-                                              "hint": None, "crate": n, "step": r["what"].split()[0]}]
+    res["crates"], res["diagnostics"] = b.step_crates(table, names, failed)
     for x in own_bins:
         if any(d in failed for d in bt.closure(table, x.deps)):
             continue
