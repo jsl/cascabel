@@ -209,10 +209,11 @@ fn cascabel_pilot_pack_is_deterministic_and_excludes_shells() {
     assert!(money.files.iter().any(|f| f.path == "src/decimal.rt"));
 
     let pdf = rep_a.lock.packages.iter().find(|p| p.id == "shed/pdf").unwrap();
-    assert_eq!(pdf.file_count, 16);
+    assert_eq!(pdf.file_count, 17);
     assert_eq!(pdf.contract_status, ContractLockStatus::Locked);
     assert!(pdf.contract_approved);
     assert_eq!(pdf.contract_items, Some(142));
+    assert!(pdf.files.iter().any(|f| f.path == "NOTICE"));
     assert!(pdf.files.iter().any(|f| f.path == "src/write.rt"));
 
     let xlsx = rep_a.lock.packages.iter().find(|p| p.id == "shed/xlsx").unwrap();
