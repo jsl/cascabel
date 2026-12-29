@@ -37,7 +37,8 @@ python3 tools/contracts/mutate.py core --module $CASCABEL_SCRATCH/lanes/contract
 
 The unmutated copy built with exit 0 before the run and again after it. Each of the 193
 mutants was one `bazel build //core:cascabel_core` (2.5 to 3.5 s each, about 10 minutes in all).
-`core.md` was then rendered from the log with `--from-log`.
+`core.md` was then rendered from the log with `--from-log`. `mutate.py` now makes the copy itself in
+a module without a folder `core`, and refuses logs of this older form, which do not name their run.
 
 | Mutants | Killed | of which by the proof only | Survived | Refused without a goal | Kill rate | Strict |
 |---|---|---|---|---|---|---|
