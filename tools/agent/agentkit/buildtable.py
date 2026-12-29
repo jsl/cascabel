@@ -44,7 +44,7 @@ class Binary:
 
 @dataclass
 class Table:
-    crates: dict                      # name -> Crate, in dependency order (insertion order)
+    crates: dict                      # name -> Crate, in the order the lines were read (closure() orders)
     binaries: dict                    # name -> Binary
     library: str
 
@@ -131,7 +131,9 @@ def merged(root: str, library: str, directory: str | None) -> Table:
 
 
 def closure(table: Table, deps: list) -> list:
-    """Every crate DEPS need, in table order (dependencies first)."""
+    """Every crate DEPS need, dependencies first; otherwise in table order. The table's own order
+    is not enough: a crates.txt that repeats a crate moves it behind the crates that need it.
+    KeyError for a crate that is not in the table, ValueError for a dependency cycle."""
     want = set()
     stack = list(deps)
     while stack:
@@ -142,7 +144,22 @@ def closure(table: Table, deps: list) -> list:
             raise KeyError(f"unknown crate `{d}` (not in build.sh's CRATES nor in crates.txt)")
         want.add(d)
         stack.extend(table.crates[d].deps)
-    return [n for n in table.crates if n in want]
+    order, open_ = {}, []
+
+    def place(n):
+        if n in order:
+            return
+        if n in open_:
+            raise ValueError("crates depend on each other: " + " -> ".join(open_[open_.index(n):] + [n]))
+        open_.append(n)
+        for d in table.crates[n].deps:
+            place(d)
+        open_.pop()
+        order[n] = None
+    for n in table.crates:
+        if n in want:
+            place(n)
+    return list(order)
 
 
 def binaries_under(table: Table, directory: str) -> list:

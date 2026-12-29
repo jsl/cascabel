@@ -28,7 +28,10 @@ Other flags of `check`: `--only NAME` (a crate or binary, repeatable), `--md`, `
   `bin NAME PATH DEP...` (paths from the repository root; without the keyword, a path ending
   in `src/lib.rt`/`src/lib.rs` is a crate). Tool directives: `#! selfcheck NAME ARG...`
   (arguments; `skip` to only build), `#! expect NAME TEXT` (the self-check must print TEXT).
-  Folders already in `build.sh` need none.
+  Folders already in `build.sh` need none, unless a binary's self-check needs arguments: repeat
+  its `bin` line and add `#! selfcheck` (`server/crates.txt` does this for `server_check`; a
+  directive for a binary without a `bin` line in the same file has no effect). The order of the
+  lines does not matter: `check` steps dependencies first, and a dependency cycle is an error.
 - **`broken/*.rs`, `broken/*.rt`**: must-not-compile demos, each with a header saying which
   error must refuse it; see [Must-not-compile demos](#must-not-compile-demos-the--expect-header)
   below. Every demo is built or counted; none is passed over.
@@ -116,7 +119,7 @@ distinctive part of it, the part that names the guarantee, never a file path or 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tools/agent/tests -v          # 40 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
+python3 -m unittest discover -s tools/agent/tests -v          # 44 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
 AGENTKIT_E2E=1 python3 -m unittest discover -s tools/agent/tests   # + new crate -> full check in a scratch module
 ```
 

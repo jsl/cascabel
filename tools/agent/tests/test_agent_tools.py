@@ -162,6 +162,43 @@ class Tables(unittest.TestCase):
         self.assertEqual([(b.name, b.args, b.expect) for b in bs],
                          [("x_check", None, ["x self-check:"]), ("x_demo", ["--demo", "3"], [])])
 
+    def test_server_check_gets_its_argument_from_its_folder(self):
+        lib = os.path.join(CHECKOUT, "library")
+        b = bt.merged(ROOT, lib, os.path.join(ROOT, "server")).binaries["server_check"]
+        self.assertTrue(bt.is_selfcheck(b, ROOT))
+        self.assertEqual(bt.default_args(b, ROOT), ["--self-check"])
+        in_root = bt.read_build_sh(ROOT, lib).binaries["server_check"]      # the repeated line says the same
+        self.assertEqual((b.root, b.deps), (in_root.root, in_root.deps))
+
+    def test_dependencies_come_first_for_every_crates_txt(self):
+        lib = os.path.join(CHECKOUT, "library")
+        listed = subprocess.run(["git", "-C", ROOT, "ls-files", "*crates.txt"], capture_output=True, text=True).stdout.split()
+        folders = [os.path.dirname(f) for f in listed if "/templates/" not in f]
+        self.assertGreater(len(folders), 30)
+        moved = 0
+        for d in folders:
+            t = bt.merged(ROOT, lib, os.path.join(ROOT, d))
+            for n, c in t.crates.items():
+                if not all(x in t.crates for x in c.deps):
+                    continue                                                # tls/client: cascabel_tls is in no table
+                order = bt.closure(t, [n])
+                self.assertEqual((order[-1], len(set(order))), (n, len(order)), d)
+                for i, x in enumerate(order):
+                    self.assertLessEqual(set(t.crates[x].deps), set(order[:i]), f"{d}: {x}")
+                moved += order != [x for x in t.crates if x in order]
+        self.assertGreater(moved, 0)                                        # table order alone would not do
+
+    def test_closure_keeps_a_good_order_and_refuses_a_cycle(self):
+        def table(*lines):
+            return bt.Table({n: bt.Crate(n, n, deps.split()) for n, deps in lines}, {}, "")
+        self.assertEqual(bt.closure(table(("a", ""), ("c", ""), ("b", "a"), ("d", "c b"), ("e", "")), ["d"]), ["a", "c", "b", "d"])
+        self.assertEqual(bt.closure(table(("d", "b c"), ("b", "a"), ("c", "a"), ("a", "")), ["d"]), ["a", "b", "c", "d"])
+        with self.assertRaisesRegex(ValueError, "a -> b -> a"):
+            bt.closure(table(("a", "b"), ("b", "a"), ("c", "a")), ["c"])
+        self.assertEqual(bt.closure(table(("a", "b"), ("b", "a"), ("c", "")), ["c"]), ["c"])
+        with self.assertRaises(KeyError):
+            bt.closure(table(("a", "nope")), ["a"])
+
 
 class Scaffolds(unittest.TestCase):
     def setUp(self):
@@ -503,6 +540,15 @@ for c in core std; do for e in rti rtc rtb rtg rts; do : > "$OUT/crates/$c.$e"; 
         self.write("mine/broken/forge.rs", self.FORGE.replace(" top", " mine"))
         code, _, st, steps = self.check()
         self.assertEqual((code, st["crates"], len(steps)), (0, [], 4), st)
+
+    def test_a_repeated_crate_is_still_stepped_before_what_needs_it(self):
+        # As crypto/crates.txt does: it repeats a build.sh crate that a crate in a subfolder needs.
+        self.write("build.sh", self.BUILD_SH.replace("\n)", '\n    "sub $here/mine/sub/src/lib.rt core std mine"\n)', 1), 0o755)
+        self.write("mine/sub/src/lib.rt", "")
+        self.write("mine/crates.txt", "crate mine mine/src/lib.rt core std\n")
+        code, rep, _, steps = self.check()
+        self.assertEqual((code, rep["steps"][0]["crates"]), (0, ["mine", "sub"]))
+        self.assertEqual(steps[:6], [f"{s} {c}" for c in ("mine", "sub") for s in ("interface", "bodies", "object")])
 
     def test_a_demo_still_needs_its_own_error(self):
         self.write("mine/broken/forge.rs", self.FORGE.replace("field `x`", "field `y`"))

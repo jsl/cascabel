@@ -217,7 +217,7 @@ def run_broken(s, root, directory, out, checkout, table, own_crates, built=()):
                     fh.write(text + "\nfn main() {}\n")
             try:
                 below = bt.closure(table, deps)
-            except KeyError as e:
+            except (KeyError, ValueError) as e:
                 results.append({"file": rel(path, root), "status": "error", "reason": str(e)})
                 continue
             absent = [n for n in below if n not in bt.STD and n not in built and n not in crates and n not in failed]

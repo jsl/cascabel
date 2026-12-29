@@ -148,7 +148,7 @@ def build(root: str, directory: str, out: str, checkout: str, only: list | None 
         want += x.deps
     try:
         names = [n for n in bt.closure(table, want) if n not in bt.STD]
-    except KeyError as e:
+    except (KeyError, ValueError) as e:
         res["status"] = "error"
         res["reason"] = str(e)
         return res
