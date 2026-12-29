@@ -121,6 +121,8 @@ struct FakeDb {
     lose_commit_reply: bool, // the next write commit is applied, then every session is lost
     refuse_commit: bool,     // the next write commit is refused and rolled back; the session stays
     lose_at_begin: bool,     // every begin loses its session: connects succeed, no work does
+    refuse_reset: bool,      // reset_session fails; the session would still work
+    resets: Vec<bool>,       // for each reset, whether the connection was in a transaction
     connects: u64,
     refused: u64,
     most_open: u64,
@@ -159,6 +161,8 @@ impl FakeBackend {
                 lose_commit_reply: false,
                 refuse_commit: false,
                 lose_at_begin: false,
+                refuse_reset: false,
+                resets: Vec::new(),
                 connects: 0,
                 refused: 0,
                 most_open: 0,
@@ -480,6 +484,13 @@ impl Connection for FakeConn {
 
     fn is_broken(&self) -> bool {
         self.lost()
+    }
+
+    fn reset_session(&mut self) -> Result<(), DbError> {
+        let inside = self.tx.is_some();
+        let mut db = self.db.lock().unwrap();
+        db.resets.push(inside);
+        if db.refuse_reset { Err(DbError::Io(String::from("no reset"))) } else { Ok(()) }
     }
 }
 
@@ -1268,6 +1279,40 @@ fn check_reconnect(c: &mut Checks) {
     c.check("reconnect: shutdown closes every session", backend.with(|d| d.connects == d.conns_dropped));
 }
 
+/// Between two jobs the session is reset, and one that cannot be is replaced without a failed job.
+fn check_session_reset(c: &mut Checks) {
+    let backend = FakeBackend::new();
+    let mut db = match open(&backend, Vec::new(), config(1, 64, 4)) {
+        Some(db) => db,
+        None => {
+            c.check("session reset: open", false);
+            return;
+        }
+    };
+    let row = item_row(db.schema(), "gone");
+    let _ = db.transaction(move |tx| match &row {
+        Some(row) => tx.insert(row).and(Err::<(), DbError>(DbError::Timeout)),
+        None => Ok(()),
+    });
+    let jobs = insert_named(&mut db, "a").is_ok() && count_items(&db).is_ok() && count_items(&db).is_ok();
+    // A caller has its answer before the reset, so wait for the last ones.
+    let done = |n: usize| within_5s(|| if backend.with(|d| d.resets.len()) >= n { Ok(()) } else { Err(DbError::Busy) }).is_ok();
+    let reset = done(4) && backend.with(|d| d.resets == vec![false; 4] && d.connects == 2);
+    c.check("session reset: once after each job, read or write, outside a transaction", jobs && reset);
+
+    backend.with(|d| d.refuse_reset = true);
+    let mut served = true;
+    for n in 0..5 {
+        served = served && insert_named(&mut db, "b").is_ok() && matches!(count_items(&db), Ok(k) if k == n + 2);
+    }
+    c.check("session reset: a refused reset fails no job", served && done(14));
+    db.shutdown();
+    // Each job after the first of each worker ran on a new session.
+    let (connects, dropped, most) = backend.with(|d| (d.connects, d.conns_dropped, d.most_open));
+    c.check_detail("session reset: a session that was not reset is never used again", connects == 10 && dropped == 10 && most == 2,
+        format!("{} opened, {} dropped, at most {} at once", connects, dropped, most));
+}
+
 /// Captured by a job so that dropping the job, run or refused, takes 1 ms.
 struct SlowDrop;
 
@@ -1524,6 +1569,7 @@ fn run() -> Checks {
     check_shutdown(&mut c);
     check_reconnect(&mut c);
     check_reconnect_shutdown(&mut c);
+    check_session_reset(&mut c);
     check_reported(&mut c);
     check_stress(&mut c);
     c

@@ -464,11 +464,58 @@ See [`examples/pool.rs`](examples/pool.rs) (built as `pg_pool_example` by
 - **Discard rules (`pool_policy.rt`).** A lease is returned to idle only when it is not broken,
   not tainted, matches the sub-pool's mode, the pool is not closed (`shutdown()` or last `PgPool`
   clone dropped), idle reuse is enabled (`max_idle_ms > 0`), and `ReadyForQuery` is `'I'` outside
-  any transaction. Eligible leases still inside a transaction attempt one `ROLLBACK` on return
-  and are reused only if rollback succeeds and leaves `'I'`. Idle entries older than
+  any transaction, and the reset below was confirmed. Idle entries older than
   `max_idle_ms` are discarded on checkout; `max_idle_ms == 0` discards every lease immediately
-  without sending `ROLLBACK`. Protocol or decode errors (`Io`, `Corrupt`) taint and discard the
+  without sending `ROLLBACK` or a reset. Protocol or decode errors (`Io`, `Corrupt`) taint and discard the
   session.
+- **Reset between two uses.** When a lease is given back, before the session is idle, the pool sends
+  `ROLLBACK` (only if a transaction is open), `DISCARD ALL`, and the session's own settings again
+  (`search_path`, `lock_timeout`, and `default_transaction_read_only` for readers). So a setting, role,
+  temporary table, `LISTEN`, session-level advisory lock or prepared statement that a trigger or function
+  left in the session does not reach its next user. The server must confirm each command with its exact tag
+  and an idle status, and report the same settings and the same current user as when the session was opened;
+  otherwise the session is closed. The workers of `db_runtime`'s `Db` do the same after each job
+  (`Connection::reset_session`), after the caller has its answer.
+- **A login with a default role needs PostgreSQL 16.6 or later in version 16, 17.2 or later in version 17.**
+  With `ALTER ROLE app SET role = ..` (or the same with `ALTER DATABASE`) a new session runs as that role. In
+  PostgreSQL 16 before 16.5, and in 17.0, `DISCARD ALL` makes the login itself the current user instead (read in the
+  source of 16.4 and 17.0, not tested on them). The reset sees that the user differs and closes the session, so no use
+  runs in the wrong role, but each use then opens a connection. PostgreSQL 16.5 and 17.1 do not apply such a default at
+  all, by the release notes of 16.6 and 17.2, which repaired it: there every session runs as the login, new or reset.
+- **What the reset costs.** It cannot be turned off.
+  - One more round trip for each pooled use, in the call that gives the lease back (`commit*` included). A
+    lease given back inside a transaction already paid one for its `ROLLBACK` and pays no second one. When the
+    server does not answer, at most 2 s (or the read timeout, if shorter); in `PgPool::probe` and
+    `probe_with_timeout` never past their deadline either.
+  - `DISCARD ALL` drops the session's cached query plans, so statements inside PL/pgSQL functions and
+    triggers are planned again in each use. How much that costs was not measured.
+  - It drops prepared statements, temporary tables, session-level advisory locks, `LISTEN` registrations and
+    cursors. An application that kept one of them from one use to the next loses it.
+  - It drops the sequence caches: with `CREATE SEQUENCE ... CACHE n`, `n` above 1, the values that the session
+    had preallocated and not yet returned are skipped, and `currval()` and `lastval()` are not defined until
+    the next `nextval()`.
+- **What the reset leaves.** A reset session is not a new one. **This list is not complete:** `DISCARD ALL`
+  ends what PostgreSQL documents for it, and a server process may keep more than that.
+  - **A custom setting keeps its name.** Once `app.tenant` was set in a session, for the session or for one
+    transaction, `current_setting('app.tenant', true)` gives an empty text there after the reset, where a
+    new session gives NULL; `current_setting('app.tenant')` gives an empty text instead of an error. (Unless a
+    default is configured for it, with `ALTER ROLE`, `ALTER DATABASE` or in the server's configuration: both
+    sessions then give that default.) The value that was set is gone. So a row-level security policy must treat
+    empty as not set, and must not rely on `IS NULL` or on the error: compare with `nullif(current_setting('app.tenant', true), '')`, which is NULL in
+    both cases and matches no row.
+  - A temporary replication slot stays with the session (making one needs the `REPLICATION` attribute or a
+    superuser, which an application's role should not have).
+  - A replication origin selected with `pg_replication_origin_session_setup` stays, and marks the next user's
+    writes as replayed from it. A backup started with `pg_backup_start` stays in progress. By default only a superuser may
+    call these two functions; do not grant them to an application's role.
+  - What an extension or a loaded library keeps in the server process stays. For example, a connection opened
+    with `dblink_connect` stays open until it is closed or the session ends, and the next user can send
+    queries through it.
+  - Global data of the procedural languages stays: `%_SHARED` in PL/Perl, `GD` and `SD` in PL/Python, global
+    variables (`GD` too) in PL/Tcl. PostgreSQL documents them as kept between calls in one session, and
+    `DISCARD ALL` does not name them (read in the documentation, not tested here). Do not keep one user's data
+    there.
+  - The seed of `random()` stays, also one set with `setseed()`.
 - **Unknown commit outcomes.** Any `COMMIT` error, missing or unexpected `COMMIT` command tag,
   broken wire, or non-idle `ReadyForQuery` status discards the session immediately and **never
   auto-retries**. Reconcile the outcome via durable application identity before issuing another

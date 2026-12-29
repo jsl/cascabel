@@ -10,6 +10,8 @@
 //!   mode-mismatched, or disabled-idle-TTL session; returns `RollbackThenRecheck` for an eligible
 //!   session still inside a transaction or not at `ReadyForQuery` `'I'`; returns `Reuse` if and
 //!   only if all seven cleanliness and eligibility guards hold.
+//! - `session_reset_disposition`: whether a session may serve its next user after the reset between two
+//!   uses. No contract yet (tested only, `tests/pool_checks.rs`).
 //! - `commit_error_disposition`: returns `Reuse` iff `COMMIT` completed with no error, valid
 //!   `COMMIT` command tag, healthy wire, and `ReadyForQuery` `'I'`; any error or ambiguity ALWAYS
 //!   yields `Discard` (never `Reuse`, never `RollbackThenRecheck`, zero auto-retry).
@@ -103,6 +105,28 @@ pub fn reuse_disposition(
         ReuseAction::RollbackThenRecheck
     } else {
         ReuseAction::Reuse
+    }
+}
+
+/// Disposition after the reset between two uses of a session: `Reuse` only if the server confirmed all
+/// of it, otherwise `Discard`. There is no second attempt.
+///
+/// - `commands_confirmed`: `ROLLBACK` (when one was needed) and `DISCARD ALL` were each answered with
+///   exactly their own command tag and an idle `ReadyForQuery`.
+/// - `settings_confirmed`: every setting made when the session was opened was made again, and the server
+///   reported the same values, and the same current user, as then.
+#[total]
+pub fn session_reset_disposition(
+    commands_confirmed: bool,
+    settings_confirmed: bool,
+    wire_status: u8,
+    broken: bool,
+) -> ReuseAction
+{
+    if commands_confirmed && settings_confirmed && !broken && wire_status == STATUS_IDLE {
+        ReuseAction::Reuse
+    } else {
+        ReuseAction::Discard
     }
 }
 

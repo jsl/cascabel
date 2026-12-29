@@ -19,7 +19,7 @@ use db_postgres::{
 use db_postgres_wire::frame::{self, Auth, Split};
 use db_postgres_wire::pool_policy::{
     acquire_disposition, apply_counter_step, commit_error_disposition, is_idle_clean,
-    post_open_disposition, protocol_error_taints, reuse_disposition, waiter_enter, waiter_leave,
+    post_open_disposition, protocol_error_taints, reuse_disposition, session_reset_disposition, waiter_enter, waiter_leave,
     AcquireAction, CounterStep, PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
 };
 use db_postgres_wire::scram::client_first;
@@ -99,14 +99,43 @@ enum CommitBehavior {
     MalformedTag,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum RollbackBehavior {
     Ok,
     /// Answers ROLLBACK with ReadyForQuery('T') (still in transaction!).
     StayInTx,
     /// Answers ROLLBACK with CommandComplete("COMMIT\0") + ReadyForQuery('I').
     WrongTag,
+    /// Answers ROLLBACK with ErrorResponse + ReadyForQuery('I'); the session is idle afterwards.
+    Refused,
+    /// Answers ROLLBACK with its tag + ReadyForQuery('T'), and is idle for the next command.
+    LateIdle,
     /// Drops the TCP connection immediately on ROLLBACK.
+    DropConn,
+}
+
+/// How the server answers the reset between two uses: `DISCARD ALL`, then the settings again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ResetBehavior {
+    Ok,
+    /// CommandComplete("DISCARD\0") + ReadyForQuery('I').
+    WrongTag,
+    /// The right tag twice + ReadyForQuery('I').
+    TagTwice,
+    /// The right tag + ReadyForQuery('T').
+    NotIdle,
+    /// ErrorResponse + ReadyForQuery('I').
+    Refused,
+    /// `DISCARD ALL` is confirmed; the server then reports another `lock_timeout` than at the start.
+    OtherSetting,
+    /// The same with `default_transaction_read_only`.
+    OtherReadOnly,
+    /// `DISCARD ALL` and the settings are confirmed; the current user is another than at the start.
+    OtherUser,
+    /// `DISCARD ALL` is confirmed; the settings are answered without their values.
+    NoSetting,
+    /// No answer, and the connection stays open.
+    Silent,
     DropConn,
 }
 
@@ -172,6 +201,10 @@ struct FakeStats {
     committed: Mutex<Vec<([u8; 16], i32)>>,
     commit_behavior: Mutex<CommitBehavior>,
     rollback_behavior: Mutex<RollbackBehavior>,
+    resets: AtomicUsize,
+    reset_behavior: Mutex<ResetBehavior>,
+    /// The answer to `DISCARD ALL` waits for this.
+    reset_gate: Mutex<Option<Arc<Gate>>>,
     startup_gate: Option<Arc<Gate>>,
     setup_gate: Mutex<Option<Arc<Gate>>>,
     query_delay_ms: AtomicUsize,
@@ -206,6 +239,9 @@ impl FakeStats {
             committed: Mutex::new(Vec::new()),
             commit_behavior: Mutex::new(CommitBehavior::Ok),
             rollback_behavior: Mutex::new(RollbackBehavior::Ok),
+            resets: AtomicUsize::new(0),
+            reset_behavior: Mutex::new(ResetBehavior::Ok),
+            reset_gate: Mutex::new(None),
             startup_gate,
             setup_gate: Mutex::new(None),
             query_delay_ms: AtomicUsize::new(0),
@@ -245,6 +281,14 @@ impl FakeStats {
 
     fn set_rollback(&self, b: RollbackBehavior) {
         *self.rollback_behavior.lock().unwrap() = b;
+    }
+
+    fn set_reset(&self, b: ResetBehavior) {
+        *self.reset_behavior.lock().unwrap() = b;
+    }
+
+    fn set_reset_gate(&self, gate: Option<Arc<Gate>>) {
+        *self.reset_gate.lock().unwrap() = gate;
     }
 }
 
@@ -286,6 +330,8 @@ impl FakeServer {
                 if let Ok(mut stream) = incoming {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    // As PostgreSQL does: a reset is answered in several writes.
+                    let _ = stream.set_nodelay(true);
                     let st = stats_t.clone();
                     let stop_c = stop_t.clone();
                     workers.push(thread::spawn(move || {
@@ -439,7 +485,9 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                         pending_binds.push(parse_first_two_params(&body));
                     }
                     b'S' => {
-                        if setup_done && stats.fail_next_query_eof.swap(false, Ordering::SeqCst) {
+                        // The settings sent again by a reset are not a query of the pool's user.
+                        let resetting = setup_done && pending_sqls.first().is_some_and(|q| q.contains("set_config"));
+                        if setup_done && !resetting && stats.fail_next_query_eof.swap(false, Ordering::SeqCst) {
                             break;
                         }
                         let mut reply = Vec::new();
@@ -470,6 +518,34 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                 };
                                 reply.extend_from_slice(&backend_msg(b'n', b""));
                                 reply.extend_from_slice(&backend_msg(b'C', b"BEGIN\0"));
+                            } else if sql.contains("set_config") {
+                                // The value as set, or 'on' for the setting without a parameter.
+                                let behavior = *stats.reset_behavior.lock().unwrap();
+                                let value = if resetting && behavior == ResetBehavior::OtherSetting && sql.contains("lock_timeout") {
+                                    b"0".to_vec()
+                                } else if resetting && behavior == ResetBehavior::OtherReadOnly && sql.contains("read_only") {
+                                    b"off".to_vec()
+                                } else {
+                                    p0.unwrap_or_else(|| b"on".to_vec())
+                                };
+                                let mut rd = vec![0, 1];
+                                push_col_desc(&mut rd, "set_config", 25, -1);
+                                reply.extend_from_slice(&backend_msg(b'T', &rd));
+                                if !(resetting && behavior == ResetBehavior::NoSetting) {
+                                    let mut dr = vec![0, 1];
+                                    push_cell(&mut dr, &value);
+                                    reply.extend_from_slice(&backend_msg(b'D', &dr));
+                                }
+                                reply.extend_from_slice(&backend_msg(b'C', b"SELECT 1\0"));
+                            } else if sql.contains("current_user") {
+                                let other = resetting && *stats.reset_behavior.lock().unwrap() == ResetBehavior::OtherUser;
+                                let mut rd = vec![0, 1];
+                                push_col_desc(&mut rd, "current_user", 25, -1);
+                                reply.extend_from_slice(&backend_msg(b'T', &rd));
+                                let mut dr = vec![0, 1];
+                                push_cell(&mut dr, if other { b"login" } else { b"limited" });
+                                reply.extend_from_slice(&backend_msg(b'D', &dr));
+                                reply.extend_from_slice(&backend_msg(b'C', b"SELECT 1\0"));
                             } else if sql.contains("oversized_reply") {
                                 // A header alone declares 1 MiB, below max_message_bytes but
                                 // above the entire replay budget. No body follows.
@@ -644,7 +720,7 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                             } else {
                                 stats.rw_setups.fetch_add(1, Ordering::SeqCst);
                             }
-                        } else {
+                        } else if !resetting {
                             let delay_ms = stats.query_delay_ms.load(Ordering::SeqCst);
                             if delay_ms > 0 {
                                 thread::sleep(Duration::from_millis(delay_ms as u64));
@@ -706,6 +782,37 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                     }
                                 }
                             }
+                        } else if sql == "DISCARD ALL" {
+                            let gate = stats.reset_gate.lock().unwrap().clone();
+                            stats.resets.fetch_add(1, Ordering::SeqCst);
+                            if let Some(gate) = gate {
+                                gate.wait();
+                            }
+                            let (reply, status): (&[&[u8]], u8) = match *stats.reset_behavior.lock().unwrap() {
+                                ResetBehavior::DropConn => break,
+                                ResetBehavior::Silent => {
+                                    // Reads on, so that it sees the pool close the connection.
+                                    let _ = stream.set_read_timeout(None);
+                                    while read_frontend(stream).is_some() {}
+                                    break;
+                                }
+                                ResetBehavior::WrongTag => (&[b"DISCARD\0"], b'I'),
+                                ResetBehavior::TagTwice => (&[b"DISCARD ALL\0", b"DISCARD ALL\0"], b'I'),
+                                ResetBehavior::NotIdle => (&[b"DISCARD ALL\0"], b'T'),
+                                ResetBehavior::Refused => (&[], b'I'),
+                                _ => (&[b"DISCARD ALL\0"], tx_status),
+                            };
+                            let mut out = Vec::new();
+                            for tag in reply {
+                                out.extend_from_slice(&backend_msg(b'C', tag));
+                            }
+                            if reply.is_empty() {
+                                out.extend_from_slice(&backend_msg(b'E', b"SERROR\0C57014\0Mno reset\0\0"));
+                            }
+                            out.extend_from_slice(&backend_msg(b'Z', &[status]));
+                            if stream.write_all(&out).is_err() {
+                                break;
+                            }
                         } else if sql == "ROLLBACK" {
                             stats.rollbacks.fetch_add(1, Ordering::SeqCst);
                             staged_rows.clear();
@@ -731,6 +838,17 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                     tx_status = b'I';
                                     let mut reply = backend_msg(b'C', b"COMMIT\0");
                                     reply.extend_from_slice(&backend_msg(b'Z', &[tx_status]));
+                                    if stream.write_all(&reply).is_err() {
+                                        break;
+                                    }
+                                }
+                                RollbackBehavior::Refused | RollbackBehavior::LateIdle => {
+                                    tx_status = b'I';
+                                    let (mut reply, status) = match behavior {
+                                        RollbackBehavior::Refused => (backend_msg(b'E', b"SERROR\0C57014\0Mno rollback\0\0"), b'I'),
+                                        _ => (backend_msg(b'C', b"ROLLBACK\0"), b'T'),
+                                    };
+                                    reply.extend_from_slice(&backend_msg(b'Z', &[status]));
                                     if stream.write_all(&reply).is_err() {
                                         break;
                                     }
@@ -885,6 +1003,147 @@ fn reuse_and_discard_checks(c: &mut Checks) {
 
     // Authority separation: ReadOnly setup flag was sent on every RO session, 0 RW sessions.
     c.ok(srv.stats.ro_setups.load(Ordering::SeqCst) == 4 && srv.stats.rw_setups.load(Ordering::SeqCst) == 0, "pool: RO sub-pool always sets default_transaction_read_only");
+}
+
+/// The reset between two uses: sent once for each return, confirmed or the connection is discarded, bounded
+/// in time, and the pool keeps to its limit whatever the server answers.
+fn session_reset_checks(c: &mut Checks) {
+    // The decision, over all its inputs.
+    for bits in 0..8u8 {
+        let (commands, settings, broken) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        for status in 0..=255u8 {
+            let want = if commands && settings && !broken && status == b'I' { ReuseAction::Reuse } else { ReuseAction::Discard };
+            if session_reset_disposition(commands, settings, status, broken) != want {
+                c.fail(format!("session_reset_disposition({}, {}, {}, {})", commands, settings, status, broken));
+            }
+        }
+    }
+    c.ok(session_reset_disposition(true, true, b'I', false) == ReuseAction::Reuse, "session_reset_disposition: a confirmed reset is reused");
+
+    let Some(srv) = FakeServer::start(None) else {
+        c.fail(s("pool: no free fake port for the reset test"));
+        return;
+    };
+    // A long read timeout, so that only the reset's own limit can end the wait for a silent server.
+    let backend = must(PgBackend::new(PgConfig::new("127.0.0.1", srv.port, "u", "d", "app").with_read_timeout_ms(20_000)), "reset backend");
+    let pool = must(PgPool::new(
+        backend,
+        PgPoolConfig { max_read_conns: 1, max_write_conns: 0, max_waiters: 1, acquire_timeout_ms: 15_000, max_idle_ms: 60000 },
+    ), "reset pool");
+    let resets = || srv.stats.resets.load(Ordering::SeqCst);
+    for n in 0..3 {
+        must(must(pool.snapshot(), "reset snapshot").finish(), "reset finish");
+        c.ok(resets() == n + 1 && pool.stats().idle_read == 1, &format!("pool: one reset for each return ({} after {})", resets(), n + 1));
+    }
+    c.ok(pool.stats().opens == 1 && pool.stats().reuses == 2, "pool: a session that was reset is used again");
+    use ResetBehavior as R;
+    for (n, how) in [R::WrongTag, R::TagTwice, R::NotIdle, R::Refused, R::OtherSetting, R::NoSetting, R::DropConn, R::Silent, R::OtherReadOnly, R::OtherUser].into_iter().enumerate() {
+        let before = pool.stats();
+        let held = must(pool.snapshot(), "reset lease");
+        srv.stats.set_reset(how);
+        // Somebody waits for the only slot while the lease is given back.
+        let p = pool.clone();
+        let waiter = thread::spawn(move || p.snapshot());
+        let queued = until(|| pool.metrics().read.current_waiters == 1);
+        // Odd ones inside their transaction, so that a ROLLBACK goes first.
+        let start = Instant::now();
+        if n % 2 == 0 { must(held.finish(), "commit before a failed reset"); } else { drop(held); }
+        let took = start.elapsed();
+        let next = waiter.join().unwrap();
+        let st = pool.stats();
+        c.ok(queued && next.is_ok() && st.discards == before.discards + 1 && st.opens == before.opens + 1 && st.reuses == before.reuses + 1,
+            &format!("pool: reset {:?}: discarded, never used again: {} opens, {} reuses, {} discards more", how, st.opens - before.opens, st.reuses - before.reuses, st.discards - before.discards));
+        c.ok(st.active_read + st.opening_read + st.idle_read == 1, &format!("pool: reset {:?}: the pool keeps to its limit", how));
+        c.ok(took < Duration::from_secs(4), &format!("pool: reset {:?}: giving the lease back ends in time ({} ms)", how, took.as_millis()));
+        srv.stats.set_reset(R::Ok);
+        drop(next);
+        c.ok(pool.stats().idle_read == 1, &format!("pool: reset {:?}: the new session is kept", how));
+    }
+
+    // The ROLLBACK that goes first must be confirmed as well. Here only its answer is wrong: DISCARD ALL and
+    // the settings after it are answered as they should be, and leave the session idle.
+    for how in [RollbackBehavior::WrongTag, RollbackBehavior::Refused, RollbackBehavior::LateIdle] {
+        let held = must(pool.snapshot(), "rollback lease");
+        let before = pool.stats();
+        let rollbacks = srv.stats.rollbacks.load(Ordering::SeqCst);
+        srv.stats.set_rollback(how);
+        drop(held);
+        let sent = srv.stats.rollbacks.load(Ordering::SeqCst) - rollbacks;
+        srv.stats.set_rollback(RollbackBehavior::Ok);
+        must(must(pool.snapshot(), "after a failed rollback").finish(), "finish after a failed rollback");
+        let st = pool.stats();
+        c.ok(sent == 1 && st.discards == before.discards + 1 && st.opens == before.opens + 1 && st.reuses == before.reuses,
+            &format!("pool: reset with ROLLBACK {:?}: discarded, never used again: {} opens, {} reuses, {} discards more", how, st.opens - before.opens, st.reuses - before.reuses, st.discards - before.discards));
+    }
+
+    // A readiness probe gives its lease back before it returns: its one deadline covers the reset too.
+    let backend = must(PgBackend::new(PgConfig::new("127.0.0.1", srv.port, "u", "d", "app").with_read_timeout_ms(20_000)), "probe backend");
+    let quick = must(PgPool::new(
+        backend,
+        PgPoolConfig { max_read_conns: 1, max_write_conns: 0, max_waiters: 1, acquire_timeout_ms: 300, max_idle_ms: 60000 },
+    ), "probe pool");
+    for (name, pool, validate) in [("probe_with_timeout", &pool, false), ("probe", &quick, false), ("validated probe", &quick, true)] {
+        let pool = pool.clone().with_validate_on_checkout(validate);
+        srv.stats.set_reset(R::Ok);
+        c.ok(pool.probe().is_ok() && pool.stats().idle_read == 1, &format!("pool: {}: a session to test", name));
+        let before = pool.stats();
+        srv.stats.set_reset(R::Silent);
+        let start = Instant::now();
+        let ready = if name == "probe_with_timeout" { pool.probe_with_timeout(300) } else { pool.probe() };
+        let took = start.elapsed();
+        let st = pool.stats();
+        c.ok(ready.is_ok() && st.reuses == before.reuses + 1 && st.discards == before.discards + 1 && st.active_read + st.idle_read == 0,
+            &format!("pool: {}: SELECT 1 was answered, the reset was not: ready, and the session is gone", name));
+        c.ok(took < Duration::from_millis(1500), &format!("pool: {}: a silent reset ends with the deadline of 300 ms ({} ms)", name, took.as_millis()));
+    }
+
+    // A deadline later than the limit of the reset does not extend it.
+    srv.stats.set_reset(R::Ok);
+    c.ok(pool.probe().is_ok() && pool.stats().idle_read == 1, "pool: a long probe: a session to test");
+    let before = pool.stats();
+    srv.stats.set_reset(R::Silent);
+    let start = Instant::now();
+    let ready = pool.probe_with_timeout(15_000);
+    let took = start.elapsed();
+    let st = pool.stats();
+    c.ok(ready.is_ok() && st.reuses == before.reuses + 1 && st.discards == before.discards + 1 && st.active_read + st.idle_read == 0,
+        "pool: a long probe: SELECT 1 was answered, the reset was not: ready, and the session is gone");
+    c.ok(took < Duration::from_secs(4), &format!("pool: a long probe: a silent reset ends at its own limit, not at the deadline of 15000 ms ({} ms)", took.as_millis()));
+
+    // The limit of a reset ends with the reset: it is not left on a session that then sits idle for longer.
+    srv.stats.set_reset(R::Ok);
+    must(must(pool.snapshot(), "before a long idle time").finish(), "finish before a long idle time");
+    let before = pool.stats();
+    thread::sleep(Duration::from_millis(2200));
+    let late = pool.snapshot().and_then(|x| x.finish());
+    let st = pool.stats();
+    c.ok(late.is_ok() && st.opens == before.opens && st.reuses == before.reuses + 1 && st.discards == before.discards && st.idle_read == 1,
+        &format!("pool: a session idle for longer than the limit of a reset is used again: {}, {} opens, {} reuses, {} discards more",
+            late.as_ref().map_or_else(db_query::describe, |_| s("ok")), st.opens - before.opens, st.reuses - before.reuses, st.discards - before.discards));
+
+    // The reset runs outside the pool's lock. The server answers it only after `stats()`, which takes that lock,
+    // has returned. Under the lock `stats()` could return only after the reset gave up, and so with the session
+    // discarded, in every try. Outside it, only a machine that stalls for the 2 s of a reset looks the same: hence
+    // up to three tries.
+    let mut outside = false;
+    let mut tries = 0;
+    while !outside && tries < 3 {
+        tries += 1;
+        let held = must(pool.snapshot(), "lease for a slow reset");
+        let (before, sent) = (pool.stats(), resets());
+        let gate = Gate::new(false);
+        srv.stats.set_reset_gate(Some(gate.clone()));
+        let giver = thread::spawn(move || drop(held));
+        let asked = until(|| resets() == sent + 1);
+        let during = pool.stats();
+        gate.release();
+        giver.join().unwrap();
+        srv.stats.set_reset_gate(None);
+        let after = pool.stats();
+        outside = asked && during.active_read == 1 && during.idle_read == 0
+            && after.discards == before.discards && after.active_read == 0 && after.idle_read == 1;
+    }
+    c.ok(outside, &format!("pool: the pool answers while a reset waits for the server, and counts the session as in use: {} after {} tries", outside, tries));
 }
 
 fn cap_waiter_timeout_checks(c: &mut Checks) {
@@ -1640,7 +1899,7 @@ fn pooled_native_lifecycle_and_errors_offline(c: &mut Checks) {
     let pm_res = stage(1, &r2, &rows2);
     c.ok(matches!(pm_res, Err(AppendError::ProjectionMismatch)) && pool.stats().reuses == 5 && pool.stats().discards == 0, "pool: AppendError::ProjectionMismatch rolled back and reused write session");
 
-    // 7. SQLSTATE 23505 constraint error rolls back cleanly via reset_for_pool and reuses write session
+    // 7. SQLSTATE 23505 constraint error rolls back cleanly via clear_session and reuses write session
     srv.stats.native_insert_conflict_23505.store(true, Ordering::SeqCst);
     let dup_res = stage(1, &r2, &rows2);
     c.ok(
@@ -1648,7 +1907,7 @@ fn pooled_native_lifecycle_and_errors_offline(c: &mut Checks) {
             && pool.stats().reuses == 6
             && pool.stats().discards == 0
             && pool.stats().idle_write == 1,
-        "pool: 23505 constraint error rolled back via reset_for_pool and reused write session",
+        "pool: 23505 constraint error rolled back via clear_session and reused write session",
     );
     // Subsequent valid commit still works on the exact same write session!
     c.ok(stage(1, &r2, &rows2).is_ok_and(|p| p.commit().is_ok()) && pool.stats().reuses == 7 && pool.stats().opens == 2, "pool: write session clean after 23505 rollback");
@@ -3856,6 +4115,7 @@ pub fn offline_checks(c: &mut Checks) {
     pool_policy_checks(c);
     config_checks(c);
     reuse_and_discard_checks(c);
+    session_reset_checks(c);
     cap_waiter_timeout_checks(c);
     inflight_open_cap_check(c);
     cap_after_failed_probe_check(c);

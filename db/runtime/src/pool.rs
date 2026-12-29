@@ -210,7 +210,8 @@ const RECONNECT: RetryPolicy = RetryPolicy { max_attempts: 0, base_delay_ms: 10,
 
 /// A worker's connection, and what it needs to replace it. Nothing here sleeps: a worker whose
 /// next attempt is not due yet answers its jobs with the last error and goes back to the queue,
-/// so a lost server neither fills the queues nor holds up `shutdown`.
+/// so a lost server neither fills the queues nor holds up `shutdown` by
+/// reconnecting. The reset after a job, the last one too, can add its bounded time (PostgreSQL: at most 2 s).
 struct Session<B: Backend> {
     backend: Arc<B>,
     mode: OpenMode,
@@ -262,7 +263,8 @@ impl<B: Backend> Session<B> {
         }
     }
 
-    /// After a job: ends a transaction it left open, and drops a connection that broke.
+    /// After a job: ends a transaction it left open, and drops a connection that broke. One that works is
+    /// reset for the next job, which may be another user's, or dropped too if it cannot be.
     fn settle(&mut self) {
         let broken = match &mut self.conn {
             Some(conn) => {
@@ -283,6 +285,16 @@ impl<B: Backend> Session<B> {
             }
         } else {
             self.proven = true;
+            let reset = match &mut self.conn {
+                Some(conn) => conn.reset_session().is_ok(),
+                None => false,
+            };
+            if !reset {
+                // The job itself went well, so the next one opens a connection at once.
+                self.conn = None;
+                self.failures = 0;
+                self.retry_at = None;
+            }
         }
     }
 }

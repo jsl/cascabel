@@ -304,6 +304,10 @@ impl<B: Backend> Backend for Flaky<B> {
 }
 
 impl<C: Connection> Connection for FlakyConn<C> {
+    fn reset_session(&mut self) -> Result<(), DbError> {
+        self.alive()?;
+        self.inner.reset_session()
+    }
     fn execute(&mut self, schema: &Schema, statement: &Statement) -> Result<Outcome, DbError> {
         self.alive()?;
         if matches!(statement, Statement::Insert { entity: MARK, .. }) {

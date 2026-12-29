@@ -539,6 +539,8 @@ pub trait Connection: Send + 'static {
     fn rollback(&mut self) -> Result<(), DbError>;
     fn in_transaction(&self) -> bool;
     fn is_broken(&self) -> bool { false }   // can never work again; the pool replaces it between jobs
+    /// Called by a pool after each unit of work; clears session state that the work may have left.
+    fn reset_session(&mut self) -> Result<(), DbError> { Ok(()) }
 }
 ```
 
@@ -551,6 +553,10 @@ Contract for every backend:
   decides whether to roll back.
 - Constraint failures are `Constraint{..}` with the names of 5.1. Lock contention is `Busy`.
 - `MetaGet` before `MetaInit` returns zero rows, not an error.
+- `reset_session` is called outside a transaction, on a connection that is not broken, and blocks only for a short
+  bounded time. After an error the pool drops the connection. The default is only for a backend whose connections keep
+  no state between uses; a connection that wraps another one forwards the call. A reset connection is not a new one:
+  each backend says what stays (for PostgreSQL, `db/postgres/USAGE.md`, "What the reset leaves").
 - Prepare, bind, step and the statement cache are private to an SQL backend. The interface is statement-level so that
   an interpreter (the in-memory backend, a later file-format engine) and an SQL engine are interchangeable, and so
   that no interface anywhere accepts SQL text.
