@@ -5,7 +5,9 @@ Copies testkit/ into a second lane module (MOD, default
 $CASCABEL_SCRATCH/lanes/lib-testkit/proof/mutant, with MODULE.bazel, .bazelrc and
 .bazelversion copied from the main lane module), applies one change at a time to the copy's
 src/lib.rt, runs `bazel build //testkit:cascabel_testkit`, and prints REFUSED (with the first
-goal named) or ACCEPTED. Exit 1 if any mutant was accepted. The worktree is never modified.
+goal named), ACCEPTED, or SKIPPED if the text to change is not in the source exactly once.
+Exit 1 if any mutant was accepted or skipped, 2 if there is none to try or the unchanged copy
+is not proved. The worktree is never modified.
 """
 import os, re, shutil, subprocess, sys
 
@@ -47,6 +49,9 @@ def build():
     err = re.search(r"error: `([^`]+)` has goals", text)
     return p.returncode, (f"{err.group(1) if err else '?'}: goal {goal.group(1)}, line {goal.group(2)}" if goal else (text.strip().splitlines() or ["?"])[-1])
 
+if not MUTANTS:
+    print("ERROR: there is no planted bug to try", file=sys.stderr)
+    sys.exit(2)
 setup()
 path = os.path.join(mod, "testkit", "src", "lib.rt")
 orig = open(path).read()
@@ -54,10 +59,11 @@ code, why = build()
 print(("BASELINE proved" if code == 0 else "BASELINE FAILS: " + why), flush=True)
 if code != 0:
     sys.exit(2)
-accepted = 0
+accepted = skipped = 0
 for name, old, new in MUTANTS:
     if orig.count(old) != 1:
         print(f"SKIPPED  {name} (pattern found {orig.count(old)} times)", flush=True)
+        skipped += 1
         continue
     open(path, "w").write(orig.replace(old, new))
     code, why = build()
@@ -68,4 +74,4 @@ for name, old, new in MUTANTS:
         print(f"REFUSED  {name:50} {why}", flush=True)
 open(path, "w").write(orig)
 subprocess.run([bazel, "shutdown"], cwd=mod, capture_output=True)
-sys.exit(1 if accepted else 0)
+sys.exit(1 if accepted or skipped else 0)
