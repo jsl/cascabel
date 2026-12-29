@@ -7,6 +7,20 @@ from RattleGenerated.Prelude use
 from Rattle.cascabel_css.specs use
     eq_bytes, mem_bytes, class_list_ok, class_name, ns_ok, name_ok, ns_bytes, name_bytes,
     all_ident, starts_lower, found_ok, all_found, ident_byte, words_from, words_ok, is_empty
+from native.List use get_elem?, take
+
+-- Lists equal up to `i` and at `i` are equal up to `i + 1`.
+pub take-same : (a b : List ℕ) (i : ℕ) → get_elem? a i ≡ get_elem? b i → take i a ≡ take i b
+    → take (i + 1) a ≡ take (i + 1) b
+take-same [] [] i at before = refl
+take-same [] (y ∷ ys) zero at before = grind
+take-same [] (y ∷ ys) (suc i) at before = grind
+take-same (x ∷ xs) [] zero at before = grind
+take-same (x ∷ xs) [] (suc i) at before = grind
+take-same (x ∷ xs) (y ∷ ys) zero at before = grind
+take-same (x ∷ xs) (y ∷ ys) (suc i) at before =
+    let t : take i xs ≡ take i ys = grind only (before) in
+    grind (take-same xs ys i at t)
 
 pub eq_bytes-refl : (a : List ℕ) → eq_bytes a a ≡ true
 eq_bytes-refl [] = refl

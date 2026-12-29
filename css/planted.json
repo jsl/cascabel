@@ -130,7 +130,8 @@
     "why": "byte-string equality compares only a prefix",
     "file": "src/name.rt",
     "old": "        if a[i] != b[i] {",
-    "new": "        if i > 0 && a[i] != b[i] {"
+    "new": "        if i > 0 && a[i] != b[i] {",
+    "refused_by": "css/proofs/Answers.antt: let same : get_elem? known.args.a.now known.loop-i.i ≡ get_elem? known.args.b.now known.loop-i.i = grind in"
   },
   {
     "name": "contains-name-first-only",
