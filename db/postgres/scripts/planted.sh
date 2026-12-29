@@ -24,8 +24,13 @@
 # All FAIL lines of every mutation go to OUT/planted-results.json.
 # Refuses a path with a newline (exit 2) before it writes anything.
 # Works in a new folder OUT/planted.XXXXXX, removed at the end; writes nothing else in OUT.
+# That folder is held open (tls/scripts/own-folder.sh), and so is the copy of the sources in it (OwnCopy in
+# tools/evidence/planted.py). If another folder takes the place of either, that one is neither written to nor removed, and
+# this script exits 2, whatever it counted before. Not noticed: an exchange that is undone before a build ends, and one of
+# bin or tls in the work folder, which are removed by their names. An exchange, or a killed run, can leave a planted.XXXXXX.
 # Prints one line per mutation and a summary `planted: R refused, A accepted, S skipped`;
-# exits 1 if any mutation was accepted, 2 on a baseline failure, an invalid mutation or an error, if none was tried, or if a
+# exits 1 if any mutation was accepted, 2 on a baseline failure, an invalid mutation or an error, if none was tried, if its
+# work folder is not the one it made any more, or cannot be removed, or if a
 # source file of the checkout changed meanwhile: *.rt, *.rs, *.antt, *.bazel, *.bzl, *.c and *.h. A change of another
 # file, such as a build script or the list of mutations, is not noticed (tools/evidence/sources.py).
 # scripts/planted-selftest.sh checks these rules.
@@ -39,16 +44,26 @@ case "$out" in /tmp/*) echo "planted: refusing /tmp (RAM-backed)" >&2; exit 2 ;;
 case $out in /*) ;; *) out=$PWD/$out ;; esac   # not through $(pwd), which drops a newline at the end
 case $PWD/$0/$out in *$'\n'*) echo "planted: refusing a path with a newline" >&2; exit 2 ;; esac   # before anything is written
 mkdir -p "$out" || exit 2
-work=$(mktemp -d "$out/planted.XXXXXX") || exit 2; trap 'rm -rf "$work"' EXIT
+. "$here/../../tls/scripts/own-folder.sh" || { echo "planted: needs tls/scripts of its checkout" >&2; exit 2; }
+tidy() {   # What this script and the builds made. Not drop_folder, which removes all: src-copy removes itself, or is somebody else's.
+    { (cd -P "/dev/fd/$folder_fd" && rm -rf -- bin tls results.json) && [ ! -L "$folder" ] && [ "$folder" -ef "/dev/fd/$folder_fd" ] && rmdir -- "$folder"; } \
+        || { echo "planted: not removed: $folder, which is not the folder that this run made, or holds something else" >&2; exit 2; }
+}
+new_folder "$out/planted.XXXXXX" || exit 2; trap tidy EXIT
+work=/dev/fd/$folder_fd   # held open: no path below it leads into a folder that took the place of this one
 live=0
 [ -n "${CASCABEL_PG_HOST:-}" ] && [ -n "${CASCABEL_PG_PASSWORD:-}" ] && live=1
-python3 - "$here" "$work" "$live" "$out/planted-results.json" <<'PY'
+python3 - "$here" "$work" "$live" "$out/planted-results.json" "$folder" <<'PY'
 import hashlib, json, os, shutil, subprocess, sys
+
+source = None   # the copy of db/postgres that the mutations are made in
 
 def crashed(kind, error, trace):   # Python would exit 1, which here means an accepted mutation
     try:
         sys.__excepthook__(kind, error, trace)
         print(f"ERROR: {kind.__name__}: nothing counted", flush=True)
+        if source:
+            source.remove()   # os._exit does not
     finally:
         os._exit(2)
 sys.excepthook = crashed
@@ -67,10 +82,23 @@ write_results()  # first of all, so that the file never holds an earlier run, ho
 sys.path.insert(0, os.path.join(here, "../../tools/evidence"))
 sys.dont_write_bytecode = True   # nothing of ours in the checkout
 try:
-    from planted import own, same_sources
+    from planted import OwnCopy, own, same_sources, stop
 except ImportError as e:
     print(f"ERROR: {e}: planted.sh needs tools/evidence of its checkout"); sys.exit(2)
 own(out)
+held, folder = int(os.path.basename(out)), sys.argv[5]   # OUT is /dev/fd/HELD, so every program below gets that descriptor too
+
+def still_ours():
+    """Ends the script with 2 if the folder, or the copy in it, is not what this run made: a result could be of other sources."""
+    try:
+        same = os.path.samestat(os.lstat(folder), os.fstat(held))
+    except OSError:
+        same = False
+    if not same:
+        stop(folder + " is no longer the folder that this run made")
+    if source:
+        source.check()
+
 muts = json.load(open(os.environ.get("PLANTED_FILE") or os.path.join(here, "planted-selfcheck.json")))
 
 def skip_reason(m):
@@ -81,11 +109,10 @@ def skip_reason(m):
     return None
 
 def fresh_copy():
-    copy = os.path.join(out, "src-copy")
-    shutil.rmtree(copy, ignore_errors=True)
-    for d in ("src", "shell", "tests", "examples", "specs"):
-        shutil.copytree(os.path.join(here, d), os.path.join(copy, d))
-    return copy
+    global source
+    source = source or OwnCopy(os.path.join(out, "src-copy"))
+    source.fill(here, only=("src", "shell", "tests", "examples", "specs"))
+    return source.path
 
 def program(tls):
     return os.path.join(out, "tls", "pg_tls_check") if tls else os.path.join(out, "bin", "pg_check")
@@ -96,6 +123,7 @@ def digest(tls):
 def build(copy, tls):
     shutil.rmtree(os.path.dirname(program(tls)), ignore_errors=True)   # inside our own folder
     r = compile_copy(copy, tls)
+    still_ours()
     if r.returncode == 0 and not os.path.isfile(program(tls)):
         return subprocess.CompletedProcess(r.args, 1, r.stdout, "the build made no " + os.path.basename(program(tls)))
     return r
@@ -103,9 +131,9 @@ def build(copy, tls):
 def compile_copy(copy, tls):
     if tls:
         env = dict(os.environ, PG_DIR=copy, TLS_BASE=tls_base, OUT=os.path.join(out, "tls"))
-        return subprocess.run([os.path.join(here, "scripts/build-tls.sh")], env=env, capture_output=True, text=True)
+        return subprocess.run([os.path.join(here, "scripts/build-tls.sh")], env=env, capture_output=True, text=True, pass_fds=(held,))
     env = dict(os.environ, PG_DIR=copy, ONLY="pg_check")
-    return subprocess.run([os.path.join(here, "scripts/build-unproved.sh"), os.path.join(out, "bin")], env=env, capture_output=True, text=True)
+    return subprocess.run([os.path.join(here, "scripts/build-unproved.sh"), os.path.join(out, "bin")], env=env, capture_output=True, text=True, pass_fds=(held,))
 
 def check(tls, is_live):
     if tls:
@@ -113,7 +141,7 @@ def check(tls, is_live):
     else:
         args = [program(tls)] + ([] if is_live else ["--offline"])
     try:
-        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=900)
+        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=900, pass_fds=(held,))
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(args, -1, "", "still running after 900 s")
 
@@ -161,7 +189,7 @@ for m in muts:
     text = open(path).read()
     if text.count(m["old"]) != 1:
         print(f"ERROR {m['name']}: 'old' occurs {text.count(m['old'])} times in {m['file']}"); sys.exit(2)
-    open(path, "w").write(text.replace(m["old"], m["new"]))
+    source.write(m["file"], text.replace(m["old"], m["new"]))
     b = build(copy, tls)
     if b.returncode != 0:
         verdict(m, "INVALID (does not build; the baseline did)", tail(b)); errors += 1; continue
@@ -184,6 +212,7 @@ for m in muts:
         verdict(m, "REFUSED", named, r); refused += 1
     else:
         verdict(m, "ERROR", f"exit {r.returncode}, without \"{want}\" but with {lines[:3] or tail(r)}", r); errors += 1
+still_ours()
 same_sources()   # each mutation was made in a new copy
 write_results()
 print(f"planted: {refused} refused, {accepted} accepted, {skipped} skipped" + (f", {errors} errors" if errors else ""))

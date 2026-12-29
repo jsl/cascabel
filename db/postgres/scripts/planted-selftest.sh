@@ -22,6 +22,8 @@
 #   6. OUT with a newline in its path                      -> exit 2, and nothing is written, beside it neither
 #   7. an empty list, one that is not JSON, or one of which every mutation is skipped, with the results of an earlier
 #      run in OUT                                         -> exit 2, and those results are gone
+#   8. another folder takes the place of the work folder, or of the copy of the sources in it, before planted.sh opens it,
+#      during a build or a check, or at the end           -> exit 2, and that folder is as it was
 # Prints `planted-selftest: N cases, 0 failed`; exits 1 on any failed case.
 #
 #   db/postgres/scripts/planted-selftest.sh [OUT]   (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/db/db_postgres/planted-selftest)
@@ -175,6 +177,7 @@ case_ does-not-compile 2 "INVALID" "$broken" PG_TLS_BASE= PG_TLS_PKI= CASCABEL_P
 no_compiler
 # env before a path with = would print all settings of the caller.
 cases=$((cases + 1)); status=0; mkdir -p "$out/x=1/db" "$out/x=1/tools"; cp -r "$here" "$out/x=1/db/"; cp -r "$here/../../tools/evidence" "$out/x=1/tools/"
+mkdir "$out/x=1/tls"; cp -r "$here/../../tls/scripts" "$out/x=1/tls/"
 text=$(PLANTED_SENTINEL=setting-of-the-caller bash "$out/x=1/db/postgres/scripts/planted-selftest.sh" "$out/x=1/out" inner 2>&1) || status=$?
 if [ $status = 0 ] && ! grep -aq setting-of-the-caller <<<"$text"; then echo "ok   a case with = in all paths: passed, and no setting printed"
 else echo "FAIL a case with = in all paths: exit $status, or a setting was printed"; failed=$((failed + 1)); fi
@@ -195,6 +198,52 @@ for edit in "" "$out/edited/db/postgres/src/new.rt"; do
     if [ "$got" = "$want" ] && { [ -z "$edit" ] || grep -q "a source changed during this run" "$out/edited.out"; }; then echo "ok   edited${edit:+ during the run}: exit $status"
     else echo "FAIL edited${edit:+ during the run}: exit and results $got, wanted $want"; sed 's/^/     /' "$out/edited.out" | tail -5; failed=$((failed + 1)); fi
 done
+# 8. Another folder takes the place of the work folder (PART is empty) or of the copy in it (PART=/src-copy), at one moment.
+# These programs stand in for the compiler, mktemp and python3, so no compiler decides what happens to that folder.
+mkdir "$out/stand-ins" "$out/theirs" "$out/theirs/src"; echo theirs > "$out/theirs/src/lib.rt"; echo theirs > "$out/theirs/keep"
+cat > "$out/exchange" <<'EOF'
+exchange() {   # MOMENT
+    [ "$1" = "$MOMENT" ] || return 0
+    local at=("$TO"/planted.*); at=${at[0]}$PART
+    [ ! -e "$at" ] || mv "$at" "$TO.moved"
+    cp -r "$THEIRS" "$at"; printf %s "$at" > "$TO.at"
+}
+EOF
+cat > "$out/stand-ins/compiler" <<'EOF'
+#!/usr/bin/env bash
+# The first program passes, the second prints a FAIL line.
+. "$EXCHANGE"
+while [ $# -gt 0 ]; do [ "$1" != --output ] || output=$2; shift; done
+if [ -e "$TO.built" ]; then n=2; else n=1; : > "$TO.built"; fi
+exchange build$n
+if [ $n = 1 ]; then printf '%s\n' '#!/bin/sh' 'echo passed' > "$output"
+else printf '%s\n' '#!/usr/bin/env bash' '. "$EXCHANGE"; exchange check; echo "FAIL stand-in"; exit 1' > "$output"; fi
+chmod +x "$output"
+EOF
+printf '%s\n' '#!/usr/bin/env bash' '. "$EXCHANGE"; "$MKTEMP" "$@"; status=$?; exchange made; exit $status' > "$out/stand-ins/mktemp"
+printf '%s\n' '#!/usr/bin/env bash' '. "$EXCHANGE"; "$PYTHON" "$@"; status=$?; exchange end; exit $status' > "$out/stand-ins/python3"
+chmod +x "$out/stand-ins/"*
+printf '[%s, "refused_by": "stand-in"}]\n' "${noop%\}}" > "$out/exchanged.json"
+exchanged() {   # MOMENT PART WANT_STATUS WANT_TEXT
+    local name=exchanged-$1${2:+-copy} status=0 at=; cases=$((cases + 1))
+    MOMENT=$1 PART=$2 TO=$out/$name THEIRS=$out/theirs EXCHANGE=$out/exchange MKTEMP=$(command -v mktemp) PYTHON=$(command -v python3) PATH=$out/stand-ins:$PATH \
+        RATTLE=$out/stand-ins/compiler PLANTED_FILE=$out/exchanged.json PG_TLS_BASE= PG_TLS_PKI= CASCABEL_PG_HOST= bash "$here/scripts/planted.sh" "$out/$name" > "$out/$name.out" 2>&1 || status=$?
+    [ ! -e "$out/$name.at" ] || at=$(cat "$out/$name.at")
+    if [ $status = "$3" ] && grep -aqF "$4" "$out/$name.out" && case $1 in
+            never) [ -z "$at" ] && holds "$out/$name" planted-results.json ;;   # the work folder is gone
+            *) [ -n "$at" ] && diff -r "$out/theirs" "$at" > /dev/null ;;
+        esac && case $1 in
+            never|end) ;;   # counted before the exchange
+            *) ! grep -aq '^planted: 1 refused' "$out/$name.out" && { [ "$1" = made ] || cmp -s "$out/$name/planted-results.json" <(printf '[]'); } ;;
+        esac
+    then echo "ok   $name: exit $status"
+    else echo "FAIL $name: exit $status, wanted $3 and '$4', or the other folder was changed:"; { diff -r "$out/theirs" "$at" 2>&1 || true; } | sed 's/^/     /'
+        sed 's/^/     /' "$out/$name.out" | tail -5; failed=$((failed + 1)); fi
+}
+exchanged never "" 0 "planted: 1 refused, 0 accepted, 0 skipped"
+exchanged made "" 2 "was replaced before it was opened"
+for moment in build1 build2 check; do for part in "" /src-copy; do exchanged $moment "$part" 2 "is no longer the folder that this run made"; done; done
+for part in "" /src-copy; do exchanged end "$part" 2 "planted: not removed: "; done
 # pg_check that refuses the server has not tested the planted bug, so it must not count as refused.
 if [ -n "${CASCABEL_PG_HOST:-}" ] && [ -n "${CASCABEL_PG_PASSWORD:-}" ]; then
     moved='{"name": "another server", "live": true, "file": "tests/pool_checks.rs", "old": "DATABASE: &str = \"cascabel_disposable\"", "new": "DATABASE: &str = \"elsewhere\""}'
