@@ -17,8 +17,8 @@
 //! caller already opened (a job committing its tenant rows with its own record, a request
 //! enqueueing a job with its tenant rows); `scoped_transaction` is built on it.
 //!
-//! The work may abort with the app's own error `E: TxError` (`From<DbError>`); any `Err` rolls
-//! the transaction back. Rust dialect: the rule is proved, this loop over it is tested
+//! The work may abort with the app's own error `E: TxError` (`From<DbError>`); any `Err` it
+//! returns rolls the transaction back. Rust dialect: the rule is proved, this loop over it is tested
 //! (scope/tests/scoped.rs, on the in-memory backend and real SQLite).
 
 use std::sync::Arc;
@@ -508,7 +508,7 @@ impl<'t, 'a, C: Connection> ScopedTx<'t, 'a, C> {
     /// view gives no way back to it (no accessor; `scope/broken/within_reach_raw_tx.rs`), and it
     /// cannot outlive the borrow (`scope/broken/within_view_escapes.rs`). It has no commit:
     /// whoever opened `tx` commits or rolls back when their closure returns, and an `Err`
-    /// returned through the view's methods rolls the whole transaction back the same way.
+    /// of the view's methods that the closure returns rolls the whole transaction back the same way.
     /// Statements the opener ran on `tx` before or after the view are its own business: they
     /// are not scoped.
     pub fn within(tx: &'t mut WriteTx<'a, C>, tenancy: &'t Tenancy, key: &TenantKey) -> ScopedTx<'t, 'a, C> {
@@ -674,7 +674,7 @@ impl<'t, 'a, C: Connection> ScopedRead<'t, 'a, C> {
 }
 
 /// Runs `work` in one write transaction scoped to `key`'s tenant. Needs `&mut Db` (the write
-/// capability). Any `Err` rolls back; `Busy` is retried, so `work` must be re-runnable.
+/// capability). Any `Err` of `work` rolls back; `Busy` is retried, so `work` must be re-runnable.
 pub fn scoped_transaction<B, R, E, F>(db: &mut Db<B>, tenancy: &Arc<Tenancy>, key: &TenantKey, work: F) -> Result<R, E>
 where
     B: Backend,

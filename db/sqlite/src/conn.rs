@@ -467,8 +467,9 @@ impl SqliteConn {
     }
 
     /// Is SQLite in a transaction? BEGIN inside one is an error that changes nothing. If it succeeds,
-    /// the transaction was gone (a table or a trigger that another program made can say ROLLBACK), and
-    /// the caller ends the new one with `give_up`. Any other answer counts as no.
+    /// the transaction was gone (a table or a trigger that another program made can say ROLLBACK, and
+    /// SQLite 3.55.0 rolls back when a statement writes one row that is too big in all and keeps no
+    /// statement journal), and the caller ends the new one with `give_up`. Any other answer counts as no.
     fn still_open(&mut self) -> bool {
         says_open(&self.fixed(&Schema::empty(), "BEGIN"))
     }

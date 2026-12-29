@@ -55,7 +55,8 @@ types do not catch it (docs/concurrency.md §7). Never call `Db::open` outside s
 A transaction over several rows or entities of one account is `scoped_transaction(&mut
 app.db, &app.tenancy, &TenantKey::of(&allowed.tenant()), |tx| ..)`, with every tenant entity
 marked `owned_by(..)`; never hand-write `account = ?` filters on a raw transaction. To abort
-with your own error, give it `From<DbError>` and `TxError` and return it: any `Err` rolls back.
+with your own error, give it `From<DbError>` and `TxError` and return it: any `Err` that
+the closure returns rolls back.
 
 ## 3. What a person reviews
 

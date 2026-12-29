@@ -157,7 +157,9 @@ let workers = registry.start_workers(db.split(), jobs, state, WorkerConfig::new(
   store rules that leave `begin`, `commit` and `rollback` to the pool. It also needs that the backend's failed
   commit wrote nothing if the session still works, that it returns `Busy` only when nothing was committed, and that
   its `Connection::is_broken` reports a lost session: without that, a session lost during the commit looks like a
-  refused commit. Two exceptions, where the outcome is
+  refused commit. If `work` goes on after a failed statement that lost the transaction
+  (`db/query/src/backend.rs`), the completion is refused like every later statement, so this too is `Err` with
+  nothing written. Two exceptions, where the outcome is
   unknown: the session was lost during the commit (`StoreFailed`), or the pool closed before it answered
   (`Closed`). If the commit took effect, a decision about the claim is refused, because the job is done. A claim that
   is not this job's, a second completion, and a `CommittedNotification` job are refused
@@ -189,7 +191,9 @@ let workers = registry.start_workers(db.split(), jobs, state, WorkerConfig::new(
   refusal of your own.
 
   Every run counts against `max_attempts`. Only a backend that implements `Connection::is_broken`
-  (PostgreSQL) reports a lost session, so on SQLite an `Io` is always the last row. The body can
+  (PostgreSQL) reports a lost session, so on SQLite an `Io` is always the last row. PostgreSQL's driver closes the
+  session itself when the server answers the commit with an error that leaves the outcome open (such as SQLSTATE
+  40003), so that is the first row. The body can
   run more than once. Its rows are written once, but anything else it does (mail, HTTP) can repeat.
 - `cx.transaction(work)` checks the lease inside the transaction and commits only the work;
   the completion is a second commit by the worker (at least once).

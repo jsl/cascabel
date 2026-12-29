@@ -91,7 +91,7 @@ let title = db.read(move |tx| Ok(tx.get(NOTE, id)?.and_then(Note::from_row).map(
 let ticket = db.submit_read(|tx| tx.count(NOTE, Filter::All));   // non-blocking; ticket.wait()
 let reports = db.reader();                              // read-only, Clone: for code that only reads
 let worker_db = db.split();                             // a second write handle, e.g. for a jobs worker
-// Abort with the app's own error: E: From<DbError> + TxError; any Err rolls back, Busy retried.
+// Abort with the app's own error: E: From<DbError> + TxError; any Err returned here rolls back, Busy retried.
 let r: Result<i64, AppError> = db.transaction_with(|tx| { /* ..; */ Err(AppError::Locked) });
 ```
 
@@ -186,7 +186,10 @@ cannot downcast to `Db<B>` for a generic `B`), so it is left for the jobs owners
   the job that failed: see [runtime/README.md](runtime/README.md).
 - `transaction(f)`: `begin(Write)` (BEGIN IMMEDIATE, so contention shows at begin) → `f` →
   store rules → `commit`. On `Busy`: roll back, exponential backoff, rerun `f`. Any other error,
-  including a failed store rule, rolls back and is returned.
+  including a failed store rule, rolls back and is returned; if a PostgreSQL session is lost during
+  `commit`, the outcome is unknown. A failed statement can lose the transaction: if `f` goes
+  on after it and returns `Ok`, the result is still an error and nothing is stored
+  ([DESIGN.md](DESIGN.md) 5.4).
 - `read(f)`: one snapshot (WAL), always rolled back; readers never wait for the writer.
 - `submit_*` returns a `Ticket` (a one-shot join handle) and blocks while the queue is full;
   `try_submit_*` fails fast with `QueueFull`. `shutdown` drains queued jobs and joins the workers;
