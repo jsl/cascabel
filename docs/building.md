@@ -12,7 +12,9 @@ in `db/`.
 - x86-64 Linux.
 - A bootstrapped [Rattle](https://github.com/anthropics/rattle) checkout at the
   commit pinned in `MODULE.bazel`. The compiler, `build/rattle`, is produced by
-  Rattle's bootstrap (hours, several GB) and is not in git.
+  Rattle's bootstrap (hours, several GB) and is not in git. The
+  [quickstart](quickstart.md#the-compiler-you-downloaded) shows how to use a
+  third party's prebuilt compiler instead, and what is known about it.
 - `bazel` (9.3.1) and `node` on `PATH`. Node runs the JavaScript checks; they
   are skipped without it.
 - Python 3.11 or later, a C compiler and, for script builds that use SQLite, the system
