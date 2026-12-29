@@ -18,9 +18,18 @@ build() {
 }
 build link/routes/tests/main.rs
 "$OUT/route_check"
+# As in tools/agent/check: one error, whose text has every `// expect:` line of the demo.
+want=$(sed -n 's|^// expect: *||p' link/routes/broken/forge.rs)
+[ -n "$want" ] || { echo "forge.rs has no // expect: line" >&2; exit 1; }
 if build link/routes/broken/forge.rs >"$OUT/forge.log" 2>&1; then
     echo "forged Linked accepted" >&2
     exit 1
 fi
-grep -F 'has no visible field' "$OUT/forge.log"
-grep -Fxq 'found 1 error' "$OUT/forge.log"
+while IFS= read -r text; do
+    if ! grep -Fq -- "$text" "$OUT/forge.log" || ! grep -Fxq 'found 1 error' "$OUT/forge.log"; then
+        echo "forge.rs: expected one error with: $text" >&2
+        cat "$OUT/forge.log" >&2
+        exit 1
+    fi
+done <<< "$want"
+echo "forge.rs refused as expected"

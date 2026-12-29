@@ -55,8 +55,11 @@ cc imports.o "$root/db/sqlite/c/cascabel_sqlite.c" "${LIBSQLITE3:-/usr/lib/x86_6
 chmod +x command_check
 ./command_check
 
+# As in tools/agent/check: one error, whose text has every `// expect:` line of the demo.
 refuse() {
-    local file=$1 message=$2 dep
+    local file=$1 want text dep
+    want=$(sed -n 's|^// expect: *||p' "$here/broken/$file")
+    [ -n "$want" ] || { echo "$file has no // expect: line" >&2; exit 1; }
     local args=()
     for dep in "${deps[@]}"; do
         args+=(--interface "$dep.rti" --codegen-interface "$dep.rtc")
@@ -66,14 +69,17 @@ refuse() {
         echo "Rattle accepted $file" >&2
         exit 1
     fi
-    if ! grep -Fq "$message" "$file.log" || ! grep -Fxq 'found 1 error' "$file.log"; then
-        cat "$file.log" >&2
-        exit 1
-    fi
+    while IFS= read -r text; do
+        if ! grep -Fq -- "$text" "$file.log" || ! grep -Fxq 'found 1 error' "$file.log"; then
+            echo "$file: expected one error with: $text" >&2
+            cat "$file.log" >&2
+            exit 1
+        fi
+    done <<< "$want"
     echo "$file refused as expected"
 }
-refuse read_insert.rs 'has no method `insert` in scope'
-refuse shared_command.rs "this place can't be borrowed as mutable"
+refuse read_insert.rs
+refuse shared_command.rs
 cd "$root"
 # Only this invocation's generated artifacts, after every check passed.
 rm -rf -- "$work"
