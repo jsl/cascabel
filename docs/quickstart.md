@@ -42,8 +42,8 @@ mkdir cascabel-quickstart && cd cascabel-quickstart
 
 <!-- check: packages -->
 ```sh
-sudo apt-get update
-sudo apt-get install -y --no-install-recommends ca-certificates curl git
+sudo apt-get update &&
+  sudo apt-get install -y --no-install-recommends ca-certificates curl git
 ```
 
 **2. Fetch Rattle at the commit Cascabel pins in `MODULE.bazel`.** The build
@@ -56,9 +56,9 @@ git -C rattle fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496
 git -C rattle checkout -q --detach 3237c1496bb7566637d2bacf51c67d8c984d4e56
 ```
 
-**3. Download the compiler and check its hash.** It becomes executable only if
-the hash matches; look for `rattle/rattle/build/rattle: OK`. If it does not
-match, delete the file and stop. The file is a third party's build. Read
+**3. Download the compiler and check its hash.** Look for
+`rattle/rattle/build/rattle: OK`. If the hash does not match, the file is
+removed; stop. The file is a third party's build. Read
 [where it comes from and what the hash does not show](#the-compiler-you-downloaded)
 before you run it.
 
@@ -68,17 +68,20 @@ mkdir -p rattle/rattle/build
 rm -f rattle/rattle/build/rattle
 curl --proto '=https' -fL -o rattle/rattle/build/rattle https://github.com/jtrefry/rattle-framework-api/releases/download/rattle-3237c14/rattle
 echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/rattle/build/rattle" | sha256sum -c &&
-  chmod +x rattle/rattle/build/rattle
+  chmod +x rattle/rattle/build/rattle ||
+  { rm -f rattle/rattle/build/rattle; false; }
 ```
 
 **4. Get Cascabel and point it at the compiler.** The tag checks out a
 detached commit. Create a branch before committing application changes. This
-checkout contains an older quickstart page; keep following this one.
+checkout contains an older quickstart page; keep following this one. `unset`
+is there because the build would prefer a compiler already named in `RATTLE`.
 
 <!-- check: cascabel -->
 ```sh
 git clone --branch v0.2.2 --depth 1 https://github.com/jsl/cascabel.git
 cd cascabel
+unset RATTLE
 export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"
 ```
 

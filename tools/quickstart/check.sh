@@ -13,6 +13,8 @@
 # Three things differ from typing the commands. Root without sudo runs `sudo COMMAND` as
 # COMMAND. The `serve` block runs in the background, as the page's first terminal does.
 # The `request` block's output must contain "Hello, world!".
+# Before any step, the script exits 2 unless the page ends its compiler step with the hash
+# check, in the form below; after that step it computes the file's hash itself.
 # No proof is checked: the page's verified build is not one of these steps.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -35,6 +37,16 @@ for name in $names; do
 done
 pin=$(sed -n 's/^ *commit = "\([0-9a-f]\{40\}\)".*/\1/p' "$root/MODULE.bazel")
 [[ -n $pin && $(block rattle) == *"$pin"* ]] || { echo "check: the page does not fetch the Rattle commit in MODULE.bazel" >&2; exit 2; }
+
+# The compiler step must end with these lines, and must not call chmod before them.
+compiler=rattle/rattle/build/rattle
+hash=$(block compiler | sed -n 's/^echo "\([0-9a-f]\{64\}\)  .*/\1/p')
+checked="echo \"$hash  $compiler\" | sha256sum -c &&
+  chmod +x $compiler ||
+  { rm -f $compiler; false; }"
+download=$(block compiler)
+[[ -n $hash && $download == *$'\n'"$checked" && ${download%"$checked"} != *chmod* ]] || {
+    echo "check: the page does not check the compiler's SHA-256 before chmod, or does not remove a wrong file" >&2; exit 2; }
 
 if [ "$(id -u)" = 0 ] && ! command -v sudo > /dev/null; then sudo() { "$@"; }; fi
 dir=${1:-$(mktemp -d)}
@@ -76,6 +88,10 @@ for step in $names; do
             echo "$answer"
             kill -0 "$server" 2> /dev/null || { echo "check: the server stopped; another program answered" >&2; exit 1; }
             [[ $answer == *"Hello, world!"* ]] || { echo "check: no greeting in the page" >&2; exit 1; } ;;
+        compiler)
+            eval "$commands"
+            # `command`: not a function that the page could define.
+            [ "$(command sha256sum < "$compiler")" = "$hash  -" ] || { echo "check: the compiler does not have the page's hash" >&2; exit 1; } ;;
         *) eval "$commands" ;;
     esac
     echo "== $step: ok, $((SECONDS - begin)) s"
