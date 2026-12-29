@@ -1,0 +1,106 @@
+INFO: Invocation ID: 97831ec4-c8e4-49ca-9fad-20513cf74e52
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-1eo57a_i/civil:cascabel_civil (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-1eo57a_i/civil:cascabel_civil (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-1eo57a_i/civil:cascabel_civil (1 packages loaded, 15 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-1eo57a_i/civil:cascabel_civil; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-1eo57a_i/civil/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-1eo57a_i/civil:cascabel_civil failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-1eo57a_i/civil:cascabel_civil) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_civil --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-1eo57a_i/civil/cascabel_civil.theorem --threads 12 ... (remaining 116 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega` can't prove `in_range`: known.day_number.result ≤ 3652057
+  --> build/agent-planted/run-1eo57a_i/civil/proofs/Dates.antt:26:3
+   |
+26 |   omega (le, known.day_number.ensures.value)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    possible counterexample: known.day_number.result = 3652058, days_in_years 1 (known.args.year - 1) = 3652058, days_in_months known.args.year (known.args.month - 1) = 0, known.args.day = 1, known.args.day - 1 = 0, known.days_in_month.result = 1, days_in_month known.args.year known.args.month = 1
+    to prove it by hand, fill the field `in_range`
+
+error: `omega` can't prove `in_range`: known.day_number.result ≤ 3652057
+  --> build/agent-planted/run-1eo57a_i/civil/proofs/Dates.antt:43:3
+   |
+43 |   omega (le, known.day_number.ensures.value)
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    possible counterexample: known.day_number.result = 3652058, days_in_years 1 (known.year.result - 1) = 3652058, days_in_months known.year.result (known.month.result - 1) = 0, known.if-day-last.d = 1, known.if-day-last.d - 1 = 0, known.days_in_month-last.result = 28, days_in_month known.year.result known.month.result = 28, known.args.day = 1
+    to prove it by hand, fill the field `in_range`
+
+error: `date-impl-Date-from_day_number` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-1eo57a_i/civil/src/date.rt:184:5
+    |
+184 |     pub fn from_day_number(days: u32) -> Option<Date>
+    |     ^
+      this-call : ThisCall
+      args : { days : ℕ; }
+      ranges : { days : args.days < (2 ^ 32); }
+      if-days-gt3652058 : { is : 3652058 < args.days; }
+      -- no longer known: if-days-gt3652058
+      if-days-gt3652058 : { is : args.days ≤ 3652058; }
+    goal invariant_of-result, line 191 : date-Date-invariant-Date-as-written args.days
+      -- the invariant of `Date` is ⟦in_range : days ≤ 3652057⟧
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.◌≤◌ known.args.days 3652057`, at `known.args.days` = `3652058`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_civil.crate.needs use date-impl-Date-from_day_number-invariant_of-result-goal
+      pub date-impl-Date-from_day_number-invariant_of-result {𝓁} : date-impl-Date-from_day_number-invariant_of-result-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      date-impl-Date-from_day_number-invariant_of-result known = grind_qf
+
+error: `date-impl-Date-max` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-1eo57a_i/civil/src/date.rt:204:5
+    |
+204 |     pub fn max() -> Date
+    |     ^
+      this-call : ThisCall
+    goal invariant_of-result, line 207 : date-Date-invariant-Date-as-written 3652058
+      -- the invariant of `Date` is ⟦in_range : days ≤ 3652057⟧
+      -- change the statement, or bring in a hypothesis that makes it hold — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.◌≤◌ 3652058 3652057`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_civil.crate.needs use date-impl-Date-max-invariant_of-result-goal
+      pub date-impl-Date-max-invariant_of-result {𝓁} : date-impl-Date-max-invariant_of-result-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      date-impl-Date-max-invariant_of-result known = grind_qf
+
+error: `date-impl-Date-add_days` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-1eo57a_i/civil/src/date.rt:271:5
+    |
+271 |     pub fn add_days(self, n: u32) -> Option<Date>
+    |     ^
+      this-call : ThisCall
+      args : { self : date-Date-Value; n : ℕ; }
+      ranges : { n : args.n < (2 ^ 32); }
+      fields_of-self : { days : ℕ; is : args.self ≡ date-Date-make-Date fields_of-self.days; }
+      ranges-fields_of-self : { self-days : fields_of-self.days < (2 ^ 32); }
+      invariant_of-self : date-Date-invariant-Date-as-written fields_of-self.days
+      if-n-days : { is : (3652058 - fields_of-self.days) < args.n; }
+      -- no longer known: if-n-days
+      if-n-days : { is : args.n ≤ (3652058 - fields_of-self.days); }
+    goal invariant_of-result, line 278 : date-Date-invariant-Date-as-written (fields_of-self.days + args.n)
+      -- the invariant of `Date` is ⟦in_range : days ≤ 3652057⟧
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.◌≤◌ (Prim.Native.Nat.◌+◌ known.fields_of-self.days known.args.n) 3652057`, at `known.fields_of-self.days`
+      -- = `3652057`, `known.args.n` = `1`, `Prim.Native.Nat.◌-◌ 3652058 known.fields_of-self.days` = `1`, `known.args.self` = `3652057`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_civil.crate.needs use date-impl-Date-add_days-invariant_of-result-goal
+      pub date-impl-Date-add_days-invariant_of-result {𝓁} : date-impl-Date-add_days-invariant_of-result-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      date-impl-Date-add_days-invariant_of-result known = grind_qf
+
+found 5 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-1eo57a_i/civil:cascabel_civil failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 8.735s, Critical Path: 8.64s
+INFO: 8 processes: 1 disk cache hit, 2 internal, 5 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

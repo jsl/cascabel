@@ -1,0 +1,26 @@
+INFO: Invocation ID: a15c3a55-3af0-4d22-b5cc-00af09ec5f9a
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-9u0be4tf/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-9u0be4tf/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega` can't prove `product`: side a1 a2 a3 a4 a5 a6 a7 a8 a9 * side b1 b2 b3 b4 b5 b6 b7 b8 b9 ≡ a1 * side b1 b2 b3 b4 b5 b6 b7 b8 b9 + side_rest a1 a2 a3 a4 a5 a6 a7 a8 a9 * side b1 b2 b3 b4 b5 b6 b7 b8 b9
+   --> build/agent-planted/run-9u0be4tf/ratelimit/proofs/Trace.antt:222:66
+    |
+222 | side-mul a1 a2 a3 a4 a5 a6 a7 a8 a9 b1 b2 b3 b4 b5 b6 b7 b8 b9 = omega
+    |                                                                  ^^^^^
+    possible counterexample: side a1 a2 a3 a4 a5 a6 a7 a8 a9 * side b1 b2 b3 b4 b5 b6 b7 b8 b9 = 1
+    to prove it by hand, fill the field `product`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.924s, Critical Path: 1.69s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,28 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs (1 packages loaded, 8 targets configured).
+[7 / 9] [Prepa] Checking the theorem of //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs
+[7 / 9] Checking the theorem of //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs; 1s linux-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-fu5reuia/jobs/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_jobs --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-fu5reuia/jobs/cascabel_jobs.theorem --threads 12 ... (remaining 114 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `0 < known.digits.k`, but this has type `Unequal {𝓁} (Natural {𝓁}) known.digits.k 0`
+  --> build/agent-planted/run-fu5reuia/jobs/proofs/Answers.antt:51:26
+   |
+51 |     let hk_pos : 0 < k = known.digits-test.is in
+   |                          ^^^^^^^^^^^^^^^^^^^^
+      computed as far as they go, the two types are `1 ≤ known.digits.k` (expected) and `Path ℕ known.digits.k 0 → ⊥` (found)
+      this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`
+      (to paste this, add: from RattleTyping.Proofs.Citations use Natural; from RattleTyping.Scalars use Unequal)
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-fu5reuia/jobs:cascabel_jobs failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 8.413s, Critical Path: 8.23s
+INFO: 8 processes: 2 internal, 6 linux-sandbox.
+ERROR: Build did NOT complete successfully

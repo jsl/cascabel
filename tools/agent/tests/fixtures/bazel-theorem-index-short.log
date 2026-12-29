@@ -1,0 +1,25 @@
+INFO: Invocation ID: f131b145-fc25-4bd2-954a-3dde62fe93eb
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-venq_tkn/core:cascabel_core (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-venq_tkn/core:cascabel_core (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-venq_tkn/core:cascabel_core (1 packages loaded, 16 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-venq_tkn/core:cascabel_core; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-venq_tkn/core/BUILD.bazel:5:15: Checking the theorem of //build/agent-planted/run-venq_tkn/core:cascabel_core failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-venq_tkn/core:cascabel_core) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_core --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-venq_tkn/core/cascabel_core.theorem --threads 12 ... (remaining 132 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: this `Rattle.cascabel_core.specs.empty` lands at index `[]` (position 1) but the expected type `IsMarkup (60 ∷ [])` has `60 ∷ []` there — long terms are shown computed, as a hole's goal is
+    --> build/agent-planted/run-venq_tkn/core/proofs/Lib.antt:1465:58
+     |
+1465 |     record { markup = known.element_bytes.ensures.markup IsMarkup.empty }
+     |                                                          ^^^^^^^^^^^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-venq_tkn/core:cascabel_core failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 3.280s, Critical Path: 3.19s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

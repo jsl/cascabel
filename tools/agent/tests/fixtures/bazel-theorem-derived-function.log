@@ -1,0 +1,38 @@
+INFO: Invocation ID: 512cbd88-b8cb-485f-8f68-bd6c42e1c71b
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-j8h0mj27/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-j8h0mj27/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `RetryAfter-impl-Default-default` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-j8h0mj27/ratelimit/src/lib.rt:522:29
+    |
+522 | #[derive(Drop, Clone, Copy, Default)]
+    |                             ^
+      this-call : ThisCall
+      default : { result : ℕ; ensures : { value : ⟦is_default result⟧ where result = default.result; }; range : default.result < (2 ^ 64); }
+    goal invariant_of-result : RetryAfter-invariant-as-written { seconds = default.result; }
+      -- the invariant of `RetryAfter` is ⟦positive : 1 ≤ seconds⟧
+      -- change the statement, or bring in a hypothesis that rules out the values shown — `grind_qf`: the goal does not follow.
+      -- The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.◌≤◌ 1 known.default.result`, at `known.default.result` = `0`
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ratelimit.crate.needs use RetryAfter-impl-Default-default-invariant_of-result-goal
+      pub RetryAfter-impl-Default-default-invariant_of-result {𝓁} : RetryAfter-impl-Default-default-invariant_of-result-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      RetryAfter-impl-Default-default-invariant_of-result known = grind_qf
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.598s, Critical Path: 1.52s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

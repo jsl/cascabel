@@ -1,0 +1,24 @@
+INFO: Invocation ID: 800a0911-1163-4b49-91d0-dac08f512ab2
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit (1 packages loaded, 12 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-q6f14qih/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-q6f14qih/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: computed as far as they go, the two types are `Key` (expected) and `Unit {0}` (found): expected type `Key`, but this has type `⊤`
+   --> build/agent-planted/run-q6f14qih/ratelimit/proofs/Trace.antt:247:25
+    |
+247 | l-unit-use u k = l-unit u k
+    |                         ^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-q6f14qih/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.805s, Critical Path: 1.68s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

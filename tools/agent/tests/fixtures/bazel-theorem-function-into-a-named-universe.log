@@ -1,0 +1,25 @@
+INFO: Invocation ID: e50f353f-952f-4a6f-a0b4-79429ce99e2a
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit (1 packages loaded, 8 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit (1 packages loaded, 10 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-o72gt46p/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-o72gt46p/ratelimit/cascabel_ratelimit.theorem ... (remaining 122 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `State → U`, but this has type `Key → U`
+  --> build/agent-planted/run-o72gt46p/ratelimit/proofs/V.antt:13:19
+   |
+13 | c-preds k = preds pkey pst k
+   |                   ^^^^
+      (to paste this, add: from Rattle.cascabel_ratelimit.crate.proofs.Lemmas use U)
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-o72gt46p/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.259s, Critical Path: 1.18s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

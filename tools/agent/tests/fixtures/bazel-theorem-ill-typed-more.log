@@ -1,0 +1,63 @@
+INFO: Invocation ID: 7a596a3b-8d14-4ebb-9de0-01098a0cdf03
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Bool ↔ a ≡ 1`, but this has type `ℕ ↔ a ≡ 1`
+   --> build/probe/ratelimit/proofs/Trace.antt:231:31
+    |
+231 | u01-equivalence-of-data a h = h
+    |                               ^
+
+error: expected type `a ≡ b ↔ a ≡ 7`, but this has type `a ≡ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:234:41
+    |
+234 | u02-equation-for-an-equivalence a b h = h
+    |                                         ^
+      computed as far as they go, the two types are `(Path ℕ a b → Path ℕ a 7) × (Path ℕ a 7 → Path ℕ a b)` (expected) and `a ≡ b` (found)
+      this proves an equation, and none is wanted here
+
+error: expected type `n <ℤ pos 1`, but this has type `ℤ`
+   --> build/probe/ratelimit/proofs/Trace.antt:237:36
+    |
+237 | u03-integer-for-a-signed-bound n = n
+    |                                    ^
+
+error: expected type `May Admin n`, but this has type `May Guest n`
+   --> build/probe/ratelimit/proofs/Trace.antt:240:16
+    |
+240 | u04-role n h = h
+    |                ^
+
+error: expected type `Good None`, but this has type `Good (Some a)`
+   --> build/probe/ratelimit/proofs/Trace.antt:243:25
+    |
+243 | u05-some-for-none a h = h
+    |                         ^
+
+error: this `may` lands at index `Guest` (position 1) but the expected type `May Admin n` has `Admin` there
+   --> build/probe/ratelimit/proofs/Trace.antt:246:20
+    |
+246 | u06-role-index n = May.may Guest n
+    |                    ^^^^^^^^^^^^^^^
+
+error: `a + 2` ≟ `4`: does not hold (this comparison, made at this position, had to wait for a metavariable; it failed once that was solved, or when re-run at the end of the declaration; the two sides as the solver recorded them)
+   --> build/probe/ratelimit/proofs/Trace.antt:252:30
+    |
+252 | u07-waited a h = later _ 2 4 refl h
+    |                              ^^^^
+      the `_` at 252:24 was given its value when the text at 252:35–252:36 was checked
+
+found 7 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.314s, Critical Path: 1.04s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

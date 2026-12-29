@@ -1,0 +1,28 @@
+INFO: Invocation ID: 8b811b87-62c8-4c8f-b902-be09670422e3
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-28apdsig/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-28apdsig/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: this hole needs `a ≤ b + 1`
+   --> build/agent-planted/run-28apdsig/ratelimit/proofs/Trace.antt:238:12
+    |
+238 | u1 a b h = {! omega only !}
+    |            ^^^^^^^^^^^^^^^^
+    the term in it doesn't fit: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `a` = 2, `b` = 0. It read 0 hypotheses about numbers. A fact that it needs may stand in no hypothesis: hand it over in the list, `omega h`; `grind` with the same list may prove it: it also splits on the premise of a hypothesis, opens more records and compares products by their factors; list the hypothesis that the call needs, or take `only` out
+    a : ℕ
+    b : ℕ
+    h : a ≤ b
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-28apdsig/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.297s, Critical Path: 1.21s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

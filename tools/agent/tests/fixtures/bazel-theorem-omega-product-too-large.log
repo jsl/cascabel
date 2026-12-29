@@ -1,0 +1,28 @@
+INFO: Invocation ID: 5ec7eff1-f086-422a-8f68-7cd34f463fec
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-tsm0b7gs/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-tsm0b7gs/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `side a1 a2 a3 a4 a5 a6 a7 a8 a9 * side b1 b2 b3 b4 b5 b6 b7 b8 b9`
+   --> build/agent-planted/run-tsm0b7gs/ratelimit/proofs/Trace.antt:218:66
+    |
+218 | side-mul a1 a2 a3 a4 a5 a6 a7 a8 a9 b1 b2 b3 b4 b5 b6 b7 b8 b9 = omega
+    |                                                                  ^^^^^
+      = 1, and 0 for every other atom. These values may be no real counterexample: `omega` takes `side a1 a2 a3 a4 a5 a6 a7 a8 a9 * side b1 b2 b3 b4 b5 b6 b7 b8 b9`
+      for a number of its own, and may not know how it depends on `a1`. It read 0 hypotheses about numbers. A product that comes to more than 64 monomials was not multiplied out. If the goal turns on it, state what a part of it comes to as a lemma, and rewrite by that first. A fact that it needs may stand in no hypothesis: hand it over in the list, `omega h`
+      `grind` with the same list may prove it: it also splits on the premise of a hypothesis, opens more records and compares products by their factors
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.053s, Critical Path: 1.96s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,26 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/money:cascabel_money (1 packages loaded, 19 targets configured).
+[5 / 9] Checking the contracts of //build/probe/money:cascabel_money; 1s linux-sandbox ... (2 actions, 1 running)
+[7 / 9] Checking the theorem of //build/probe/money:cascabel_money; 1s linux-sandbox
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Checking the theorem of //build/probe/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_money --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: prove a part of the goal as a lemma of its own, with fewer hypotheses in reach
+  --> build/probe/money/proofs/Answers.antt:48:55
+   |
+48 |     let sign : part.neg ≡ (neg && ltb 0 part.minor) = grind only (made) steps 1 in
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+      `grind` stopped at its own limit of 1 steps (`steps n` at the end of a call of `grind` sets it, up to 12800000), so the goal may hold
+
+found 1 error
+INFO: Found 1 target...
+Target //build/probe/money:cascabel_money failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 7.971s, Critical Path: 7.82s
+INFO: 8 processes: 2 internal, 6 linux-sandbox.
+ERROR: Build did NOT complete successfully

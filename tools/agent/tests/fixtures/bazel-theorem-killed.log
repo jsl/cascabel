@@ -1,0 +1,17 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/money:cascabel_money (1 packages loaded, 19 targets configured).
+[5 / 9] Checking the contracts of //build/probe/money:cascabel_money; 1s linux-sandbox ... (2 actions, 1 running)
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Checking the theorem of //build/probe/money:cascabel_money failed: (Killed): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_money --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+INFO: Found 1 target...
+Target //build/probe/money:cascabel_money failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 3.010s, Critical Path: 2.86s
+INFO: 7 processes: 1 action cache hit, 2 internal, 5 linux-sandbox.
+ERROR: Build did NOT complete successfully

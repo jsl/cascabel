@@ -138,7 +138,7 @@
       "required": ["name", "line", "statement", "advice", "counterexample"],
       "properties": {
         "name": {"type": "string"},
-        "line": {"type": "integer"},
+        "line": {"type": ["integer", "null"]},
         "statement": {"type": "string"},
         "advice": {"type": ["string", "null"]},
         "counterexample": {"type": "boolean"}

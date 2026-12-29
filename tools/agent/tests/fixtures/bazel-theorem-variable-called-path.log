@@ -1,0 +1,26 @@
+INFO: Invocation ID: 97e084da-3559-42ee-affa-2e32d7285973
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit (1 packages loaded, 10 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-pofuycas/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-pofuycas/ratelimit/cascabel_ratelimit.theorem ... (remaining 122 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `Path 1 2 3`
+ --> build/agent-planted/run-pofuycas/ratelimit/proofs/V.antt:7:22
+  |
+7 | q Path x k = p3 Path x k
+  |                      ^
+
+found 1 error
+INFO: Found 1 target...
+[9 / 9] no actions running
+Target //build/agent-planted/run-pofuycas/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 4.294s, Critical Path: 3.74s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

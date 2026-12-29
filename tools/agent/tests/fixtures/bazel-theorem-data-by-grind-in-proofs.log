@@ -1,0 +1,24 @@
+INFO: Invocation ID: 78c5d8d7-fd34-434d-b8f2-bbf7ab709b78
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-jjs37z16/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-jjs37z16/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `Ticket 3`; change the statement, or bring in a hypothesis that makes it hold
+  --> build/agent-planted/run-jjs37z16/ratelimit/proofs/Trace.antt:26:12
+   |
+26 | ticket n = grind
+   |            ^^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-jjs37z16/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.091s, Critical Path: 1.02s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

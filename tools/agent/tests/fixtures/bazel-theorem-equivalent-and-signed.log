@@ -1,0 +1,56 @@
+INFO: Invocation ID: d3566836-2fdd-49e8-b739-fe4c3be20b97
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `a ≡ b ↔ a ≡ 7`, but this has type `a ≡ b ↔ a ≡ c`
+   --> build/probe/ratelimit/proofs/Trace.antt:221:26
+    |
+221 | s01-equivalent a b c h = h
+    |                          ^
+
+error: as printed, the two types differ only where one has `zs` (expected), right after `length (xs ++ ys ++ zs ++ xs ++ ys ++ zs) ≡ 0 ↔ length (xs ++`, and the other has `ys` (found)
+   --> build/probe/ratelimit/proofs/Trace.antt:224:34
+    |
+224 | s02-equivalent-long xs ys zs h = h
+    |                                  ^
+      expected type `length (xs ++ ys ++ zs ++ xs ++ ys ++ zs) ≡ 0 ↔ length (xs ++ zs) ≡ 0`, but this has type `length (xs ++ ys ++ zs ++ xs ++ ys ++ zs) ≡ 0 ↔ length (xs ++ ys) ≡ 0`
+      `xs ++ ys` computes no further: `◌++◌` matches on `xs`
+
+error: expected type `a ≤ 1 → a ≡ b ↔ a ≡ 7`, but this has type `a ≤ 1 → a ≡ b ↔ a ≡ c`
+   --> build/probe/ratelimit/proofs/Trace.antt:227:44
+    |
+227 | s03-equivalent-under-a-condition a b c h = h
+    |                                            ^
+
+error: expected type `a ≡ b ↔ a ≡ 7`, but this has type `a ≡ b ↔ a ≡ c`
+   --> build/probe/ratelimit/proofs/Trace.antt:230:44
+    |
+230 | s04-equivalent-in-a-pair a b c h = (omega, h)
+    |                                            ^
+
+error: expected type `n <ℤ pos 0`, but this has type `n <ℤ pos 1`
+   --> build/probe/ratelimit/proofs/Trace.antt:233:24
+    |
+233 | s05-signed-bound n h = h
+    |                        ^
+
+error: expected type `n ≤ℤ pos 0`, but this has type `n ≤ℤ pos 1`
+   --> build/probe/ratelimit/proofs/Trace.antt:236:26
+    |
+236 | s06-signed-at-most n h = h
+    |                          ^
+
+found 6 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.205s, Critical Path: 1.10s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,185 @@
+INFO: Invocation ID: 9c098d64-18ae-46a6-ac8a-2eb74a4efbfb
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 111 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega` does not read the goal: it is the data type `List`. The goal is `List ℕ`. `omega` proves `a ≤ b`, `a < b`, `a ≡ b` and `a ≢ b` between native numbers (`Prim.Native.Nat`), `¬ (a ≤ b)` and `¬ (a < b)`, `⊥`, what a listed rule makes of one of these (`lt→ltb : (m n : ℕ) → m < n → T (ltb m n)`), a record, a pair or a function whose every part is one of these, and a `⊎` of which a side holds
+   --> build/probe/ratelimit/specs/Lib.antt:180:14
+    |
+180 | d02_list n = omega
+    |              ^^^^^
+
+error: `search`: no proof of `List ℕ` was found. A deeper search would find nothing either. No hypothesis fits the goal as it stands
+   --> build/probe/ratelimit/specs/Lib.antt:183:14
+    |
+183 | d03_list n = search
+    |              ^^^^^^
+      what is tried: the hypotheses, which are the variables that can be written where the call stands, applied backward; their fields; then congruence closure. antt's docs/primer-tactics.md has the order and the bounds, under `search L`. No lemma is tried, because this `search` has no list: give it the lemmas that it may apply, `search (lemma₁, lemma₂)`, or apply one by hand
+
+error: `cc` proves a path `a ≡ b` whose two ends have one type, and the goal `List ℕ` is not one. It would follow if the equations made two constructors equal. To use a hypothesis `h : a ≢ b`, write `h cc` at `⊥`, `λ e. h cc` at a function into `⊥`, or else `absurd (h cc)`. `cc` looked for a path from `Unit` to the goal: `cc`: the equations do not join `Unit {0}` to `List ℕ`, by congruence, computation and the laws of constructors; there is no equation: no list, and no hypothesis that the text can name is a path with its ends determined. `cc` uses each equation as it stands. It looks for what a listed entry leaves open, and for no other instance of a lemma (`rw` and `simp` do). After an equation has been used it computes again only where a part has been joined to a constructor's application, a numeral, a record value or, if it is applied, a λ. Where two applications of constructors have been joined it takes the constructor for injective, or the two for apart
+   --> build/probe/ratelimit/specs/Lib.antt:186:14
+    |
+186 | d04_list n = cc
+    |              ^^
+
+error: `search`: no proof of `State` was found. A deeper search would find nothing either. These fit the goal, but a premise of each was left unproved: `record { … }`. Of the goal's own fields, no proof was found of `.log`. Searched for by itself, the first part that is left is `.log`, `vec-Vec-Value ℕ alloc-Global-Value`
+   --> build/probe/ratelimit/specs/Lib.antt:195:15
+    |
+195 | d07_state k = search
+    |               ^^^^^^
+      what is tried: the hypotheses, which are the variables that can be written where the call stands, applied backward; their fields; then congruence closure. antt's docs/primer-tactics.md has the order and the bounds, under `search L`. No lemma is tried, because this `search` has no list: give it the lemmas that it may apply, `search (lemma₁, lemma₂)`, or apply one by hand
+      (to paste this, add: from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value)
+
+error: `rw`: no occurrence of the path's left endpoint in the goal. Write the family yourself and transport, `subst (λ x. …) (sym e) t`. The search is in what the goal computes to. A call of which no clause has fired shows only its arguments, unless the list names its definition, as in `rw (e, d) t`. Looked for `a` in the goal `List ℕ`
+   --> build/probe/ratelimit/specs/Lib.antt:201:16
+    |
+201 | d09_rw a b h = rw (h)
+    |                ^^^^^^
+
+error: `omega` does not read the part `.log` of the goal: it is the data type `List`. Write the record or the λ yourself, with `omega` at the parts that it reads. That part (what `p.log` proves if `p` proves the goal, the record `State`) is `vec-Vec-Value ℕ alloc-Global-Value`, which computes to `List ℕ`. `omega` proves `a ≤ b`, `a < b`, `a ≡ b` and `a ≢ b` between native numbers (`Prim.Native.Nat`), `¬ (a ≤ b)` and `¬ (a < b)`, `⊥`, what a listed rule makes of one of these (`lt→ltb : (m n : ℕ) → m < n → T (ltb m n)`), a record, a pair or a function whose every part is one of these, and a `⊎` of which a side holds
+   --> build/probe/ratelimit/specs/Lib.antt:204:15
+    |
+204 | d10_omega n = omega
+    |               ^^^^^
+      (to paste this, add: from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value)
+
+error: `simp` is a tactic, not a term: it cannot be named by itself, passed or applied in part. A call is written `simp L at h`, `simp L t` or `simp L`, and stands in parentheses wherever it is an argument; to pass it as a function write a λ whose body uses it
+   --> build/probe/ratelimit/specs/Lib.antt:207:14
+    |
+207 | d11_simp n = simp
+    |              ^^^^
+
+error: expected type `ℕ`, but this has type `◌≡◌ {?ℓ0} {A = ?0 n} (?1 n) (?1 n)`
+   --> build/probe/ratelimit/specs/Lib.antt:210:16
+    |
+210 | d12_number n = refl
+    |                ^^^^
+      this proves an equation, and none is wanted here
+      here `?0` is the implicit argument {A} of `refl` (introduced at 210:16), `?1` is the implicit argument {a} of `refl` (introduced at 210:16), `?ℓ0` is the level argument {ℓ} of `refl` (introduced at 210:16)
+
+error: expected type `ℕ`, but this has type `◌≡◌ {?ℓ0} {A = ?0 n} (?1 n) (?2 n)`
+   --> build/probe/ratelimit/specs/Lib.antt:213:39
+    |
+213 | d13_claim n = let x : 1 ≡ 1 = refl in x
+    |                                       ^
+      this proves an equation, and none is wanted here
+      here `?0` is the implicit argument {A} of `◌≡◌` (introduced at 213:23), `?1` is the term `1`, whose type antt has not confirmed (introduced at 213:23), `?2` is the term `1`, whose type antt has not confirmed (introduced at 213:27), `?ℓ0` is the level argument {ℓ} of `◌≡◌` (introduced at 213:25)
+
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `Never`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/probe/ratelimit/specs/Lib.antt:228:15
+    |
+228 | g01_never n = grind
+    |               ^^^^^
+
+error: `grind_qf`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `Never`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/probe/ratelimit/specs/Lib.antt:231:15
+    |
+231 | g02_never n = grind_qf
+    |               ^^^^^^^^
+
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `A`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/probe/ratelimit/specs/Lib.antt:234:15
+    |
+234 | g03_any A n = grind
+    |               ^^^^^
+
+error: `grind_qf`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `A`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/probe/ratelimit/specs/Lib.antt:237:15
+    |
+237 | g04_any A n = grind_qf
+    |               ^^^^^^^^
+
+error: `grind` found no proof of `Ticket 3`; list a lemma or a constructor that proves it, or write the proof by hand
+   --> build/probe/ratelimit/specs/Lib.antt:240:16
+    |
+240 | g05_ticket n = grind
+    |                ^^^^^
+
+error: `grind` found no proof of `Ticket n`; list a lemma or a constructor that proves it, or write the proof by hand
+   --> build/probe/ratelimit/specs/Lib.antt:243:16
+    |
+243 | g06_ticket n = grind
+    |                ^^^^^
+
+error: list a hypothesis at its arguments, write the step by hand, or call `grind` — `grind_qf` finds no proof, but the goal may hold
+   --> build/probe/ratelimit/specs/Lib.antt:246:16
+    |
+246 | g07_ticket n = grind_qf
+    |                ^^^^^^^^
+      it decides only first-order, simply typed facts and goals, and leaves a slow value far down in a list unread. Outside that: `Ticket n`
+
+error: `grind` found no proof of `Ticket (n + 1)`; list a lemma or a constructor that proves it, or write the proof by hand
+   --> build/probe/ratelimit/specs/Lib.antt:249:18
+    |
+249 | g08_ticket n t = grind (t)
+    |                  ^^^^^^^^^
+
+error: `search`: no proof of `Ticket (n + 1)` was found. A deeper search would find nothing either. No hypothesis fits the goal as it stands
+   --> build/probe/ratelimit/specs/Lib.antt:252:18
+    |
+252 | g09_ticket n t = search
+    |                  ^^^^^^
+      what is tried: the hypotheses, which are the variables that can be written where the call stands, applied backward; their fields; then congruence closure. antt's docs/primer-tactics.md has the order and the bounds, under `search L`. No lemma is tried, because this `search` has no list: give it the lemmas that it may apply, `search (lemma₁, lemma₂)`, or apply one by hand
+
+error: `grind` found no proof of `Ticket 3`; list a lemma or a constructor that proves it, or write the proof by hand
+   --> build/probe/ratelimit/specs/Lib.antt:255:16
+    |
+255 | g10_pass n t = grind (t)
+    |                ^^^^^^^^^
+
+error: expected type `Ticket 3`, but this has type `Ticket n`
+   --> build/probe/ratelimit/specs/Lib.antt:258:34
+    |
+258 | g11_pass n t = record { ticket = t; seat = n }
+    |                                  ^
+
+error: `omega` does not read the goal: it is the data type `Never`. The goal is `Never`. `omega` proves `a ≤ b`, `a < b`, `a ≡ b` and `a ≢ b` between native numbers (`Prim.Native.Nat`), `¬ (a ≤ b)` and `¬ (a < b)`, `⊥`, what a listed rule makes of one of these (`lt→ltb : (m n : ℕ) → m < n → T (ltb m n)`), a record, a pair or a function whose every part is one of these, and a `⊎` of which a side holds
+   --> build/probe/ratelimit/specs/Lib.antt:261:15
+    |
+261 | g12_never n = omega
+    |               ^^^^^
+
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `A`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/probe/ratelimit/specs/Lib.antt:264:15
+    |
+264 | g13_fun A n = grind
+    |               ^^^^^
+
+error: `simp` needs an equation in its list: none of these entries has a type that ends in a path `a ≡ b`, or in a pair of converse functions `(A → B) × (B → A)`
+   --> build/probe/ratelimit/specs/Lib.antt:267:22
+    |
+267 | g14_simp n t = simp (n) t
+    |                      ^
+
+error: `cc` proves a path `a ≡ b` whose two ends have one type, and the goal `Never` is not one. It would follow if the equations made two constructors equal. To use a hypothesis `h : a ≢ b`, write `h cc` at `⊥`, `λ e. h cc` at a function into `⊥`, or else `absurd (h cc)`. `cc` looked for a path from `Unit` to the goal: `cc`: the equations do not join `Unit {0}` to `Never`, by congruence, computation and the laws of constructors; there is no equation: no list, and no hypothesis that the text can name is a path with its ends determined. `cc` uses each equation as it stands. It looks for what a listed entry leaves open, and for no other instance of a lemma (`rw` and `simp` do). After an equation has been used it computes again only where a part has been joined to a constructor's application, a numeral, a record value or, if it is applied, a λ. Where two applications of constructors have been joined it takes the constructor for injective, or the two for apart
+   --> build/probe/ratelimit/specs/Lib.antt:270:15
+    |
+270 | g15_never n = cc
+    |               ^^
+
+error: `search`: no proof of `B` was found. A deeper search would find nothing either. No hypothesis fits the goal as it stands
+   --> build/probe/ratelimit/specs/Lib.antt:273:17
+    |
+273 | g16_any A B a = search
+    |                 ^^^^^^
+      what is tried: the hypotheses, which are the variables that can be written where the call stands, applied backward; their fields; then congruence closure. antt's docs/primer-tactics.md has the order and the bounds, under `search L`. No lemma is tried, because this `search` has no list: give it the lemmas that it may apply, `search (lemma₁, lemma₂)`, or apply one by hand
+
+error: `rw`: no occurrence of the path's left endpoint in the goal. Write the family yourself and transport, `subst (λ x. …) (sym e) t`. The search is in what the goal computes to. A call of which no clause has fired shows only its arguments, unless the list names its definition, as in `rw (e, d) t`. Looked for `a` in the goal `Ticket 7`
+   --> build/probe/ratelimit/specs/Lib.antt:276:18
+    |
+276 | g17_rw a b h t = rw (h) t
+    |                  ^^^^^^^^
+
+found 26 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.581s, Critical Path: 0.48s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,66 @@
+INFO: Invocation ID: d27529a5-bef4-459c-bbe3-ff34d8093177
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/api:cascabel_api (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/api:cascabel_api (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/api:cascabel_api (3 packages loaded, 47 targets configured).
+ERROR: /workspace/mod/build/probe/api/BUILD.bazel:8:15: Checking the contracts of //build/probe/api:cascabel_api failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/probe/api:cascabel_api) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_api --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 119 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: computed as far as they go, the two types differ only where one has `openapi-EndpointDecl` (expected) and the other has `openapi-FieldDecl` (found): expected type `Table`, but this has type `Rows`
+   --> build/probe/api/specs/Lib.antt:288:26
+    |
+288 | c01_rows_for_a_table t = t
+    |                          ^
+
+error: expected type `Slot openapi-EndpointDecl`, but this has type `Slot openapi-FieldDecl`
+   --> build/probe/api/specs/Lib.antt:295:14
+    |
+295 | c02_slot s = s
+    |              ^
+
+error: computed as far as they go, the two types differ only where one has `openapi-EndpointDecl` (expected) and the other has `openapi-FieldDecl` (found)
+   --> build/probe/api/specs/Lib.antt:298:22
+    |
+298 | c03_slot_of_rows s = s
+    |                      ^
+      expected type `Slot Table`, but this has type `Slot Rows`
+
+error: this `tag` lands at index `openapi-FieldDecl` (position 1) but the expected type `Tagged openapi-EndpointDecl` has `openapi-EndpointDecl` there
+   --> build/probe/api/specs/Lib.antt:304:13
+    |
+304 | c04_index = tag
+    |             ^^^
+
+error: expected type `Judge openapi-EndpointDecl`, but this has type `Judge openapi-FieldDecl`
+   --> build/probe/api/specs/Lib.antt:310:15
+    |
+310 | c05_judge j = j
+    |               ^
+
+error: expected type `openapi-EndpointDecl`, but this has type `openapi-FieldDecl`
+   --> build/probe/api/specs/Lib.antt:313:16
+    |
+313 | c06_record x = x
+    |                ^
+
+error: expected type `Slot B`, but this has type `Slot A`
+   --> build/probe/api/specs/Lib.antt:316:24
+    |
+316 | c07_type_variables s = s
+    |                        ^
+      `B`, `A` are not in scope here, so what is shown does not paste back as it stands; those that their clause passes over on the left, as `_` or implicit arguments, name there first: `{name = …}`
+
+found 7 errors
+[23 / 25] Checking the theorem of //crypto:cascabel_crypto; 1s disk-cache, processwrapper-sandbox
+[24 / 25] [Prepa] Checking the typing of //crypto:cascabel_crypto
+INFO: Found 1 target...
+Target //build/probe/api:cascabel_api failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 8.012s, Critical Path: 7.89s
+INFO: 23 processes: 6 disk cache hit, 2 internal, 15 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+FAILED: 

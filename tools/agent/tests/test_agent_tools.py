@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,7 @@ sys.path.insert(0, AGENT)
 
 from agentkit import buildtable as bt  # noqa: E402
 from agentkit import check as ak_check  # noqa: E402
+from agentkit import claims  # noqa: E402
 from agentkit import hostpaths as hp
 from agentkit import diag, new, status  # noqa: E402
 from agentkit import rattlebuild as rb  # noqa: E402
@@ -864,32 +866,442 @@ class ForeignBinaries(unittest.TestCase):
         self.assertIn("fill.sh failed (exit 3): no openssl", rep["next_actions"][0]["text"])
 
 
+class Sources(claims.Crates):
+    """The crates that `target` is built from, with their sources by path in `files` and not on the disk."""
+
+    def __init__(self, target, files):
+        self.files = files
+        super().__init__("/", target)
+
+    def _read(self, path):
+        return self.files.get(path)
+
+
+def sources_of(target):
+    """What the crate of a fixture declares of the types that its log prints; the crate's own files, shortened."""
+    package, name = target[2:].split(":")
+    ratelimit = {"src/lib.rt": "pub struct Key {\n    a: u64,\n}\npub enum State { A }\n",
+                 "specs/Lib.antt": "from Rattle.cascabel_ratelimit.types use Key, State\n",
+                 "proofs/Trace.antt": """from RattleGenerated.Prelude use ℕ, List, ◌≡◌, ◌≤◌
+from Rattle.cascabel_ratelimit.types use Key, State
+
+abbrev pub SwInv : ℕ → ℕ → List ℕ → List ℕ → Type 0
+SwInv n w L h = (desc h ≡ true) × (head_or L ≡ head_or h)
+    × ((u : ℕ) → head_or h ≤ u → live w u L ≡ live w u h) × (windowed n w h ≡ true)
+
+abbrev pub AtMost : ℕ → ℕ → Type 0
+AtMost b c = (b ≤ c) × (0 ≤ c)
+
+abbrev pub Within : ℕ → ℕ → ℕ → Type 0
+Within a b c = (a ≤ c) × (0 ≤ c)
+
+data Small : ℕ → Type 0 where
+  one : Small 1
+
+record Room (n : ℕ) : Type 0 where
+  left : n ≤ 9
+
+data Seen : Option ℕ → Type 0 where
+  seen : (a : ℕ) → Seen (Some a)
+
+data Buffer : ℕ → Type 0 where
+  more : (n : ℕ) → Buffer n
+
+data May : Role → ℕ → Type 0 where
+  may : (r : Role) (n : ℕ) → May r n
+
+data Good : Option ℕ → Type 0 where
+  good : (a : ℕ) → Good (Some a)
+
+data Code : Type 0 → Type 0 where
+  num : Code ℕ
+
+record Box (A : Type 0) : Type 0 where
+  held : A
+"""}
+    core = {"specs/Lib.antt": "pub data IsMarkup : List ℕ → Type 0 where\n  empty : IsMarkup []\n",
+            "proofs/Lib.antt": "from Rattle.cascabel_core.specs use IsMarkup\n"}
+    richtext = {"specs/Lib.antt": "from Rattle.cascabel_richtext.types use Policy\npub data IsRich (p : Policy) : List ℕ → Type 0 where\n  empty : IsRich p []\n",
+                "proofs/Answers.antt": "from Rattle.cascabel_richtext.specs use IsRich, CodeElement\n"}
+    own = {"cascabel_ratelimit": ratelimit, "cascabel_core": core, "cascabel_richtext": richtext}.get(name, {})
+    return Sources(target, {f"{package}/{file}": text for file, text in [("BUILD.bazel", f'rattle_library(\n    name = "{name}",\n)\n'), *own.items()]})
+
+
+class ClaimsOfCrates(unittest.TestCase):
+    """What claims.py finds in the sources of the crates that a target is built from."""
+
+    LIB = 'rattle_library(\n    name = "{}",\n    deps = [{}],\n)\n'
+    HERE = "a/proofs/Main.antt"
+    FILES = {
+        "a/BUILD.bazel": LIB.format("a", '":a.more", "//b", "//deep/c:c", "@rattle//library/std"') + LIB.format("a.more", '"//e:e.part"') + '# "//gone:gone"\n',
+        "b/BUILD.bazel": LIB.format("b", ""), "deep/c/BUILD.bazel": LIB.format("c", ""), "e/BUILD.bazel": LIB.format("e.part", ""), "gone/BUILD.bazel": LIB.format("gone", ""),
+        "a/src/lib.rt": "pub struct Key {\n}\n// struct Commented {\npub(crate) enum State { A }\n/*\nstruct Hidden {}\n*/\nmod openapi;\nlet s = \"\nstruct Quoted {}\n\";\n",
+        "a/src/openapi.rt": "pub struct FieldDecl {\n}\n", "a/src/deep/mod.rs": "pub enum Inner { A }\n",
+        "a/specs/Lib.antt": """from RattleGenerated.Prelude use ℕ, List, ◌≤◌, ◌≡◌
+from Rattle.a.types use Key
+pub data Even : ℕ → Type 0 where
+  zero : Even 0
+
+abbrev pub Within : ℕ → ℕ → Type 0
+Within a b = (a ≤ b) × (0 ≤ b)
+
+abbrev pub Millis : Type 0
+Millis = ℕ
+
+abbrev pub Rows : Type 0
+Rows = List Key × ℕ
+
+abbrev pub Keyed : Type 0
+Keyed = Key × ℕ
+
+abbrev pub Size : Type 0
+Size = Type 0 × Key
+
+abbrev Loop : Type 0
+Loop = Pool
+
+abbrev Pool : Type 0
+Pool = Loop
+
+abbrev pub Same {A : Type 0} : A → A → Type 0
+Same a b = a ≡ b
+
+unsigned : Type 0
+
+abbrev pub Picked {n : ℕ} : Type 0
+Picked {n = k} = Key
+
+abbrev mutual
+  Odd : ℕ → Type 0
+  Odd (suc n) = Even n
+  data Inside : Type 0 where
+    x : Inside
+
+-- data Commented : Type 0 where
+text = "
+data Quoted : Type 0 where
+"
+{-
+data Hidden : Type 0 where
+-}
+""",
+        "a/specs/Lemmas.antt": "pub data Lemma : Type 0 where\n", "a/lemmas/Sums.antt": "pub data Sum : Type 0 where\n",
+        "a/specs/Part/One.antt": "pub record Part (n : ℕ) : Type 0 where\n",
+        "a/proofs/Lib.antt": "mod Main\nmod Names\nfrom RattleGenerated.Prelude use ℕ\n",
+        "a/proofs/Names.antt": """pub from RattleGenerated.Prelude use ℕ as Count, List as Seq
+pub from Rattle.a.specs use Even as Fine
+pub from Rattle.a.proofs.Main use Round as Trip
+""",
+        HERE: """from RattleGenerated.Prelude use ℕ, List, ◌≤◌, ◌≡◌
+from Rattle.a.types use Key, State as Mode, openapi-FieldDecl, deep-Inner, Commented, Hidden, Quoted, Ke
+from Rattle.a.specs use Even, Within, Millis, Rows, Keyed, Size, Loop,
+    Same, unsigned, Odd, Inside, Picked
+from Rattle.a.specs use Commented as C1, Quoted as Q1, Hidden as H1
+from Rattle.a.specs.Lemmas use Lemma
+from Rattle.a.specs.Lemmas.Sums use Sum
+from Rattle.a.specs.Part.One use Part
+from Rattle.a.crate.proofs.Names use Count, Seq, Fine as Finer, Trip as Round
+use Rattle.a.specs as S
+use RattleGenerated.Prelude as P
+from Rattle.b.specs use Even as Other, Missing, Even as Both
+from Rattle.b.specs use *
+from Rattle.c.specs use Deep
+from Rattle.e.specs use Low
+from Rattle.gone.specs use Gone
+from std.vec use Vec
+from Unknown.place use Thing
+
+data Mine : Type 0 where
+  mine : Mine
+
+data Both : Type 0 where
+data Twice : Type 0 where
+Twice : Type 0
+data Again : Type 0 where
+data Again : Type 0 where
+
+shadow : (Var : Type 0) → Var → Var
+shadow Var x = x
+data Var : Type 0 where
+""",
+        "b/specs/Lib.antt": "pub data Even : ℕ → Type 0 where\npub data Starred : Type 0 where\n",
+        "deep/c/specs/Lib.antt": "pub data Deep : Type 0 where\n", "e/specs/Lib.antt": "pub data Low : Type 0 where\n",
+        "gone/specs/Lib.antt": "pub data Gone : Type 0 where\n",
+        "a/proofs/Signs.antt": "data ◌≤◌ : ℕ → ℕ → Type 0 where\nabbrev ◌≡◌ : ℕ → ℕ → Type 0\na ≡ b = ℕ\ndata ◌with◌ : ℕ → ℕ → Type 0 where\ndata Key : Type 0 where\n",
+        "a/proofs/Nested.antt": "{- a {- b -}\ndata Mine : Type 0 where\n-}\n",
+    }
+
+    def check(self, terms, want, here=HERE, message="", computed=False, files=FILES, target="//a:a"):
+        crates = Sources(target, files)
+        for term in terms:
+            with self.subTest(term):
+                self.assertIs(crates.concerns(term, here, message, computed), want)
+
+    def test_what_a_crate_defines(self):
+        self.check(("Key", "Mode", "openapi-FieldDecl", "deep-Inner", "Mine", "Even 3", "Within 1 2", "Keyed", "Picked", "Same a b", "Odd 3", "Inside", "Lemma", "Sum", "Part 3", "Finer n", "S.Even 2",
+                    "Other 3", "Starred", "Deep", "Low", "Rattle.a.specs.Even 3", "Rattle.a.types.Key", "Rattle.a.crate.proofs.Main.Mine", "Even (f (List ℕ))"), True)
+        self.check(("Main.Mine", "Names.Fine 2"), True, here="a/proofs/Lib.antt")
+        self.check(("Signs.Key",), False, here="a/proofs/Lib.antt")   # it has no `mod Signs`
+
+    def test_a_function_a_pair_or_a_sum_with_one_as_a_part(self):
+        self.check(("Key → ℕ", "ℕ → Key", "ℕ × Key", "Key ⊎ ⊤", "(k : Key) → ℕ", "(n m : ℕ) (k : Key) → ℕ", "{k : Key} → ℕ", "(Key)", "Even 3 ↔ a ≡ b", "a ≤ 3 → Even a", "⦃k : Key⦄ → ℕ"), True)
+        self.check(("a ≤ b × b ≤ a", "(n : ℕ) → n ≤ 3", "a ≡ b ⊎ b ≡ a", "a ≡ b ↔ b ≡ a", "List Key", "Option (Even 3)", "ℕ × List Key", "(n : ℕ) → List Key"), False)
+        self.check(("a ≤ b × b ≤ a", "(n : ℕ) → n ≤ 3", "a ≤ b → ⊥"), True, computed=True)
+
+    def test_relations_of_the_language(self):
+        self.check(("a ≡ b", "a ≢ b", "a ≤ b", "a < b", "a ≥ b", "a > b", "a ≤ℤ b", "a <ℤ b", "a ≥ℤ b", "a >ℤ b", "f a + 1 ≤ g (x ≡ y)", "List ℕ ≡ List Bool", "◌≡◌ {A = ℕ} a b", "Path ℕ a b",
+                    's ≡ "a → b"', "xs ≡ []", "(a ≡ b)"), True)
+        self.check(("a ∈ b", "a ≡ b ≡ c", "a ≅ b", "Path 1 2", "a + b", "Key + b", "λ a. a ≡ b"), False)
+        # A sign of the crate's own that looks the same
+        self.check(("a < b", "Key"), True, here="a/proofs/Signs.antt")
+        self.check(("a ≤ b", "a ≡ b", "Key with b", "a with b"), False, here="a/proofs/Signs.antt")
+
+    def test_what_is_not_known(self):
+        self.check(("Type 0", "Type", "⊤", "⊥", "Unit {0}", "ℕ", "Bool", "List Key", "Vec", "Vec Key", "Fin 3", "Unknown", "Unknown 2", "S.Unknown", "Z.Key", "Rattle.a.specs.Unknown", "Rattle.none.specs.Even 3",
+                    "Rattle.a.specs", "P.ℕ", "Thing", "x", "", "3"), False)
+        self.check(("Millis", "Rows", "Size", "Count", "Seq Key", "unsigned", "Loop", "Round", "Missing", "Gone", "C1", "Q1", "H1", "Commented", "Hidden", "Quoted", "Twice", "Again", "Both", "Ke", "Var"), False)
+        self.check(("Key × Type 0", "Type 0 → Key", "(A : Type 0) → Key", "Key × (ℕ → Type 1)"), False)
+        self.check(("Mine", "a ≤ b", "a < b"), False, here="a/proofs/Nested.antt")
+        self.check(("Mine", "Key"), False, here="a/proofs/None.antt")
+        self.check(("Key", "Even 3"), False, files={})
+
+    # A file that uses `Key` and `State`, which it imports, and binds or hides neither
+    PLAIN = """from RattleGenerated.Prelude use ℕ, ◌≤◌
+from Rattle.a.types use Key, State
+from Rattle.a.specs use Even
+infixl 20 ◌⊙◌
+pub ◌⊙◌ : ℕ → Key → State → ℕ
+n ⊙ k = λ s. n
+
+plain : (k : Key) →
+    State → ℕ
+plain k s = go k where
+  go : Key → State →
+      Key
+  go x y = let z : State = y in
+    x
+  other : State → Key
+  other (y , z) = x
+  third = let a = f Key State in let b = a in b
+  named : Key {a = z} → State {a = z} {b = z} →
+      Key {a = z}
+  fourth = let z : ℕ
+      → Key → State = y in z
+
+data Row : Type 0 where
+  row : Key → State → Row
+"""
+
+    def test_a_name_that_may_be_a_variable(self):
+        """`State` in a file that also binds it, wherever that is, can mean the variable. `Key` means the struct."""
+        here = "a/proofs/Var.antt"
+        self.check(("Key", "State"), True, here=here, files={**self.FILES, here: self.PLAIN})
+        for text in ("f : ℕ\nf = go where\n  go State x = x\n", "mod _ (n : ℕ) where\n  g : ℕ\n  g = n\n  go : ℕ → ℕ\n  go State x = x\n", "State ⊙ k = k\n", "mod _ where\n  State = ℕ\n", "f : ℕ\nf = go where\n  State = ℕ\n", "mod _ where\n  ◌⊕◌ : ℕ → ℕ\n  State ⊕ k = k\n",
+                     "f : ℕ\nf = go where\n  go x\n    State = x\n", "f : ℕ\nf = go where\n  go State\n    x = x\n", "f : ℕ\nf = go where\n  go {A = ℕ} State\n    x = x\n", "f : ℕ\nf = go where\n  go {A = State} = x\n", "f : ℕ\nf x (State , y) = x\n", "f : ℕ\nf = a where go State = x\n", "f : ℕ\nf = a where go State {A = x} y = x\n", "f : ℕ\nf = a where go {A = State} = x\n",
+                     "f : ℕ\nf = let (State , x) = p in x\n", "f : ℕ\nf = let (State ,\n  x) = p in x\n", "f : ℕ\nf = g (let a = b; (State , c) = p in x)\n", "f : ℕ\nf = do State ← p\n",
+                     "f : ℕ\nf = λ (x : S.Even) State. x\n", "f : ℕ\nf = λ State. x\n", "f : (State : Type 0) → ℕ\n", "f : ℕ\nf = elim p [ (a , State) ↦ a | b ↦ b ]\n", "f : ℕ\nf = elim p [\n    a ↦ a\n  | inl State ↦ b ]\n",
+                     "f : ℕ\nf = go where\n  go (x : ℕ) State = x\n"):
+            with self.subTest(text):
+                files = {**self.FILES, here: self.PLAIN + text}
+                self.check(("State", "Key × State"), False, here=here, files={**files, here: files[here].replace("Key", "ℕ")})
+                self.check(("Key",), True, here=here, files=files)
+        # The clause of an operator can begin with a name that the file defines, and binds it
+        mine = "from Rattle.a.types use Key\nState : Type 0\nState = Key\nmod _ where\n  ◌⊕◌ : ℕ → ℕ\n◌⊙◌ : ℕ → ℕ\n"
+        for text, want in (("", True), ("State ⊙ k = k\n", False), ("  State ⊕ k = k\n", False), ("  (State , x) ⊕ k = k\n", False), ("f : ℕ\nf = let (State , x) = p in x\n", False),
+                           ("f : ℕ\nf = let (State ,\n    x) = p in x\n", False), ("f : ℕ\nf =\n  State ← p\n", False), ("f : ℕ\nf = g; State = k\n", False), ("f : ℕ\nf = let State\n      = k in k\n", False), ("f : ℕ\nf = let State = k in k\n", False)):
+            with self.subTest(text):
+                self.check(("State",), want, here=here, files={**self.FILES, here: mine + text})
+        # The type itself can bind it
+        self.check(("(State : ℕ) → State", "(State : ℕ) → State → ℕ", "(a State : ℕ) → State", "{State : ℕ} → State × ℕ", "⦃State : ℕ⦄ → State", "(State : ℕ) → (State)"), False, here=here, files={**self.FILES, here: self.PLAIN})
+        self.check(("(s : ℕ) → State", "(State : ℕ) → Key"), True, here=here, files={**self.FILES, here: self.PLAIN})
+        # Read for safety as if they bound it, though they do not
+        for text in ("f : ℕ\nf = λ (z : State). z\n", "f : ℕ\nf = elim p [ State.A ↦ a | b ↦ b ]\n"):
+            with self.subTest(text):
+                self.check(("State",), False, here=here, files={**self.FILES, here: self.PLAIN + text})
+
+    def test_a_name_that_indented_text_hides(self):
+        here = "a/proofs/Hides.antt"
+        star = self.PLAIN.replace("types use Key, State", "types use Key") + "from Rattle.b.specs use *\nuse Rattle.a.specs as S\n"
+        self.check(("Starred", "S.Even 1", "Key", "Even 1", "ℕ × Starred"), True, here=here, files={**self.FILES, here: star})
+        for text in ("  abbrev pub Starred : Type 0\n  Starred = ℕ\n", "  Starred : Type 0\n", "  a Starred : Type 0\n", "  Starred {n : ℕ} : Type 0\n", "  unfoldable pub from RattleGenerated.Prelude use\n    ℕ as Starred\n", "  open R use Starred\n", "  open R use\n    a,\n\n    Starred\n", "  instance data Starred where\n", "  f = a where Starred : Type 0\n", "  f = a where x : ℕ; Starred : Type 0\n", "  data Starred where\n", "  pub record Starred\n    : Type 0 where\n",
+                     "  from RattleGenerated.Prelude use ℕ as Starred\n", "  pub from RattleGenerated.Prelude use List,\n    ℕ as Starred\n", "  from Sub use *\n", "  use Rattle.b.specs as Starred\n"):
+            with self.subTest(text):
+                files = {**self.FILES, here: star + "mod _ where\n" + text}
+                self.check(("Starred", "ℕ × Starred"), False, here=here, files=files)
+                self.check(("Key",), "*" not in text, here=here, files=files)
+                # and so for a file that has the name from there
+                there = "a/proofs/There.antt"
+                self.check(("Starred",), False, here=there, files={**files, there: "from Rattle.a.crate.proofs.Hides use Starred\n"})
+        for text, name in (("mod _ where\n  use RattleGenerated.Prelude as S\n", "S.Even 1"), ("open R use Starred, ◌+◌\n", "Starred"), ("pub open R use a,\n  Starred\n", "Starred")):
+            with self.subTest(text):
+                self.check((name,), False, here=here, files={**self.FILES, here: star + text})
+        self.check(("Even 1", "Key"), True, here=here, files={**self.FILES, here: star + "f : ℕ\nf = from where\n  from : Key → ℕ\n  from c = c\n"})   # a function called `from`
+
+    def test_a_line_in_a_form_that_is_not_read(self):
+        """It can bring or declare a name that covers what a `use *` brings. That name is not known then, and the others are."""
+        here = "a/proofs/Forms.antt"
+        star = "from Rattle.a.types use Key\nfrom Rattle.b.specs use *\n"
+        self.check(("Starred", "Key"), True, here=here, files={**self.FILES, here: star + "ruleset rules = (Starred , Key)\nplain : Key\nunfolding Starred , Key\nplain = f Starred\ninfixl 6 ◌⊙◌\n"})
+        for text in ("from Rattle.a.specs use Part.Starred\n", "from RattleGenerated.Prelude use List, ℕ as «Starred»\n", "from RattleGenerated.Prelude use syntax Starred\n", "use RattleGenerated.Prelude.{ℕ as Starred}\n",
+                     "use RattleGenerated.Prelude.{\n  List,\n  ℕ as Starred}\n", "from Rattle.a.specs {0} use Starred\n", "from Rattle.a.specs (f 1) use a,\n    Starred\n", "unfoldable pub from Rattle.a.specs use Starred\n", "use Rattle.a.specs.Starred\n",
+                     "abbrev pub «Starred» : Type 0\n«Starred» = ℕ\n", "instance abbrev pub Starred : Type 0\nStarred = ℕ\n", "axiom pub Starred : Type 0\n", "axiom Starred {ℓ} : Type ℓ\n", "Starred Other : Type 0\n",
+                     "ruleset Starred = (a , b)\n", "instances Starred = (a , b)\n", "pub unfolding Starred = (a , b)\n", "mod Starred (n : ℕ) where\n  a : ℕ\n", "pub mod Starred where\n  a : ℕ\n", "instance data Starred : Type 0 where\n",
+                     "instance record Starred (n : ℕ) : Type 0 where\n", "mod _ where\n  a : ℕ\n  Other Starred : Type 0\n", "mod _ where\n  a : ℕ\n  Starred {ℓ} : Type ℓ\n", "mod _ (n : ℕ) where Starred : Type 0\n",
+                     "mod _ where\n  record Starred (n : ℕ) : Type 0 where\n"):
+            with self.subTest(text):
+                self.check(("Starred",), False, here="a/proofs/Else.antt", files={**self.FILES, here: star + text, "a/proofs/Else.antt": "from Rattle.a.crate.proofs.Forms use Starred\n"})
+                self.check(("Starred", "ℕ × Starred"), False, here=here, files={**self.FILES, here: star + text})
+                self.check(("Key",), True, here=here, files={**self.FILES, here: star + text})
+        self.check(("Starred", "Key"), False, here=here, files={**self.FILES, here: star + "from Rattle.a.specs {0} use *\n"})   # it can bring any name
+        self.check(("Starred", "Key"), True, here=here, files={**self.FILES, here: star + "mod _ where\n  from Rattle.a.specs {0} use Other\n  plain : f Starred Key\n"})
+        self.check(("Rattle.a.types.Key",), True, here=here, files={**self.FILES, here: star})
+        self.check(("Rattle.a.types.Key",), False, here=here, files={**self.FILES, here: star + "mod _ where\n  Rattle : Shape\n"})
+        self.check(("a ≤ b", "a < b"), False, here=here, files={**self.FILES, here: "from Rattle.b.specs use ◌≤◌\nfrom RattleGenerated.Prelude use ◌+◌ as «<»\nuse M.{◌<◌}\n"})
+
+    def test_what_a_glob_brings(self):
+        """`from M use *` brings the names that M has with a `pub` in front, and no others."""
+        here, there, deep = "a/proofs/Glob.antt", "a/proofs/Glob/Sub.antt", "a/proofs/Glob/Sub/Deep.antt"
+        glob, known = "mod Sub\nfrom Sub use *\n", "pub data Name : Type 0 where\n"
+        for text, want in ((known, True), ("pub record Name : Type 0 where\n", True), ("abbrev pub Name : Type 0\nName = 1 ≤ 2\n", True), ("abbrev mutual\n  first : ℕ\n  pub Name : Type 0\n  Name = 1 ≤ 2\n", True),
+                           ("data Name : Type 0 where\n", False), ("record Name : Type 0 where\n  pub a : ℕ\n", False), ("abbrev Name : Type 0\nName = 1 ≤ 2\n", False), ("abbrev mutual\n  first : ℕ\n  Name : Type 0\n  Name = 1 ≤ 2\n", False),
+                           ("pub from Rattle.a.types use Key as Name\n", True), ("from Rattle.a.types use Key as Name\n", False), ("mod Deep\npub from Deep use *\n", True), ("mod Deep\nfrom Deep use *\n", False)):
+            with self.subTest(text):
+                files = {**self.FILES, here: glob, there: text, deep: known}
+                self.check(("Name", "ℕ × Name"), want, here=here, files=files)
+                self.check(("Name",), True, here=there, files=files)
+                self.check(("Name",), True, here="a/proofs/There.antt", files={**files, "a/proofs/There.antt": "from Rattle.a.crate.proofs.Glob.Sub use Name\n"})
+        self.check(("a ≤ b",), False, here=here, files={**self.FILES, here: glob, there: "data ◌≤◌ : ℕ → ℕ → Type 0 where\n"})
+        two = {**self.FILES, here: "mod Sub\nmod More\nfrom Sub use *\nfrom More use *\n", there: known, "a/proofs/Glob/More.antt": "pub data Other : Type 0 where\n"}
+        self.check(("Name", "Other"), True, here=here, files=two)   # only one of the two has it
+        self.check(("a ≤ b",), True, here=here, files={**self.FILES, here: glob, there: "mod Deep\nfrom Deep use *\n", deep: known})   # none of them has `◌≤◌`
+
+    def test_an_operator_that_is_not_the_languages(self):
+        """It can stand for either side and bind looser than `×`, so a type with one is not known."""
+        here, there = "a/proofs/Ops.antt", "a/proofs/Ops/Sub.antt"
+        head = "from RattleGenerated.Prelude use ℕ, ◌≤◌, ◌+◌, ◌⊎◌\nfrom Rattle.a.types use Key\n"
+        ops = "infixl 1 ◌of◌\npub ◌of◌ : Type 0 → Type 0 → Type 0\nA of B = A\n"
+        terms = ("Key of ℕ", "ℕ × Key of ℕ", "ℕ of Key × Key", "ℕ of 0 ≤ 1", "(ℕ of ℕ) × (ℕ of ℕ × Key)", "Key → ℕ of ℕ", "Key × (ℕ of ℕ)")
+        self.check(terms[:5], True, here=here, files={**self.FILES, here: head})   # `of` is a name like others there
+        for text, below in ((ops, ""), ("from Rattle.a.crate.proofs.Ops.Sub use ◌of◌\n", ops), ("mod Sub\nfrom Sub use *\n", ops), ("mod _ (◌of◌ : Type 0 → Type 0 → Type 0) where\n  infix 1 ◌of◌\n", ""), ("mod Sub\nfrom Sub use *\n", "mod _ where\n  infixl 1 ◌of◌\n  pub ◌of◌ : Type 0\n"),
+                            ("mod Sub\nfrom Sub use *\n", "{- {- a -} -}\n" + ops)):
+            with self.subTest(text, below=below):
+                self.check(terms, False, here=here, files={**self.FILES, here: head + text, there: below})
+                self.check(("Key", "f (Key of ℕ) ≤ 1"), True, here=here, files={**self.FILES, here: head + text, there: below})
+        self.check(terms, False, here=here, files={**self.FILES, here: head, there: ops}, message="(to paste this, add: from Rattle.a.crate.proofs.Ops.Sub use ◌of◌)")
+        for text in ("mod Sub\n", "use Rattle.a.crate.proofs.Ops.Sub as Sub\n"):   # the module in front of the operator's first part
+            self.check(("ℕ Sub.of Key × Key",), False, here=here, files={**self.FILES, here: head + text, there: ops})
+            self.check(("Key Sub.on × Key",), True, here=here, files={**self.FILES, here: head + text, there: ops})
+        # The language's own signs, by another meaning
+        self.check(("a + b ≤ c", "ℕ ⊎ Key", "Key × a ≤ b"), True, here=here, files={**self.FILES, here: head})
+        for text, term in (("pub ◌+◌ : Type 0 → Type 0 → Type 0\nA + B = A\n", "ℕ + 0 ≤ 1"), ("from std.x use ◌on◌ as ◌+◌\n", "ℕ + 0 ≤ 1"), ("abbrev ◌⊎◌ : Type 0 → Type 0 → Type 0\nA ⊎ B = ℕ\n", "ℕ ⊎ Key"), ("from std.x use ◌≤◌ as ◌⊎◌\n", "ℕ ⊎ Key"), ("from std.x use ◌on◌ as ◌≤◌\n", "0 ≤ 1")):
+            with self.subTest(text):
+                self.check((term,), True, here=here, files={**self.FILES, here: "from Rattle.a.types use Key\n"})
+                self.check((term,), False, here=here, files={**self.FILES, here: "from Rattle.a.types use Key\n" + text})
+        self.check(("a ≤ b",), True, here=here, files={**self.FILES, here: "from RattleGenerated.Prelude use ◌<◌ as ◌≤◌\n"})
+
+    def test_a_relation_that_may_be_a_variable(self):
+        here = "a/proofs/Rel.antt"
+        for text, terms in (("f : ℕ\nf ◌≤◌ x = x\n", ("0 ≤ 1", "◌≤◌ 0 1")), ("mod _ (◌≤◌ : ℕ → ℕ → Type 0) where\n  infix 50 ◌≤◌\n", ("0 ≤ 1", "◌≤◌ 0 1")), ("f : ℕ\nf Path x = x\n", ("Path 1 2 3",))):
+            with self.subTest(text):
+                self.check((*terms, "0 < 1"), True, here=here, files={**self.FILES, here: ""})
+                self.check(terms, False, here=here, files={**self.FILES, here: text})
+                self.check(("0 < 1",), True, here=here, files={**self.FILES, here: text})
+        self.check(("(◌≤◌ : Shape) → 0 ≤ 1", "(◌≤◌ : ℕ → ℕ → Type 0) → 0 ≤ 1", "(Path : ℕ) → Path 1 2 3", "≤ 0 1"), False, here=here, computed=True, files={**self.FILES, here: ""})
+        self.check(("(a : ℕ) → 0 ≤ 1", "(a : ℕ) → Path 1 2 3"), True, here=here, computed=True, files={**self.FILES, here: ""})
+
+    def test_a_field_of_a_value(self):
+        """`Sub.Starred` is a field if `Sub` is a value, though a module `Sub` has a type of that name."""
+        here, there = "a/proofs/Field.antt", "a/proofs/Field/Sub.antt"
+        files = {**self.FILES, there: "mod Low\npub data Starred : Type 0 where\n", "a/proofs/Field/Sub/Low.antt": "pub data Starred : Type 0 where\n"}
+        for text in ("mod Sub\n", "use Rattle.a.crate.proofs.Field.Sub as Sub\n"):
+            self.check(("Sub.Starred", "ℕ × Sub.Starred"), True, here=here, files={**files, here: text})
+            for value in ("f : ℕ\nf Sub x = x\n", "f : ℕ\nf = λ Sub. x\n", "Sub : Shape\nSub = s\n", "from Rattle.a.specs use Even as Sub\n", "mod _ where\n  Sub : Shape\n"):
+                with self.subTest(text + value):
+                    self.check(("Sub.Starred", "ℕ × Sub.Starred"), False, here=here, files={**files, here: text + value})
+            self.check(("(Sub : Shape) → Sub.Starred",), False, here=here, files={**files, here: text})
+        low = "Rattle.a.crate.proofs.Field.Sub.Low.Starred"
+        self.check((low, "Sub.Low.Starred"), True, here=here, files={**files, here: "mod Sub\n"})
+        self.check((low, "Sub.Low.Starred"), False, here=here, files={**files, here: "mod Sub\n", there: "mod Low\npub Low : Shape\nLow = s\n"})
+
+    def test_a_universe_under_a_name(self):
+        here = "a/proofs/U.antt"
+        text = "U : Type 1\nU = Type 0\nV : Type 1\nV = U\nW : ℕ → Type 1\nW 0 = U\nW n = Key\nfrom Rattle.a.types use Key, State\n"
+        self.check(("U", "V", "W 0", "Key × U", "Key → V", "U → Key", "Key × W 0", "(k : Key) → U"), False, here=here, files={**self.FILES, here: text})
+        self.check(("Key", "Key × ℕ"), True, here=here, files={**self.FILES, here: text})
+
+    def test_definitions_that_are_not_known(self):
+        """The right side of a clause has to be a claim or a type itself, or a function, a pair or a sum with one as a part."""
+        here = "a/proofs/D.antt"
+        text = "".join(f"{n} : ℕ → Type 0\n{n} {left} = {right}\n" for n, left, right in (
+            ("Direct", "n", "n ≤ 4"), ("Cond", "n", "cond b (n ≤ 4) (n ≤ 9)"), ("Let", "n", "let m : ℕ = n in m ≤ 4"), ("Lets", "n", "let m : ℕ = n in m ≤ 4 × m ≤ 9"), ("Lams", "", "λ n. n ≤ 4 × n ≤ 9"), ("Where", "n", "n ≤ 4 × n ≤ m where\n  m = 4"), ("Lam", "", "λ n. n ≤ 4"), ("Not", "n", "¬ (n ≤ 4)"), ("All", "n", "Every (λ m. m ≤ n)"), ("Top", "0", "⊤")))
+        text += "Top n = ⊥\nCell : ℕ → Type 0\nCell 0 = ℕ\nCell n = Direct n\nLocal : ℕ → Type 0\nLocal n = ℕ where\n  In : ℕ → Type 0\n  In m = m ≤ 4\n"
+        self.check(("Direct 1", "Cell 0", "ℕ × Cell 0"), True, here=here, files={**self.FILES, here: text})   # one clause is enough
+        self.check(("Cond 1", "Let 1", "Lets 1", "Lams 1", "Where 1", "Lam 1", "Not 1", "All 1", "Top 0", "In 1", "Equal {𝓁} ℕ a b"), False, here=here, files={**self.FILES, here: text})
+
+    def test_a_type_that_was_cut(self):
+        self.check(("Key , 1", "Key as x"), False)
+        self.check(("Key…", "Even (1 …[90 bytes]… 2)", "a ≤ b + …[90 bytes]…", "Even (1", "Even 1)", 'a ≡ "bcd', "Key × …[9 bytes]… × ℕ"), False)
+
+    def test_a_name_in_the_line_to_paste(self):
+        line = "(to paste this, add: from Rattle.a.specs use Even as Fits,\n  Within; use Rattle.b.specs as B; from RattleGenerated.Prelude use ℕ as Tally)"
+        self.check(("Fits 3", "Within 1 2", "B.Starred"), True, here="a/proofs/Names.antt", message=line)
+        self.check(("Tally", "Even 3", "B.Even…"), False, here="a/proofs/Names.antt", message=line)
+        self.check(("Fits 3",), False, here="a/proofs/Names.antt")
+        self.check(("Fits 3", "Within 1 2", "B.Starred"), False, here="a/proofs/Nested.antt", message=line)   # nothing is known in that file
+        self.check(("Lemma",), False, here="a/proofs/Names.antt", message="(to paste this, add: from Rattle.a.specs.Lemmas use Lemma, Sums.Lemma)")
+
+    def test_which_crates_are_read(self):
+        self.assertEqual(Sources("//a:a", self.FILES)._folders, {"a": "a", "b": "b", "c": "deep/c", "e": "e"})
+        self.assertEqual(Sources("//a:none", self.FILES)._folders, {})
+        two = {**self.FILES, "x/b/BUILD.bazel": self.LIB.format("b", ""), "x/b/specs/Lib.antt": "pub data Even : ℕ → Type 0 where\n", "e/BUILD.bazel": self.LIB.format("e.part", '"//x/b:b"')}
+        self.check(("Other 3", "Starred"), False, files=two)   # two crates of one name: which one is meant is not known
+        self.check(("Even 3", "Low"), True, files=two)
+        # The copy of a crate that a planted bug is in has the name of the crate that the copy is of
+        copied = {"build/run/" + path: text for path, text in self.FILES.items() if path.startswith("a/")}
+        copied["build/run/a/BUILD.bazel"] = self.LIB.format("a", '"//e:e.part"')
+        both = {**self.FILES, **copied, "e/BUILD.bazel": self.LIB.format("e.part", '"//a:a"')}
+        both["build/run/a/proofs/Main.antt"] += "data New : Type 0 where\n"
+        self.check(("New", "Rattle.a.crate.proofs.Main.New"), True, files=both, here="build/run/a/proofs/Main.antt", target="//build/run/a:a")
+
+    def test_the_files_are_read_from_the_disk(self):
+        os.makedirs(TMP, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            for path, text in (("a/BUILD.bazel", self.LIB.format("a", "")), ("a/proofs/A.antt", "data Mine : Type 0 where\n")):
+                os.makedirs(os.path.dirname(os.path.join(d, path)), exist_ok=True)
+                with open(os.path.join(d, path), "w", encoding="utf-8") as f:
+                    f.write(text)
+            with open(os.path.join(d, "a/proofs/Bytes.antt"), "wb") as f:
+                f.write(b"data Mine : Type 0 where\n\xff")
+            crates = claims.Crates(d, "//a:a")
+            self.assertEqual([crates.concerns("Mine", f"a/proofs/{x}.antt") for x in ("A", "B", "Bytes")], [True, False, False])
+
+
 class PlantedBuild(unittest.TestCase):
     """What `--planted` counts as built, refused and accepted, with a stand-in for Bazel."""
 
     GOAL = ("ERROR: /m/{pkg}/BUILD.bazel:1:12: Checking the theorem of {target} failed: (Exit 1)\n"
             "error: `spend` has goals that its tactic doesn't prove\n  --> {pkg}/src/lib.rt:3:1\n"
-            "  goal ensures, line 3 : a = b\n")
+            "  goal ensures, line 3 : a = b\n\nfound 1 error\n")
     PROOF = ("ERROR: /m/{pkg}/BUILD.bazel:1:12: Checking the theorem of {target} failed: (Exit 1)\n"
-             "error: grind found no proof\n  --> {pkg}/proofs/P.antt:7:3\n  |\n7 |   key = grind (a)\n  |   ^\n")
+             "error: grind found no proof\n  --> {pkg}/proofs/P.antt:7:3\n  |\n7 |   key = grind (a)\n  |   ^\n\nfound 1 error\n")
 
-    def planted(self, unchanged, mutated, code=1, **entry):
+    def planted(self, unchanged, mutated, code=1, files=(), **entry):
         """The step's status, and the status of its one bug (None: nothing counted)."""
         os.makedirs(SCRATCH_ROOT, exist_ok=True)
         mod = tempfile.mkdtemp(dir=SCRATCH_ROOT)
         crate = os.path.join(mod, "c")
         os.makedirs(crate)
         bug = dict({"name": "b", "file": "lib.rt", "old": "good", "new": "bad"}, **entry)
-        for path, text in (("MODULE.bazel", ""), ("verify.sh", ""), ("c/lib.rt", "good"), ("c/planted.json", json.dumps([bug])),
+        for path, text in (("MODULE.bazel", ""), ("verify.sh", ""), ("c/" + os.path.normpath(bug["file"]), "good"), ("c/planted.json", json.dumps([bug])),
                            ("c/BUILD.bazel", 'rattle_library(\n    name = "c",\n)\n'),
-                           ("build/agent-planted/mine", "keep")):
+                           ("build/agent-planted/mine", "keep"), *files):
             os.makedirs(os.path.dirname(os.path.join(mod, path)), exist_ok=True)
             open(os.path.join(mod, path), "w").write(text)
 
         def bazel(argv, cwd, **_):
             target = argv[-1]
             pkg = target[2:].split(":")[0]
-            is_bug = open(os.path.join(cwd, pkg, "lib.rt")).read() == "bad"
+            is_bug = open(os.path.join(cwd, pkg, bug["file"])).read() == "bad"
             text = (mutated if is_bug else unchanged).replace("{target}", target).replace("{pkg}", pkg)
             return {"exit": code if is_bug else 0, "output": text, "seconds": 0}
         old = ak_check.rb.run
@@ -902,6 +1314,7 @@ class PlantedBuild(unittest.TestCase):
         mine = os.path.join(mod, "build", "agent-planted")
         self.left = os.listdir(mine) if os.path.isdir(mine) else []
         shutil.rmtree(mod)
+        self.first = s["results"][0].get("first_goal_or_error") if "results" in s else None
         return s["status"], s["results"][0]["status"] if "results" in s else None
 
     def test_what_counts_as_refused(self):
@@ -917,8 +1330,8 @@ class PlantedBuild(unittest.TestCase):
         for other in ("Build completed\n",):
             self.assertEqual(self.planted(built, other, code=0), bad, other)
         for other in ("warning: slow disk\nServer terminated abruptly\n",
-                      theorem + "error: expected `u64`, found `bool`\n",
-                      theorem + "error: could not write x: No space left on device\n",
+                      theorem + "error: expected `u64`, found `bool`\n\nfound 1 error\n",
+                      theorem + "error: could not write x: No space left on device\n\nfound 1 error\n",
                       theorem + self.GOAL.split("\n", 1)[1].replace("error:", "warning:"),
                       self.GOAL.replace("{target}", "//crypto:crypto"),
                       self.GOAL.replace("theorem", "codegen"),
@@ -929,6 +1342,914 @@ class PlantedBuild(unittest.TestCase):
             with self.subTest(code):
                 self.assertEqual(self.planted(built, self.GOAL, code=code), bad)
         self.assertEqual(self.left, ["mine"])
+
+    TARGET = "//b/money:m"
+
+    def step(self, *errors, target=TARGET, step="theorem", ended="(Exit 1)", end="found 1 error\n"):
+        """A composed failed step, laid out as in the fixtures."""
+        return (f"ERROR: /m/b/money/BUILD.bazel:8:15: Checking the {step} of {target} failed: {ended}: rattle failed: error executing X\n"
+                "\nUse --sandbox_debug to see verbose messages from the sandbox\n" + "".join(errors) + end)
+
+    def error(self, message, *below, file="b/money/proofs/A.antt", line=48, source="let s = grind (h) in"):
+        return (f"error: {message}\n  --> {file}:{line}:9\n   |\n{line} |     {source}\n   |         ^^^^^\n"
+                + "".join(f"      {x}\n" for x in below) + "\n")
+
+    # The crate of the composed errors, with one more below it
+    CRATE = {
+        "b/money/BUILD.bazel": 'rattle_library(\n    name = "m",\n    deps = ["@rattle//library/std", "//rules:rules"],\n)\n',
+        "rules/BUILD.bazel": 'rattle_library(\n    name = "rules",\n)\n',
+        "rules/specs/Lib.antt": "pub data Allowed : ℕ → Type 0 where\n  yes : (n : ℕ) → Allowed n\n",
+        "b/money/src/lib.rt": "pub struct Key {\n    a: u64,\n}\npub enum Params { A }\n",
+        "b/money/specs/Lib.antt": """from RattleGenerated.Prelude use ℕ, List, ◌≡◌, ◌≤◌
+pub data Good : Option ℕ → Type 0 where
+  good : (a : ℕ) → Good (Some a)
+
+pub data Mark (s : String) : Type 0 where
+  mark : Mark s
+
+abbrev pub SwInv : ℕ → ℕ → Type 0
+SwInv n a = (n ≤ a) × (0 ≤ a)
+""",
+        "b/money/proofs/A.antt": """from RattleGenerated.Prelude use ℕ, List, ◌≡◌, ◌≤◌
+from Rattle.m.types use Key, Params
+from Rattle.m.specs use Good, Mark, SwInv
+from Rattle.rules.specs use Allowed
+use Rattle.m.types as P
+
+pub data IsSmall : ℕ → Type 0 where
+  one : IsSmall 1
+
+abbrev Two : Type 0
+Two = IsSmall 2
+"""}
+
+    def refusals(self, output, code=1, target=TARGET, prefix="b/", edited=None, crates=None):
+        output += "INFO: Found 1 target...\nUse --verbose_failures to see the command lines\nERROR: Build did NOT complete successfully\n"
+        return ak_check.failed_proofs({"exit": code, "output": output}, target, prefix, edited, crates or Sources(self.TARGET, self.CRATE))
+
+    OPEN = ("error: `spend` has goals that its tactic doesn't prove\n  --> b/money/src/lib.rt:3:1\n  |\n3 | fn spend()\n  | ^\n"
+            "    goal returns, line 3 : a = b\n\n")
+    LINE = "money/proofs/A.antt: let s = grind (h) in"
+    ADVICE = "check the values shown by hand: change the goal if they break it, or list a lemma that rules them out"
+    # From a real log, where an open goal stood beside it
+    STOPPED = ("`grind` stopped at its own limit of 4000000 steps (`steps n` at the end of a call of `grind` sets it, up to 12800000), "
+               "so the goal may hold")
+
+    def test_real_refusals(self):
+        for log, target, prefix, want in (
+                ("bazel-theorem-continuation.log", "//build/sign/money:cascabel_money", "build/sign/",
+                 ["money/proofs/Answers.antt: let sign : part.neg ≡ (neg && ltb 0 part.minor) = grind only (made) in"]),
+                ("bazel-theorem-types-differ.log", "//crypto:cascabel_crypto", "",
+                 ["crypto/proofs/Answers.antt: let bv : blk ≡ block known.args.key.now (known.args.counter + b) known.args.nonce.now"
+                  " = known.block-ks.ensures.value in"]),
+                ("bazel-theorem-does-not-follow.log", "//ratelimit:cascabel_ratelimit", "",
+                 ["ratelimit/proofs/Trace.antt: let win : windowed n w (sw_time L t ∷ h) ≡ true = grind (ok, i0, inv.3) in",
+                  "ratelimit/proofs/Trace.antt: ex-sliding = refl", "ratelimit/proofs/Trace.antt: ex-backwards = refl"]),
+                ("bazel-theorem-omega.log", "//civil:cascabel_civil", "",
+                 ["civil/proofs/Civil.antt: omega (early.1, a.y.is, a.y-is, b.shifted_month.is, b.shifted_month-is, known.m.is,"]),
+                ("bazel-theorem-types-are.log", "//build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit", "build/agent-planted/run-mwifpdu1/",
+                 ["ratelimit/proofs/Trace.antt: ex-backoff = (refl, refl, refl)"]),
+                ("bazel-theorem-types-short.log", "//build/probe/core:cascabel_core", "build/probe/",
+                 ["core/proofs/Lib.antt: (λ _. same_elements known.args.a.now known.args.b.now at, λ _. refl)"]),
+                ("bazel-theorem-types-short-relations.log", "//build/probe/ratelimit:cascabel_ratelimit", "build/probe/",
+                 ["ratelimit/proofs/Trace.antt: " + x for x in ("r01-not-equal a b c h = h", "r02-greater a b h = h",
+                                                                "r03-greater a b c h = h", "r04-at-least a b c h = h")]),
+                ("bazel-theorem-claims.log", "//build/probe/ratelimit:cascabel_ratelimit", "build/probe/",
+                 ["ratelimit/proofs/Trace.antt: " + x for x in (
+                     "t03-weaker-relation a b h = h", "t04-equation-for-less a b h = h",
+                     "t07-another-constructor a b h = h",
+                     "t08-constructor-at-an-argument a b s = s",
+                     "t10-one-named-claim-for-another a b c h = h")]),
+                ("bazel-theorem-shapes.log", "//build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit", "build/agent-planted/run-_efgi_w3/",
+                 ["ratelimit/proofs/Trace.antt: " + x for x in (
+                     "p01-index = Small.one", "p02-index-below n s = Small.next n s", "p04-rw-alone a b p = rw (p)",
+                     "p06-data-predicate a b s = s", "p08-record-predicate a b r = r", "p11-record-by-grind n a b = grind")]),
+                ("bazel-theorem-index-short.log", "//build/agent-planted/run-venq_tkn/core:cascabel_core", "build/agent-planted/run-venq_tkn/",
+                 ["core/proofs/Lib.antt: record { markup = known.element_bytes.ensures.markup IsMarkup.empty }"]),
+                ("bazel-theorem-index-long.log", "//build/agent-planted/run-3zutoj99/richtext:cascabel_richtext", "build/agent-planted/run-3zutoj99/",
+                 ["richtext/proofs/Answers.antt: (IsRich.h2 known.args.child (grind (known.headings.ensures.value, known.if-not-headings.is))"]),
+                ("bazel-theorem-predicate-short.log", "//build/agent-planted/run-cs5rjwfb/core:cascabel_core", "build/agent-planted/run-cs5rjwfb/",
+                 ["core/proofs/Lib.antt: (rw (known.as_slice.ensures.value) known.invariant_of-legend.markup) in"]),
+                ("bazel-theorem-omega-field.log", "//build/agent-planted/run-1eo57a_i/civil:cascabel_civil", "build/agent-planted/run-1eo57a_i/",
+                 ["date-impl-Date-from_day_number", "date-impl-Date-max", "date-impl-Date-add_days"]),
+                ("bazel-theorem-cut-in-the-imports.log", "//build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit", "build/agent-planted/run-zhmsogmt/", ["slide", "find"]),
+                ("bazel-theorem-types-first-differ.log", "//build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit", "build/agent-planted/run-mwifpdu1/",
+                 ["ratelimit/proofs/Trace.antt: sw-case n w t (sw_log n w ts) (sw_hist n w ts) (sw_ok n w (sw_log n w ts) t) refl (sw-run n w ts)"]),
+                ("bazel-contracts-lemmas.log", "//build/probe/ratelimit:cascabel_ratelimit", "build/probe/",
+                 ["ratelimit/lemmas/Sums.antt: two-and-two = refl"]),
+                ("bazel-theorem-equivalent-and-signed.log", "//build/probe/ratelimit:cascabel_ratelimit", "build/probe/",
+                 ["ratelimit/proofs/Trace.antt: " + x for x in (
+                     "s05-signed-bound n h = h", "s06-signed-at-most n h = h")]),
+                ("bazel-theorem-static-invariant.log", "//build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz", "build/agent-planted/run-lkd6pgd3/",
+                 ["tz/src/data.rt: pub static UTC: Zone = Zone {"]),
+                ("bazel-theorem-derived-function.log", "//build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit", "build/agent-planted/run-j8h0mj27/",
+                 ["RetryAfter-impl-Default-default"]),
+                ("bazel-theorem-returns.log", "//ws:cascabel_ws", "", ["close_code_ok"]),
+                ("bazel-theorem-overflow.log", "//ws:cascabel_ws", "", ["unmask"])):
+            with self.subTest(log):
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, prefix, None, sources_of(target)), want)
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, "//json:cascabel_json", prefix), [])
+
+    # What the checker prints of a text that it cannot read: real messages first, then others from its source
+    SYNTAX = """expected an expression, found end of file
+expected `in`, found `)`
+expected `→` after the binders (a binder `(x : A)` needs `→`, or `×` for a Σ type), found name `->` (note: a function type is written with `→`, `A → B`)
+expected a λ binder
+this line starts at column 1, at or left of the enclosing block's column 1, but the `(` opened at 6:12 is still open; indent it past column 1
+the `(` at 22:11 is never closed (reached end of file)
+this is neither a signature `f : A` nor a definition `f … = e`: no `:` right after `same` or after one group of levels, and no `=` before `let`
+tab character (U+0009): write spaces
+whitespace character U+2028: only space and newline are allowed
+a name with a mark, `x@1`, cannot stand in a source file: if `x` is yours, rename it
+unterminated block comment `{-`
+this text has no closing quote on its line; a text ends on its line: write `\\n` for a newline in it
+an operand is missing at the end
+an operand is missing before `+`
+a tuple has at least two components; `(e)` is just `e`
+`data` is a reserved word and cannot name a binder; choose another name
+name `goal` cannot continue the declaration here
+`;` cannot continue the declaration here
+`where` cannot continue the statement here; a clause's `where` begins a line
+a `from` line stands at the top of its file, above every declaration, fixity line and block
+`same` is declared but not defined: a definition follows its signature
+this clause follows the signature of `slide-prove` but does not define it (a clause is `slide-prove` applied to patterns, in prefix or operator form)
+a definition needs its signature first (`g : A` on the line before its clauses)
+expected `)` to close the `(` at 3:9, found `]`
+expected `else` to continue `if_then_else_` begun here
+expected `=`: a cofibration is an equation `r = s`, a connective, or a name
+this line, at column 3, would be read as part of the inner block above
+this line is indented under the header at 4:1 as a member would be, but that header does not end in `where`
+this line was read as a continuation of the declaration above, which cannot go on with `,` — a new declaration starts at the block's column
+this line begins at a block that stands further down, at line 40: move it below that block
+U+0378 is not a character in Unicode 16.0, the version antt reads text by
+right-to-left character U+05D0: displays lay out such characters from right to left
+unexpected character `@`
+`--` right after `)` is not a comment, and no name begins with `--`
+`--` begins a comment; put a space before it
+`{-` is one token, which opens a comment, so `f {◌}` finds no `{` here
+a dot is part of a qualified name `M.f`, a projection `r.f` or `(g x).f`, or ends a binder
+a dot with a brace right after it, `f.{x, y}`, cannot stand here
+an escape `«»` with no name in it
+a `»` with no `«` before it: the two enclose an escaped name
+`«…»` is a whole name, or a whole part of one: put a `◌` or a space before it
+a space cannot stand in an escaped name
+`;` cannot stand in an escaped name
+`_` is no name, escaped or not: it stands for what is left out
+no name begins with `?`, escaped or not
+a name such as `f.@unfolding` is how antt shows the body of `f`, and no text can write it
+a name with `.@` in it, such as `f.@3`, is one that antt made
+a name with the mark `@0` does not paste back
+`+◌◌` is no operator's name: `◌` marks an argument place
+`x.t` reads as a qualified name; a binder's dot is followed by a space
+`0b12` is read as a numeral in binary, since it begins `0b`
+in a numeral each `_` must stand alone between two digits: write `1_0`
+a numeral's prefix is written in lower case: write `0xff`
+a numeral after a numeral and a dot: a numeral has no fractional part
+the numeral `99999999999` is too large for a universe level
+`\\x` takes two hexadecimal digits, up to 7F
+`\\u` takes one to six hexadecimal digits in braces
+this is no Unicode scalar value: those are 0 to D7FF and E000 to 10FFFF
+no such escape; the escapes are `\\n`
+this `«` is not closed by a `»` on its line
+this `)` closes nothing: the antt text that it stands in should end at a `}`
+the antt text that begins here never ends: it should end at a `}`
+`[]` is a name; the cases with nothing in them are written `[ ]`, with a space
+in this place `[ x ]` is a cofibration, which takes no comma
+the cases are separated by `|`, not `,`
+several names go in parentheses, with commas: `unfolding K = (f, g)`
+a signature declares a plain name; numeral `3` cannot be declared
+no declaration begins with `do`: `do` is a reserved word
+a constructor declares no level parameters of its own
+a field declares no level parameters of its own
+an axiom has no body, so `abbrev` has nothing to speak of
+`pub` is written once
+the marks are written in the order `pattern unfoldable abbrev pub`
+`axiom` stands in front of a signature, `axiom f : T`
+only a definition has a body: `unfoldable` stands in front of a definition's signature
+the `unfolding` line stands on a line of its own under the signature
+`unfolding` takes only names, on a line of its own
+`axiom` cannot appear in a `where` block, which holds fixity declarations
+a `where` block has at least one declaration; drop the `where`
+a `use` line in a block cannot bring syntax or have a glob or `..`
+this block is empty: indent its declarations below this line
+this block takes no `pub`, as only a named one does
+to open a block again, give each implicit parameter braces of its own
+a block has no braces: write `mod X where`
+a block begins `mod X … where`, with a name that is no reserved word
+the file's own line takes no `pub`
+a file has one line for its parameters: put these on the first
+the parameters of a whole module `a.M` stand on a line `mod M {ℓ} (A : Type ℓ) where`
+a module is applied as in `from a.b {ℓ, 0} t use x, y`
+to give a module another name write `use a.b as N`
+`open` is for a record value; to bring names of a block `X`, write `from X use f, g`
+this list has no field to open; name at least one
+the list of a `from` line takes no braces: write `from a.b use c, d`
+a bare `*` cannot stand with other names
+`..` makes that module's parameters this file's, and gives them no names
+in a record, `open f use …` stands directly under the field `f`
+a group follows its path with no space round the dot: `f.{x, y}`
+`package` cannot follow `package.`: a library named `package` is written escaped
+in a file's header `package.` stands only where the path of a `use` line begins
+`f {` already opens the syntax imported at 3:1
+`f g` cannot name syntax: a name is wanted
+`f` is reserved here: it opens the syntax `f {◌}` from module `a.b`
+`from` begins an import here, because a `use` follows it
+a hole cannot stand among the arguments of a module
+an implicit binder `{x : A}` can only begin a function type, `{x : A} → B`
+an instance binder `⦃x : A⦄` can only begin a function type
+`λ` here needs parentheses: it reaches as far right as it can
+`←` binds one name: `(x : A) ← e`
+in a statement of a `do` block `←` has one thing before it
+this `do` block has no statement; it takes at least one
+the last statement of a `do` block is an expression, which the block stands for in the end
+this `;` is not needed, and not allowed
+this `;` has no statement after it
+`→` cannot follow a `do` block that ends a sequence
+`×` cannot continue a Π telescope; write `(x : A) → (y : B) × C`
+a projection is written right after a name or a term in parentheses
+a binder's dot is followed by a space: `λ (x : A). t`
+this is a record TYPE, and a pattern is wanted here
+outside a `use` line, `..` stands only at the end of a record's pattern
+`hcom` takes its cap before the tubes
+this cannot continue the expression
+no operator matches here
+the expression on the left binds looser than this operator takes; parenthesize it
+`if` begins an application of `if◌then◌` here, which must be parenthesized to be an argument
+`then` is a name part of `if◌then◌` and cannot stand here
+this section of `◌+◌` must be parenthesized to be an argument
+this section needs an operand on its left; parenthesize it together with one
+`¬◌` (level 3) begins an operand here that a tighter operator takes
+a Σ binder `(x : A) ×` cannot follow an operand; it begins a type
+a Σ type `(x : A) × …` in an operand position that binds tighter; parenthesize it
+a dependent pair type `(x : A) × …` extends to the end of the expression it stands in
+non-associative operators of one level side by side; parenthesize
+operators of one precedence level whose associativity does not let them stand side by side
+an argument in braces or in `⦃ ⦄` follows the function it is given to
+a restriction `[ φ ↦ u ]` follows the type it restricts""".split("\n")
+
+    def test_a_syntax_error_in_the_proof_text_makes_the_bug_invalid(self):
+        built = "Target {target} up-to-date:\n"
+        for log, step, file, goals in (("bazel-theorem-syntax-open-bracket.log", "theorem", "proofs/Answers.antt", 2), ("bazel-theorem-syntax-cut-file.log", "theorem", "proofs/Answers.antt", 2),
+                                       ("bazel-theorem-syntax-below-the-source-line.log", "theorem", "proofs/Answers.antt", 2), ("bazel-theorem-syntax-signature-lost.log", "theorem", "proofs/Answers.antt", 1),
+                                       ("bazel-contracts-syntax-in-lemmas.log", "contracts", "lemmas/Sums.antt", 0),
+                                       ("bazel-contracts-syntax-cut-in-a-signature.log", "contracts", "lemmas/Sums.antt", 0), ("bazel-contracts-syntax-in-specs.log", "contracts", "specs/Lib.antt", 0)):
+            text = fx(log)
+            target = re.search(rf"^ERROR: .* the {step} of (\S+) failed: \(Exit 1\)", text, re.M)[1]
+            package = target[2:].split(":")[0]
+            with self.subTest(log):
+                message, own = re.search(rf"^error: (.*)\n *--> {package}/(\S+?):", text, re.M).groups()
+                self.assertEqual(own, file)
+                self.assertEqual(ak_check.syntax_error({"exit": 1, "output": text}, target), message)
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": text}, target, "", f"{package}/src/lib.rt"), [])
+                self.assertEqual(self.planted(built, text.replace(target, "{target}").replace(package + "/", "{pkg}/"), file=file), ("failed", "invalid"))
+                self.assertEqual(self.first, message)
+                # The open goals beside it would count without it
+                self.assertEqual(len(ak_check.failed_proofs({"exit": 1, "output": text.replace(f"{package}/{file}", f"{package}/src/lib.rt")}, target, "")), goals)
+
+    def test_every_wording_of_a_syntax_error(self):
+        for message in self.SYNTAX:
+            for name, error in (("on the error line", self.error(message)), ("below the source line", self.error("mend the text", message)), ("after advice", self.error("mend the text — " + message))):
+                with self.subTest(message, at=name):
+                    self.assertTrue(diag.is_syntax_error(error))
+        for step in ("theorem", "contracts"):
+            for file, syntax in (("b/money/proofs/B.antt", True), ("b/money/lemmas/deep/B.antt", True), ("b/money/specs/B.antt", True), ("b/money/src/lib.rt", False), ("json/proofs/B.antt", False),
+                                 ("b/money/tests/B.antt", False), ("b/money/proofs", False)):
+                broken = self.error("expected an expression, found end of file", file=file)
+                for name, output in (("before", self.step(broken, self.OPEN, self.error("`grind` found no proof"), step=step)), ("after", self.step(self.OPEN, self.error("`grind` found no proof"), broken, step=step))):
+                    with self.subTest(file, step=step, at=name):
+                        self.assertEqual(self.refusals(output), [] if syntax else ["spend", self.LINE])
+        with self.subTest("in the step of another target"):
+            self.assertEqual(self.refusals(self.step(self.error("expected an expression, found end of file", file="json/proofs/B.antt"), target="//json:j") + self.step(self.OPEN)), ["spend"])
+        with self.subTest("a file cut at its end, with no source line to show"):
+            self.assertEqual(self.refusals(self.step("error: expected an expression, found end of file\n --> b/money/proofs/B.antt:9:1\n  |\n9 |\n  | ^\n\n", self.OPEN)), [])
+
+    def test_what_is_no_syntax_error(self):
+        for message in ("expected type `ℕ`, but this has type `List ℕ`", "expected a type, but `x` has type `ℕ`", "`x` is not in scope; did you mean `y`?", "module `a.b` has no `x` that can be named from here",
+                        "record `k` has no field `if-x`", "`true` is not a constructor of `ℕ`: it is a constructor of `Bool`", "this `more` lands at index `1` (position 1) but the expected type `Buffer 3` has `3` there",
+                        "`f` has goals that proofs/ doesn't answer", "this tuple has 2 components but its type has 3", "the numeral `3` is checked against `Bool`, which gives numerals no meaning",
+                        "`~>` is used as an operator but no fixity for it is in scope; declare one where it is declared", "nothing named `an operand is missing` is in scope", "of this call an operand is missing", self.ADVICE + " — `grind` found no proof"):
+            with self.subTest(message):
+                self.assertFalse(diag.is_syntax_error(self.error(message)))
+        with self.subTest("the words on the source line"):
+            self.assertFalse(diag.is_syntax_error(self.error("`grind` found no proof", source="expected an expression, found end of file")))
+            self.assertFalse(diag.is_syntax_error(self.error("`grind` found no proof", source="— an operand is missing")))
+            self.assertEqual(self.refusals(self.step(self.error("`grind` found no proof")) + "\nan operand is missing\n"), [self.LINE])
+
+    def test_real_failures_that_refuse_nothing(self):
+        for log in ("bazel-antt-unknown-name.log", "bazel-contracts-unknown-name.log", "bazel-not-analysed.log"):
+            with self.subTest(log):
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, "//ws:cascabel_ws", ""), [])
+        for log in ("bazel-theorem-stopped.log", "bazel-theorem-step-limit.log", "bazel-theorem-killed.log", "bazel-compile-error.log"):
+            with self.subTest(log):
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, "//build/probe/money:cascabel_money", "build/probe/"), [])
+        for log, folder, crate in (("bazel-theorem-types-short-open.log", "probe", "ratelimit"), ("bazel-contracts-types-short-in-src.log", "probe", "ratelimit"),
+                                   ("bazel-theorem-missing-arguments.log", "agent-planted/run-ci8vmkmm", "ratelimit"),
+                                   ("bazel-theorem-function-for-less.log", "agent-planted/run-fu5reuia", "jobs")):
+            with self.subTest(log):
+                self.assertIn("but this has type `", fx(log))
+                target = f"//build/{folder}/{crate}:cascabel_{crate}"
+                self.assertIn(f" of {target} failed: (Exit 1)", fx(log))
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, ""), [])
+
+    # Real logs with errors in a specs/ file; how many count if they stand in proofs/, and in a specs/ file that was not edited.
+    # No declaration of the types in them is given, so of the mismatches only those of two relations count
+    IN_SPECS = (("bazel-contracts-number-for-alias.log", 0, 0), ("bazel-contracts-types-as-arguments.log", 0, 0), ("bazel-contracts-types-of-submodule.log", 0, 0),
+                ("bazel-contracts-data-by-tactics.log", 13, 13), ("bazel-contracts-does-not-follow.log", 1, 1), ("bazel-contracts-data-named-path.log", 1, 0),
+                ("bazel-contracts-data-by-an-operator.log", 0, 0), ("bazel-contracts-data-by-search.log", 1, 1), ("bazel-contracts-data-named-either.log", 1, 1),
+                ("bazel-contracts-text-with-a-backquote.log", 0, 0), ("bazel-contracts-constant-in-src.log", 8, 3), ("bazel-contracts-refl-and-grind.log", 6, 1),
+                ("bazel-contracts-theorem-added.log", 1, 1))
+
+    def test_an_error_in_the_specs_file_that_the_bug_edits_never_counts(self):
+        for log, in_proofs, unedited in self.IN_SPECS:
+            with self.subTest(log):
+                text = fx(log)
+                target = re.search(r"^ERROR: .* the contracts of (\S+) failed: \(Exit 1\)", text, re.M)[1]
+                names = lambda output, edited=None: ak_check.failed_proofs({"exit": 1, "output": output}, target, "", edited)
+                [file] = set(re.findall(r"\n *--> (\S+/specs/\w+\.antt):", text))
+                self.assertEqual(names(text, file), [])
+                self.assertEqual(names(text), [])   # the file is not known
+                # The same words count where the bug did not edit, if they are a tactic's, and where proofs stand
+                self.assertEqual(len(names(text, file.replace(".antt", "2.antt"))), unedited)
+                self.assertEqual(len(names(text.replace("/specs/", "/proofs/"), file)), in_proofs)
+                self.assertEqual(len(names(text.replace("/specs/", "/lemmas/"), file)), in_proofs)
+
+    def test_a_theorem_in_specs_that_the_bug_reaches_from_another_file(self):
+        built = "Target {target} up-to-date:\n"
+        for log, edited, crate, line in (("bazel-contracts-does-not-follow.log", "specs/Core.antt", "money", "inl up ↦ grind (e, l, m, up)"),
+                                         ("bazel-contracts-constant-in-src.log", "src/lib.rt", "body", "pipe_open_ok declared limit cap p hlim hopen = grind (hlim, hopen)")):
+            text = fx(log)
+            target = re.search(r"^ERROR: .* the contracts of (\S+) failed: \(Exit 1\)", text, re.M)[1]
+            text = text.replace(target, "{target}").replace(target[2:].split(":")[0] + "/", "{pkg}/")
+            own = re.search(r"--> \{pkg\}/(specs/\w+\.antt):", text)[1]
+            with self.subTest(log):
+                self.assertEqual(self.planted(built, text, file=edited), ("passed", "refused"))
+                self.assertEqual(self.planted(built, text, file=edited, refused_by=f"c/{own}: {line}"), ("passed", "refused"))
+                self.assertEqual(self.planted(built, text, file=edited, refused_by=f"c/{own}: other"), ("failed", "invalid"))
+                for same in (own, "./" + own, own.replace("/", "//"), "specs/../" + own):
+                    self.assertEqual(self.planted(built, text, file=same), ("failed", "invalid"), same)
+
+    def test_what_a_specs_file_must_say(self):
+        edited, no_proof = "b/money/src/lib.rt", "`grind` found no proof of `a ≤ 3`"
+        error = lambda *words, file="b/money/specs/A.antt": self.step(self.error(*words, file=file), step="contracts")
+        names = lambda *words, edited=edited, **place: self.refusals(error(*words, **place), edited=edited)
+        line = "money/specs/A.antt: let s = grind (h) in"
+        for words in ((no_proof,), (self.ADVICE, "`grind` found no proof, and could not check its values"), ("`omega`: the goal does not follow from what it read",),
+                      ("`cc`: the equations do not join `a` to `4`, by congruence",), ("`search`: no proof of `a ≡ 4` was found. A deeper search would find nothing either",)):
+            with self.subTest(words):
+                self.assertEqual(names(*words), [line])
+                self.assertEqual(names(*words, edited="b/money/specs/A.antt"), [])
+                self.assertEqual(names(*words, edited=None), [])
+        rw = "`rw` has no last argument, so what it leaves must be a path whose two ends are equal, and `b + 1 ≡ b + 2` is none"
+        for words in ((self.mismatch("a ≤ 3", "a ≤ 4"),), (self.mismatch("a ≤ 3", "a ≤ 4"), no_proof), (no_proof, self.mismatch("a ≤ 3", "a ≤ 4")), ("x", rw),
+                      ("this `S.one` lands at index `1` (position 1) but the expected type `IsSmall 2` has `2` there",),
+                      (no_proof, "this `S.one` lands at index `1` (position 1)"),
+                      (self.ADVICE, self.STOPPED), (no_proof, "so the goal may hold"), (no_proof, "`f` stands by its signature alone, since it was refused"),
+                      ("`omega`: the goal does not follow from what it read. A last attempt stopped at a bound of its own",)):
+            with self.subTest(words):
+                self.assertEqual(names(*words), [])
+        for file, counts in (("b/money/specs/A.antt", True), ("b/money/specs/B/A.antt", True), ("b/money/specs/proofs/A.antt", True), ("b/money/specs/../specs/A.antt", False),
+                             ("b/money/specs/./A.antt", False), ("b/money/specs//A.antt", False), ("./b/money/specs/A.antt", False), ("b/money/specs.antt", False), ("b/money/specs", False),
+                             ("b/money/specs-notes/A.antt", False), ("b/money/src/specs/A.antt", False), ("b/money/tax/specs/A.antt", False), ("b/money2/specs/A.antt", False),
+                             ("b/json/specs/A.antt", False), ("money/specs/A.antt", False), ("/m/b/money/specs/A.antt", False), ("b/money/src/lib.rt", False), ("b/money/tests/A.antt", False)):
+            for other in (edited, "b/money/specs/C.antt", "b/money/specs/a.antt", "specs/A.antt", "A.antt"):
+                with self.subTest(file, edited=other):
+                    self.assertEqual(names(no_proof, file=file, edited=other), [file.removeprefix("b/") + ": let s = grind (h) in"] if counts else [])
+        # Position decides for each error alone
+        both = self.step(self.error(no_proof, file="b/money/specs/A.antt"), self.error(no_proof, file="b/money/specs/B.antt"), step="contracts", end="found 2 errors\n")
+        self.assertEqual(self.refusals(both, edited="b/money/specs/A.antt"), [line.replace("/A", "/B")])
+
+    def test_ill_typed_text_in_a_proof_file_counts_by_definition(self):
+        for log, counted, errors in (("bazel-theorem-ill-typed-long.log", 5, 17), ("bazel-theorem-ill-typed-more.log", 3, 7), ("bazel-theorem-data-in-proofs.log", 1, 1), ("bazel-theorem-data-by-grind-in-proofs.log", 1, 1)):
+            with self.subTest(log):
+                target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                names = lambda output: ak_check.failed_proofs({"exit": 1, "output": output}, target, "", None, sources_of(target))
+                self.assertIn(f"found {errors} error", fx(log))
+                self.assertEqual(len(names(fx(log))), counted)
+                self.assertEqual(names(fx(log).replace("/proofs/", "/specs/")), [])
+
+    def test_what_stands_in_the_proofs_of_the_crate(self):
+        no_proof = "`grind` found no proof of `a ≤ 3`"
+        for file, counts in (("b/money/proofs/A.antt", True), ("b/money/proofs/Impls/A.antt", True), ("b/money/lemmas/A.antt", True), ("b/money/lemmas/B/C.antt", True),
+                             ("b/money/specs/A.antt", False), ("b/money/specs/proofs/A.antt", False), ("b/money/specs/proofs-notes/A.antt", False),
+                             ("b/money/proofs-notes/A.antt", False), ("b/money/my-proofs/A.antt", False), ("b/money/proofs", False), ("b/money/proofs.antt", False),
+                             ("b/money/src/lib.rt", False), ("b/money/src/proofs/A.antt", False), ("b/money/tests/A.antt", False), ("b/money/A.antt", False),
+                             ("b/money/tax/proofs/A.antt", False), ("b/money2/proofs/A.antt", False), ("b/json/proofs/A.antt", False), ("json/proofs/A.antt", False),
+                             ("money/proofs/A.antt", False), ("proofs/A.antt", False), ("a/b/money/proofs/A.antt", False), ("/m/b/money/proofs/A.antt", False),
+                             ("external/rattle+/b/money/proofs/A.antt", False), ("b/money/proofs/../specs/A.antt", False), ("b/money/Proofs/A.antt", False)):
+            for message in (no_proof, self.mismatch("a ≤ 3", "a ≤ 4")):
+                with self.subTest(file, message=message):
+                    self.assertEqual(self.refusals(self.step(self.error(message, file=file))), [file.removeprefix("b/") + ": let s = grind (h) in"] if counts else [])
+
+    def test_a_crate_at_the_root_of_its_module(self):
+        for file, counts in (("proofs/A.antt", True), ("lemmas/B/A.antt", True), ("money/proofs/A.antt", False), ("src/lib.rt", False), ("proofs", False)):
+            with self.subTest(file):
+                step = self.step(self.error("`grind` found no proof", file=file), target="//:m")
+                self.assertEqual(bool(self.refusals(step, target="//:m", prefix="")), counts)
+
+    def test_a_real_short_mismatch_must_stand_in_a_whole_failed_report(self):
+        log, target = fx("bazel-theorem-types-short.log"), "//build/probe/core:cascabel_core"
+        names = lambda output, code=1: ak_check.failed_proofs({"exit": code, "output": output}, target, "build/probe/")
+        self.assertEqual(len(names(log)), 1)
+        whole = log.index("found 1 error") + len("found 1 error")
+        for end in range(log.index("ERROR: "), whole):
+            self.assertEqual(names(log[:end]), [], log[end - 40:end])
+        self.assertEqual(names(log.replace("error: expected", "warning: expected")), [])
+        self.assertEqual(names(log.replace("error: expected", "warning: expected"), code=0), [])
+        self.assertEqual(names(log, code=0), [])
+        self.assertEqual(names(log.replace("(Exit 1)", "(Killed)")), [])
+        self.assertEqual(names(log.replace("core/proofs/", "core/src/")), [])
+
+    def test_the_invariants_of_a_static(self):
+        log, target = fx("bazel-theorem-static-invariant.log"), "//build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz"
+        names = lambda output, code=1: ak_check.failed_proofs({"exit": code, "output": output}, target, "build/agent-planted/run-lkd6pgd3/")
+        self.assertEqual(len(names(log)), 1)
+        for end in range(log.index("ERROR: "), log.index("found 1 error") + len("found 1 error")):
+            self.assertEqual(names(log[:end]), [], log[end - 40:end])
+        words = "these invariants of its values aren't proved"
+        for other in (log.replace("error: these", "warning: these"), log.replace("(Exit 1)", "(Killed)"), log.replace("the theorem of", "the codegen of"),
+                      log.replace(words, "expected `u64`, found `bool`"), log.replace(words, f"no file `{words}`"), log.replace(words, "nothing is said of " + words),
+                      log.replace(words, "expected `=`, found a string").replace("pub static UTC: Zone = Zone {", f'"{words}"')):
+            self.assertEqual(names(other), [])
+        self.assertEqual(names(log, code=0), [])
+
+    def test_wordings_of_a_refusal(self):
+        for message, *below in (
+                ("`grind` found no proof",),
+                (self.ADVICE, "`grind` found no proof, and could not check its values"),
+                (self.ADVICE, "under `only` the hypotheses are few: `grind` found no", "proof of `a`"),
+                ("change the statement — `grind`: the goal does not follow.",),
+                ("change the statement", "`grind`: the goal does not follow."),
+                ("`omega`: the part `x` of the goal does not follow from what it read.",),
+                ("`omega`: the goal does not follow from what it read. A fact that it needs may stand in no hypothesis: hand it over in the list",),
+                ("this `S.one` lands at index `1` (position 1) but the expected type `IsSmall 2` has `2` there — long terms are shown computed",),
+                ("computed as far as they go, the two indices differ only where one has `1` (the constructor's) and the other has `2`",
+                 "this `S.one` lands at index `1` (position 1) but the expected type `Two`, which is `IsSmall 2`,", "has `2` there"),
+                ("give a proof of that as the last argument, `simp L t`", "`simp` has no last argument, so what it leaves must be a path whose",
+                 "two ends are equal, and `a ≡ b` is none"),
+                ("`search`: no proof of `a ≤ b` was found", "`omega` was tried too, since the list holds its set, and it found no proof. In its own words: "
+                 "`omega`: the goal does not follow from what it read"),
+                ("`search`: no proof of `a ≡ 4` was found. A deeper search would find nothing either",),
+                ("list the missing equation with its arguments", "`cc`: the equations do not join `a` to `4`, by congruence"),
+                ("list the fact that is missing", "`grind_qf` finds no proof of `a` from the facts alone"),
+                ("`grind` found no proof of `IsMarkup (60 ∷ [])`; list a lemma or a constructor that proves it",),
+                ("`grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `Ticket 3`, at `n` = `2`",)):
+            with self.subTest(message, below=below):
+                self.assertEqual(self.refusals(self.step(self.error(message, *below))), [self.LINE])
+
+    def mismatch(self, wanted, found):
+        return f"expected type `{wanted}`, but this has type `{found}`"
+
+    def test_a_mismatch_of_two_claims_in_a_proof_file(self):
+        for wanted, found in (("a ≤ 4", "a ≤ 3"), ("List ℕ ≡ List Bool", "List ℕ ≡ List ℕ"), ("false ≡ true", "false ≡ false"), ("SwInv n a", "a ≤ 3"), ("Good None", "Good (Some a)"), ("b ≡ ?0 a b", "c ≡ d"),
+                              ("Allowed 3", "Allowed 4"), ("Key", "Params"), ("P.Key", "Key × ℕ"), ("Key → ℕ", "(n : ℕ) (k : Key) → ℕ"), ("Two", "IsSmall 3")):
+            omega = "`omega` may prove what is wanted"
+            for error in (self.error(self.mismatch(wanted, found)),
+                          self.error(self.mismatch(wanted, found) + " — " + omega),
+                          self.error("write the step — " + self.mismatch(wanted, found)),
+                          self.error("as printed, the two types differ only where one has `a` (expected) and the other has `b` (found): " + self.mismatch(wanted, found)),
+                          self.error(self.mismatch(wanted, found), "computed as far as they go, the two types are `a ≤ 3 × 0 ≤ 3` (expected) and", "`Path ℕ a 4` (found)"),
+                          self.error("write the step", "as printed, the two types agree until one ends", self.mismatch(wanted, found)),
+                          self.error("write the step", f"expected type `{wanted}`", f"but this has type `{found}`", omega),
+                          self.error("write the step", "expected type", f"  `{wanted}`,", "but this has type", f"  `{found}`")):
+                with self.subTest(error):
+                    self.assertEqual(self.refusals(self.step(error)), [self.LINE])
+                    self.assertEqual(self.refusals(self.step(error.replace("/proofs/", "/specs/"))), [])
+
+    def test_a_mismatch_needs_a_claim_on_both_sides(self):
+        unknown = ("Type 0", "Type 1", "Type", "⊤", "⊥", "Unit {0}", "Unknown", "Unknown 3", "x", "P.Unknown", "Q.Key", "Fin 3", "Key × Type 0", "ℕ × ⊤", "ℕ", "List Key", "(a ≤ 3) × (b ≤ 3)", "(n : ℕ) → n ≤ 3",
+                   "a ≤ 3 + (…[90 bytes]…)", "Good (Some a…", "Good a …[90 bytes]… b", "a ∈ xs", "a ≤ 3 ↔ b ≤ 3")
+        for known in ("a ≤ 4", "Key", "Good None"):
+            for other in unknown:
+                for wanted, found in ((known, other), (other, known), (other, other)):
+                    for error in (self.error(self.mismatch(wanted, found)), self.error("write the step", f"expected type `{wanted}`", f"but this has type `{found}`"),
+                                  self.error("`grind` found no proof — " + self.mismatch(wanted, found))):
+                        with self.subTest(error):
+                            self.assertEqual(self.refusals(self.step(error)), [])
+        # What the checker says that a type computes to is held to the same
+        for words in ("computed as far as they go, the two types are `{}` (expected) and `a ≤ 3` (found)", "computed as far as they go, the two types are `a ≤ 3` (expected) and `{}` (found)"):
+            for other in ("Type 0", "⊤", "Unknown 3", "List ℕ", "ℕ × ℕ", "a ≤ 3 …[90 bytes]… 4"):
+                with self.subTest(words, other=other):
+                    self.assertEqual(self.refusals(self.step(self.error(self.mismatch("SwInv n a", "a ≤ 3"), words.format(other)))), [])
+        self.assertEqual(self.refusals(self.step(self.error(self.mismatch("SwInv n a", "a ≤ 3"), "computed as far as they go, the two types are", "`⊤` (expected) and `a ≤ 3` (found)"))), [])
+        self.assertEqual(self.refusals(self.step(self.error("write the step", "expected type", "`⊤`", "but this has type", "`a ≤ 3`"))), [])
+        # What stands behind a text that holds a backquote is not read as a type
+        self.assertEqual(self.refusals(self.step(self.error(self.mismatch("a ≤ 4", "a ≤ 3") + ' at `Mark "` this has type `ℕ`"`'))), [self.LINE])
+        # A name that is not in scope stands in the line to paste
+        for name, counts in (("Good as Fits", True), ("Bad as Fits", False)):
+            message = (self.mismatch("Key", "Fits 3"), f"(to paste this, add: from Rattle.m.specs use {name})")
+            self.assertEqual(self.refusals(self.step(self.error(*message))), [self.LINE] if counts else [])
+        # A constructor at another index: the expected type is that of both sides
+        index = "this `S.one` lands at index `1` (position 1) but the expected type `{}` has `2` there"
+        for wanted, counts in (("IsSmall 2", True), ("Unknown 2", False), ("Fin 2", False), ("IsSmall (2…[90 bytes]…)", False), ("Two`, which is `IsSmall 2`,", True), ("Two`, which is `Fin 2`,", False), ("Unknown`, which is `IsSmall 2`,", False)):
+            message = index.format(wanted) if "which" not in wanted else index.replace("`{}` has", "`" + wanted + " has")
+            with self.subTest(message):
+                self.assertEqual(self.refusals(self.step(self.error(message))), [self.LINE] if counts else [])
+        with self.subTest("no source is known"):
+            for wanted, found, counts in (("a ≤ 4", "a ≤ 3", True), ("Key", "Params", False)):
+                output = {"exit": 1, "output": self.step(self.error(self.mismatch(wanted, found)))}
+                self.assertEqual(ak_check.failed_proofs(output, self.TARGET, "b/"), [self.LINE] if counts else [])
+
+    def test_a_plain_value_given_or_wanted_is_a_misplaced_argument(self):
+        for value in ("ℕ", "ℤ", "Bool", "String", "Poll ℕ", "Poll Entry", "List ℕ", "List Entry", "List (a ≡ b)", "Option (ℕ × Key)", "Result Key (List ℕ)", "List\n        (Option Key)", "ℕ → Bool",
+                      "ℕ × Bool", "(ℕ → List ℕ) → ℕ ⊎ Bool", "List (Option (ℕ × …[90 bytes]… × ℕ))", "Option (List (ℕ × …[90 bytes]… Bool",
+                      "List Key × ℕ", "ℕ × List Key", "Option Key ⊎ ℕ", "ℕ → List Key", "(List Key × ℕ) × Option Key", "ℕ × (Bool ⊎ List Key)", "List (Key × Key) × ℕ", "(n : ℕ) → List Key", "(m n : ℕ) (b : Bool) → ℕ",
+                      "(ℕ)", "ℕ × …[90 bytes]… × List Key", "ℕ × List Key × …", "ℕ × List Key × Opti…", "ℕ × Bo…[90 bytes]… × ℕ", "ℕ × List (Key × …[90 bytes]… Key", "(List (ℕ × …[90 bytes]… Key", "P.ℕ", "std.Option.Option Key", "P.List Key × ℕ"):
+            for other in ("a ≤ 4", "Params", "SwInv n a", "ℕ"):
+                for wanted, found in ((value, other), (other, value)):
+                    for message in ((self.mismatch(wanted, found),), ("write the step", f"expected type `{wanted}`", f"but this has type `{found}`")):
+                        with self.subTest(message):
+                            self.assertEqual(self.refusals(self.step(self.error(*message))), [])
+        # The list of them is a second guard: these are found in no crate either
+        for value in ("ℕ", "ℤ", "Bool", "String", "List (Option Key)", "Option Key", "Result Key ℕ", "Poll Key", "ℕ × List Key", "ℕ → Bool", "ℕ ⊎ Bool", "List (Key → Key)", "(ℕ × Bool)", "(n m : ℕ) (b : Bool) → ℕ", "P.ℕ"):
+            with self.subTest(value):
+                self.assertTrue(ak_check._is_value_type(value))
+        for other in ("Key", "Key × ℕ", "ℕ → Key", "Bool ⊎ Key", "List ℕ ≡ List ℕ", "Listed ℕ", "Naturalℕ", "ℕ Key", "(Key)", "(n : ℕ) (k : Key) → ℕ", "Good (Some a)", "Good (ℕ)", "a ≤ 3"):
+            with self.subTest(other):
+                self.assertFalse(ak_check._is_value_type(other))
+        # An alias, which the checker computes
+        self.assertEqual(self.refusals(self.step(self.error(self.mismatch("Log", "Key"), "computed as far as they go, the two types are `List ℕ` (expected) and `Pair` (found)"))), [])
+        self.assertEqual(self.refusals(self.step(self.error(self.mismatch("Log", "Key"), "computed as far as they go, the two types are `Pair` (expected) and", "`ℕ` (found)"))), [])
+        # What a tactic did not prove is refused, whatever else the message quotes
+        self.assertEqual(self.refusals(self.step(self.error("`grind` found no proof of `a ≤ 3`", "expected type `ℕ`"))), [self.LINE])
+
+    def test_types_that_an_import_renames(self):
+        """The checker prints a type by the name that the file has for it. `run_planted` reads the names from the changed copy."""
+        for log, printed in (("bazel-theorem-value-types-renamed.log", "`Seq Key × Count`"), ("bazel-theorem-value-type-of-a-module.log", "`P.ℕ`"), ("bazel-theorem-value-type-renamed-twice.log", "`Tally`"),
+                             ("bazel-theorem-list-renamed-twice.log", "`Row Tally`"), ("bazel-theorem-universe-for-key.log", "`Type 0`"), ("bazel-theorem-pair-with-a-universe.log", "`List Key × Type 0`"),
+                             ("bazel-theorem-unit-for-key.log", "`⊤`")):
+            with self.subTest(log):
+                target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                self.assertRegex(fx(log), r"expected\) and " + re.escape(printed) + "|has type " + re.escape(printed))
+                small = "\n".join(("from RattleGenerated.Prelude use ◌≡◌", "from Rattle.cascabel_ratelimit.types use Key, State", "from Rattle.cascabel_ratelimit.crate.proofs.Names use Count, Seq, Count as Tally, Seq as Row"))
+                files = {"proofs/Names.antt": "pub from RattleGenerated.Prelude use ℕ as Count, List as Seq\n", "proofs/Small.antt": small, "proofs/Whole.antt": small + "\nuse RattleGenerated.Prelude as P\n"}
+                crates = sources_of(target)
+                crates.files.update({f"{target[2:].split(':')[0]}/{f}": text for f, text in files.items()})
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, "", None, crates), [])
+                claim = fx(log)
+                for x in re.findall(r"(?:has type|\(expected\) and) `([^`]*)`", claim):
+                    claim = claim.replace(f"`{x}`", "`State`")
+                self.assertGreater(len(ak_check.failed_proofs({"exit": 1, "output": claim}, target, "", None, crates)), 0)   # the crate's own types on both sides
+        # Real calls of a lemma that takes its arguments in another order now. The words are those of a crate's types; what they mean is not
+        head, spec = "from Rattle.cascabel_ratelimit.types use Key, State\n", "U : Type 1\nU = Type 0\n"
+        for log, line, text, other in (
+                ("variable-in-a-where", "go State x k = poly State x k", "w-poly n k = go ℕ n k where\n  go : (A : Type 0) → A → (k : Key) → ℕ\n  go State x k = poly State x k\n", ("State x", "S x")),
+                ("variable-in-a-block", "b-poly State x k = poly State x k", "mod _ (n0 : ℕ) where\n\n  pub start : ℕ\n  start = n0\n\n  b-poly State x k = poly State x k\n", ("State x", "S x")),
+                ("variable-before-an-operator", "State ⊙ p = poly State p.0 p.1", "pub ◌⊙◌ : (A : Type 0) (p : A × Key) → ℕ\nState ⊙ p = poly State p.0 p.1\n", ("State", "S")),
+                ("variable-in-a-type", "c-two k = two pn pb k", "", None),
+                ("name-hidden-in-a-block", "q2 n k = paired n k", "from Rattle.cascabel_ratelimit.specs use *\nmod _ (n0 : ℕ) where\n\n  abbrev pub Fits : Type 0\n  Fits = ℕ\n", ("Fits", "Fit")),
+                ("pair-with-a-named-universe", "c-p-univ c k = p-univ c k", "from Rattle.cascabel_ratelimit.crate.proofs.Lemmas use U\n", ("Type 0", "Key")),
+                ("function-into-a-named-universe", "c-preds k = preds pkey pst k", "", ("Type 0", "Key"))):
+            out = fx(f"bazel-theorem-{log}.log")
+            target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", out, re.M)[1]
+            package, crates = target[2:].split(":")[0], sources_of(target)
+            line = package + "/proofs/V.antt: " + line
+            crates.files[f"{package}/specs/Lib.antt"] = "pub data Fits : Type 0 where\n"
+            crates.files[f"{package}/proofs/Lemmas.antt"] = head + spec
+            crates.files[f"{package}/proofs/V.antt"] = head + text
+            with self.subTest(log):
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": out}, target, "", None, crates), [])
+            if other:   # without the variable, the hiding name or the universe it is a type of the crate that is given for another
+                crates = sources_of(target)
+                crates.files.update({f"{package}/specs/Lib.antt": "pub data Fits : Type 0 where\n", f"{package}/proofs/Lemmas.antt": head + spec.replace(*other), f"{package}/proofs/V.antt": head + text.replace(*other)})
+                with self.subTest(log + ", a type of the crate"):
+                    self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": out}, target, "", None, crates), [line])
+        # The same calls, where a name or a sign means something else than the crate's type, or the language's relation, that is written so
+        head = "from RattleGenerated.Prelude use true, ◌≡◌\nfrom Rattle.cascabel_ratelimit.types use Key, State, Entry\n"
+        glob = "pub mod Sub\nfrom Sub use *\n"
+        fits = {"V/Sub": "from RattleGenerated.Prelude use ℕ\n\npub data Fits : Type 0 where\n  fits : ℕ → Fits\n", "Al": "from RattleGenerated.Prelude use ℕ\n\nabbrev pub Fits : Type 0\nFits = ℕ\n"}
+        ops = "from RattleGenerated.Prelude use ℕ\n\ninfixl 10 ◌{0}◌\nabbrev pub ◌{0}◌ : Type 0 → Type 0 → Type 0\nA {0} B = {1}\n"
+        for log, line, text, others, where, without in (
+                ("variable-called-as-a-relation", "q ◌≤◌ x k = p2 ◌≤◌ x k", "\npub q : (◌≤◌ : ℕ → ℕ → Type 0) → ◌≤◌ 0 1 → (k : Key) → same_key k k ≡ true\nq ◌≤◌ x k = p2 ◌≤◌ x k\n", {}, "V", ("◌≤◌", "S")),
+                ("section-over-a-relation", "q x k = p2 ◌≤◌ x k", "\nmod _ (◌≤◌ : ℕ → ℕ → Type 0) where\n  infix 50 ◌≤◌\n\n  pub q : 0 ≤ 1 → (k : Key) → same_key k k ≡ true\n  q x k = p2 ◌≤◌ x k\n", {}, "V", ("◌≤◌", "S")),
+                ("variable-called-path", "q Path x k = p3 Path x k", "\npub q : (A : ℕ → ℕ → ℕ → Type 0) → A 1 2 3 → (k : Key) → same_key k k ≡ true\nq Path x k = p3 Path x k\n", {}, "V", ("Path", "P")),
+                ("type-by-an-operator", "q1 c k = g1 c k", "from Rattle.cascabel_ratelimit.crate.proofs.Ops use ◌given◌\n", {"Ops": ops.format("given", "A")}, "V", ("◌given◌", "given")),
+                ("pair-with-an-operator-of-a-glob", "q2 c k = n2 c k", "pub mod Ops\nfrom Ops use *\n", {"V/Ops": ops.format("of", "B")}, "V/Ops", ("◌of◌", "of")),
+                ("older-import-form", "q1 c k = n1 c k", "use RattleGenerated.Prelude.{ℕ as Fits}\n" + glob, fits, "V", ("ℕ as Fits", "ℕ")),
+                ("escaped-name", "q1 c k = n1 c k", "from RattleGenerated.Prelude use ℕ as «Fits»\n" + glob, fits, "V", (" as «Fits»", "")),
+                ("import-by-a-path", "q2 c k = n2 c k", "from Rattle.cascabel_ratelimit.crate.proofs use Al.Fits\n" + glob, fits, "V", ("Al.Fits", "Al.other")),
+                ("private-name-behind-a-glob", "q3 c k = n3 c k", glob, {"V/Sub": "data Unit : Type 0 where\n  unit : ℕ → Unit\n"}, "V/Sub", ("data Unit", "pub data Unit")),
+                ("field-of-a-variable", "q Sub x k = p1 Sub x k", "pub mod Sub\n\npub q : (S : Shape) → S.Fits → (k : Key) → same_key k k ≡ true\nq Sub x k = p1 Sub x k\n", fits, "V", ("q Sub x", "q S x"))):
+            out = fx(f"bazel-theorem-{log}.log")
+            target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", out, re.M)[1]
+            package, files = target[2:].split(":")[0], {"V": head + text, **others}
+            for name, want in ((log, []), (log + ", without it", [package + "/proofs/V.antt: " + line])):
+                crates = sources_of(target)
+                crates.files.update({f"{package}/proofs/{f}.antt": x.replace(*without) if want and f == where else x for f, x in files.items()})
+                with self.subTest(name):
+                    self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": out}, target, "", None, crates), want)
+        log = fx("bazel-theorem-claim-renamed-twice.log")
+        target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", log, re.M)[1]
+        self.assertIn("expected type `Fine m`, but this has type `Fine n`", log)
+        names, small = "pub from Rattle.cascabel_ratelimit.specs use Fits as Good\n", "from Rattle.cascabel_ratelimit.crate.proofs.Names use Good as Fine\n"
+        for specs, counts in (("pub data Fits : ℕ → Type 0 where\n  fits : Fits 1\n", True), ("pub from RattleGenerated.Prelude use List as Fits\n", False), ("abbrev pub Fits : ℕ → Type 0\nFits n = List ℕ\n", False), ("", False)):
+            crates = sources_of(target)
+            crates.files.update({f"{target[2:].split(':')[0]}/{f}": text for f, text in (("specs/Lib.antt", specs), ("proofs/Names.antt", names), ("proofs/Small.antt", small))})
+            with self.subTest(specs):
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": log}, target, "build/", None, crates),
+                                 [target[2:].split(":")[0].removeprefix("build/") + "/proofs/Small.antt: c-fitted n m p q = fitted n m p q"] if counts else [])
+        built, imports = "Target {target} up-to-date:\n", "pub from RattleGenerated.Prelude use ℕ as Count,\n    List  as\n    Seq\nfrom Rattle.c.types use Key, Key as Own -- , Seq as Key\n"
+        for found, status in (("Own", "refused"), ("Own × Count", "refused"), ("Count", "invalid"), ("Seq Own", "invalid"), ("Unknown", "invalid")):
+            text = self.PROOF.replace("grind found no proof", self.mismatch("Key", found))
+            with self.subTest(found):
+                self.assertEqual(self.planted(built, text, files=[("c/proofs/P.antt", imports), ("c/src/lib.rt", "pub struct Key;\n")])[1], status)
+                self.assertEqual(self.planted(built, text, files=[("c/proofs/P.antt", imports)])[1], "invalid")
+        # The names are those of the changed copy
+        text = self.PROOF.replace("grind found no proof", self.mismatch("Key", "Key × Key"))
+        here = [("c/proofs/P.antt", "good"), ("c/proofs/Q.antt", "from Rattle.c.types use Key\n"), ("c/src/lib.rt", "pub struct Key;\n")]
+        self.assertEqual(self.planted(built, text, files=here)[1], "invalid")
+        self.assertEqual(self.planted(built, text.replace("P.antt", "Q.antt"), files=here)[1], "refused")
+        self.assertEqual(self.planted(built, text.replace("P.antt", "Q.antt"), files=here, file="src/lib.rt", old="pub struct Key;\n", new="bad")[1], "invalid")
+
+    def test_proofs_that_no_longer_fit_the_code(self):
+        for log, words in (("bazel-theorem-arguments-in-another-order.log", "expected type `List ℕ`, but this has type `ℕ`"),
+                           ("bazel-theorem-one-argument-less.log", "1 explicit argument more than `windowed` takes"),
+                           ("bazel-theorem-one-argument-more.log", "expected type `ℕ`, but this has type `List ℕ`"),
+                           ("bazel-theorem-poll-for-key.log", "expected type `Key`, but this has type `Poll ℕ`"),
+                           ("bazel-theorem-pair-with-a-list.log", "expected type `Key`, but this has type `List Key × ℕ`"),
+                           ("bazel-theorem-sum-with-an-option.log", "expected type `Key`, but this has type `Option Key ⊎ ℕ`"),
+                           ("bazel-theorem-hole-by-omega.log", "the term in it doesn't fit: under `only` the hypotheses are just those that the goal binds: `omega`: the goal does not follow"),
+                           ("bazel-theorem-number-for-proof.log", "expected type `a < s + w`, but this has type `ℕ`"),
+                           ("bazel-theorem-ill-typed-short.log", "expected type `List ℕ`, but this has type `ℕ`")):
+            with self.subTest(log):
+                target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                self.assertIn(words, fx(log))
+                self.assertRegex(fx(log), r"\n *--> \S+/proofs/\w+\.antt:")
+                self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, ""), [])
+
+    def test_a_term_in_a_hole(self):
+        for below in ("the term in it doesn't fit: " + self.mismatch("a ≤ b + 1", "a ≤ b"), "the term in it doesn't fit: `grind` found no proof"):
+            for message in (("this hole needs `a ≤ b + 1`", below), ("this hole needs `a ≤ b + 1` — " + below,), ("write the step", "this hole needs", "`a ≤ b + 1`", below)):
+                with self.subTest(message):
+                    self.assertEqual(self.refusals(self.step(self.error(*message))), [])
+
+    def test_omega_at_a_named_field_does_not_say_whether_it_met_a_bound(self):
+        """A true claim whose product `omega` does not multiply out reads like a false one."""
+        log, target = fx("bazel-theorem-omega-field-product.log"), "//build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit"
+        self.assertIn(f"the theorem of {target} failed: (Exit 1)", log)
+        self.assertIn("error: `omega` can't prove `product`: ", log)
+        self.assertNotIn("multiplied out", log)
+        self.assertEqual(ak_check.failed_proofs({"exit": 1, "output": log}, target, ""), [])
+        self.assertEqual(self.refusals(self.step(self.error("`omega` can't prove `in_range`: n ≤ 9", "possible counterexample: n = 10"))), [])
+
+    def test_a_tactic_at_a_bound_of_its_own(self):
+        for log, words, want in (("bazel-theorem-omega-product-too-large.log", "monomials was not multiplied out", 0),
+                                 ("bazel-theorem-omega-too-many-cases.log", "stopped at a bound of its own: more than 128 case splits", 0),
+                                 ("bazel-theorem-omega-forgotten-piece.log", "the goal does not follow", 1),
+                                 ("bazel-theorem-cc-instances.log", "More than 16 instances of `nil-right` fitted, and the first 16 were taken", 0),
+                                 ("bazel-theorem-cc-false.log", "the equations do not join", 1)):
+            with self.subTest(log):
+                target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                self.assertIn(words, fx(log))
+                self.assertRegex(fx(log), "the goal does not follow|the equations do not join")
+                self.assertEqual(len(ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, "")), want)
+
+    def test_a_tactic_that_says_that_it_met_a_bound(self):
+        refusal = "`omega`: the goal does not follow from what it read"
+        self.assertEqual(self.refusals(self.step(self.error(refusal, "It passed over 2 in reach that it does not read"))), [self.LINE])
+        for bound in ("It did not look at every field: it enters at most 9 records", "`simp`: the search for a side condition stopped 9 lemmas deep, with lemmas still to try",
+                      "`simp`: the search for a side condition stopped after 9 lemmas had fitted", "a part stands open, where the search met the call's depth of 9",
+                      "a part stands open, where the search spent the call's count of 9", "`grind`, which it asks because the list holds `arith`, ran on in one computation and was broken off",
+                      "Running the listed lemmas of one premise forward broke off", "The listed lemmas of one premise yield more than was tried",
+                      "A fact that `f` yields, and maybe others, was left out: looking at it took over 9 steps"):
+            with self.subTest(bound):
+                self.assertEqual(self.refusals(self.step(self.error(refusal, bound))), [])
+
+        for file in ("proofs/Answers.antt", "specs/Facts.antt"):
+            for more, counts in (("", True), (". More than 16 instances of `nil-right`, `g` fitted, and the first 16 were taken. `cc` uses each equation as it stands", False)):
+                with self.subTest(file, more=more):
+                    error = self.error("list the missing equation", "`cc`: the equations do not join `f xs` to `xs`, by congruence; 16 equation(s) were taken: `nil-right {xs = xs}`" + more, file="b/money/" + file)
+                    self.assertEqual(bool(ak_check.failed_proofs({"exit": 1, "output": self.step(error)}, self.TARGET, "b/", "b/money/src/lib.rt")), counts)
+
+    def test_a_mismatch_that_decides_nothing(self):
+        for below in ("this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`",
+                      "a function is wanted here: an argument may stand at the wrong place; if this is a clause's whole body, name the function's argument left of the `=`",
+                      "`_` (`?0`, introduced at 2:9) must be one term over the variables in scope there, and `x` is not among them, so no value for it can make the two sides agree",
+                      "as printed, the two types are identical", "it stopped while comparing two types",
+                      "this call also writes 2 explicit arguments more than `f` takes: an argument after an extra one stands at the wrong place",
+                      "this call also writes 1 explicit argument more than `f` takes",
+                      "`f` stands by its signature alone, since it was refused or left something undetermined, and it does not compute until that is mended",
+                      "`f`, `g` stand by their signatures alone, since they have holes"):
+            with self.subTest(below):
+                self.assertEqual(self.refusals(self.step(self.error(self.mismatch("0 < k", "k ≢ 0"), below))), [])
+                self.assertEqual(self.refusals(self.step(self.error(self.mismatch("0 < k", "k ≢ 0") + " — " + below))), [])
+        # The end of the message is cut off, and with it what the checker may have said of a missing argument
+        cut = self.mismatch("a ≡ b", "a ≡ c + (c").rstrip("`") + "…[+90 bytes]"
+        self.assertEqual(self.refusals(self.step(self.error("write the step", cut))), [])
+        self.assertEqual(self.refusals(self.step(self.error("`grind` found no proof of `a", "+ b…[+90 bytes]"))), [])
+
+    def test_values_that_break_the_goal_are_cut(self):
+        """`grind` ends its search where it finds them, so what is cut off takes nothing back."""
+        for log, step, own in (("bazel-theorem-grind-values-cut.log", "theorem", "proofs/Trace.antt"), ("bazel-contracts-grind-values-cut.log", "contracts", "specs/Reach.antt")):
+            with self.subTest(log):
+                target = re.search(rf"^ERROR: .* the {step} of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                package = target[2:].split(":")[0]
+                self.assertRegex(fx(log), r"…\[\+\d+ bytes\]\n\nfound 1 error\n")
+                [name] = ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, package + "/", f"{package}/src/lib.rt")
+                self.assertTrue(name.startswith(own + ": ls12 "), name)
+        fails, cut = ": the goal does not follow. The hypotheses hold, and the goal fails, at ", "`xs` = `1 ∷ 2…[+90 bytes]"
+        for message, counts in (("`grind`" + fails, True), ("`grind_qf`" + fails, True), ("`omega`" + fails, False), ("`grind` found no proof, so these may not break the goal: ", False),
+                                ("`cc`: the equations do not join `a` to `b`, at ", False), ('`grind` found no proof at `"`grind`: the goal does not follow"`, at ', False), ('`omega` at `"`grind`: the goal does not follow"`' + fails, False), ("so the goal may hold — `grind`" + fails, False)):
+            for error in (self.error(message + cut), self.error("change the statement — " + message, cut), self.error("change the statement", message + "`n` = `4`, …[+9 bytes]")):
+                with self.subTest(error):
+                    self.assertEqual(self.refusals(self.step(error)), [self.LINE] if counts else [])
+        self.assertEqual(self.refusals(self.step(self.error("`grind`" + fails + "`x…[+9 bytes]", "it stopped"))), [])
+        self.assertEqual(self.refusals(self.step(self.error("`grind`" + fails + "…[+9 bytes] `n` = `4`"))), [])
+
+    def test_a_text_that_holds_a_backquote(self):
+        for wanted, counts in (('Mark "x"', True), ('Mark "` does not follow `"', False), ('Mark "\\"` found no proof `"', False)):
+            for message in (self.mismatch(wanted, 'Mark "y"'), f"`{wanted}` is not in scope"):
+                with self.subTest(message):
+                    self.assertEqual(self.refusals(self.step(self.error(message))), [self.LINE] if counts and "expected" in message else [])
+
+    def test_a_long_text_is_cut_and_has_no_closing_quote(self):
+        for log, line in (("bazel-theorem-long-texts-by-grind.log", "bad s t n h i j = grind (h, i, j)"), ("bazel-theorem-long-text-for-another.log", "bad s h = h")):
+            with self.subTest(log):
+                target = re.search(r"^ERROR: .* the theorem of (\S+) failed: \(Exit 1\)", fx(log), re.M)[1]
+                self.assertRegex(fx(log), r'"(a+|b+)…`')
+                self.assertEqual([x.split(": ", 1)[1] for x in ak_check.failed_proofs({"exit": 1, "output": fx(log)}, target, "")], [line])
+        long, odd, no_proof = "a" * 299 + "…", 'Mark "` in a text"', "`grind` found no proof"
+        for message, counts in ((f'`search`: no proof of `s ≡ "{long}` was found, and {no_proof}', True), (f'at `s` = `"b" ≡ "{long}`: {no_proof}', True),
+                                (f"{no_proof} at `{odd}`", True), (f"at `{odd}`: {no_proof}", False), (f'at `"{long}` and `{odd}`: {no_proof}', False),
+                                (f'{no_proof} at `"{long}` and `{odd}`', True), (f'at `Mark "x…`: {no_proof}', False), (f'{no_proof} at `Mark "x…`', True),
+                                (f'at `s` = `"\\"{long}`: {no_proof}', True), (f'at `s` = `"{"→" * 99}…`: {no_proof}', True),
+                                (f'at `"{long}`: {no_proof}, at `"{long}` and `{odd}`', False),
+                                (f'`Mark "{long}` found no proof `"` is not in scope', False),
+                                (f"{no_proof} at `{odd}`, so the goal may hold", False), (f"{no_proof} at `{odd}`", True),
+                                (f"{no_proof} at `{odd}`, but it", None)):
+            with self.subTest(message):
+                below = ("stopped while computing",) if counts is None else ()
+                self.assertEqual(self.refusals(self.step(self.error(message, *below))), [self.LINE] if counts else [])
+
+    def test_what_rw_leaves(self):
+        for left, counts in (("b + 1 ≡ b + 2", True), ("f (x ≡ y) ≡ 1", True), ("get_elem? xs i ≡ a", True), ("b ≤ 3", False), ("b ≡ ?0", False), ("a ≤ b → c ≡ d", False),
+                             ("a ≤ b × c ≡ d", False), ("a ≤ b ⊎ c ≡ d", False), ("a ≤ b ↔ c ≡ d", False), ("a ≡ b ≡ c", False), ("Box (a ≡ b)", False), ("List ℕ", False)):
+            message = f"`rw` has no last argument, so what it leaves must be a path whose two ends are equal, and `{left}` is none"
+            with self.subTest(left):
+                self.assertEqual(self.refusals(self.step(self.error("give a proof of that as the last argument, `rw L t`", message))), [self.LINE] if counts else [])
+                self.assertEqual(self.refusals(self.step(self.error(*message.replace("must be ", "must be\n").split("\n")))), [self.LINE] if counts else [])
+
+        message = "`rw` has no last argument, so what it leaves must be a path whose two ends are equal, and `a ≡ b` is none"
+        self.assertEqual(self.refusals(self.step(self.error("at `n`", message))), [self.LINE])
+        self.assertEqual(self.refusals(self.step(self.error('at `Mark "` in a text"`', message))), [])
+
+    def test_open_and_unanswered_goals(self):
+        for step in ("contracts", "theorem"):
+            self.assertEqual(self.refusals(self.step(self.OPEN, step=step)), ["spend"])
+        unanswered = self.error("`f` has goals that proofs/ doesn't answer", "goal f, line 3 : x", file="b/money/src/lib.rt", source="fn f()")
+        self.assertEqual(self.refusals(self.step(unanswered)), ["money/src/lib.rt: fn f()"])
+        self.assertEqual(self.refusals(self.step(self.OPEN.replace("    goal returns, line 3 : a = b\n", ""))), [])
+        # The goals of a derived function have no line. A hypothesis, a source line and another error's words are no goals
+        self.assertEqual(self.refusals(self.step(self.OPEN.replace("goal returns, line 3 :", "goal returns :"))), ["spend"])
+        for other in ("    goal : a = b\n", "      the goal returns : a = b\n", "3 |   goal returns : a = b\n"):
+            self.assertEqual(self.refusals(self.step(self.OPEN.replace("    goal returns, line 3 : a = b\n", other))), [], other)
+        self.assertEqual(self.refusals(self.step(self.error("expected `u64`, found `bool`", "goal returns : a = b"))), [])
+
+    def test_a_derived_function(self):
+        log, target = fx("bazel-theorem-derived-function.log"), "//build/agent-planted/run-j8h0mj27/ratelimit:cascabel_ratelimit"
+        names = lambda output, code=1: ak_check.failed_proofs({"exit": code, "output": output}, target, "build/agent-planted/run-j8h0mj27/")
+        for end in range(log.index("ERROR: "), log.index("found 1 error") + len("found 1 error")):
+            self.assertEqual(names(log[:end]), [], log[end - 40:end])
+        for other in (log.replace("error: `Retry", "warning: `Retry"), log.replace("(Exit 1)", "(Killed)"), log.replace("the theorem of", "the codegen of"),
+                      log.replace("has goals that its tactic doesn't prove", "is not in scope")):
+            self.assertEqual(names(other), [])
+        [d] = diag.parse_rattle(log)
+        self.assertEqual([(g["name"], g["line"], g["counterexample"]) for g in d["goals"]], [("invariant_of-result", None, True)])
+        built = "Target {target} up-to-date:\n"
+        log = log.replace(target, "{target}").replace("build/agent-planted/run-j8h0mj27/ratelimit/", "{pkg}/")
+        self.assertEqual(self.planted(built, log, refused_by="RetryAfter-impl-Default-default"), ("passed", "refused"))
+        self.assertEqual(self.first, "RetryAfter-impl-Default-default: goal invariant_of-result")
+
+    def test_a_goal_without_a_line_in_the_report(self):
+        [d] = diag.parse_rattle(fx("bazel-theorem-derived-function.log"))
+        sch = json.load(open(os.path.join(AGENT, "report.schema.json")))
+        self.assertEqual([js.errors(g, dict(sch["$defs"]["goal"], **{"$defs": sch["$defs"]})) for g in d["goals"]], [[]])
+        crate = {"target": "//r:r", "dir": "r", "verdict": "fails", "failed_step": "theorem", "open_goals": {d["function"]: d["goals"]}, "axioms": [], "unproved_modules": []}
+        report = {"steps": [{"name": "verify", "status": "failed", "crates": [crate], "diagnostics": [d]}]}
+        text = " ".join(a["text"] for a in ak_check.next_actions(report))
+        self.assertIn("has 1 open goal(s): invariant_of-result", text)
+        self.assertNotIn("None", text)
+
+    def test_a_source_line_that_holds_the_words_of_an_error(self):
+        for end in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+            for forged in ("error: `f` has goals that its tactic doesn't prove" + end + "  goal x, line 1 : a = b",
+                           "error: `grind` found no proof"):
+                with self.subTest(forged):
+                    self.assertEqual(self.refusals(self.step(self.error("`x` is not in scope", source="-- " + end + forged))), [])
+
+    def test_each_error_is_judged_and_named_alone(self):
+        stopped = self.error(self.ADVICE, self.STOPPED, line=47, source="let r = grind (g) in")
+        refused = self.error(self.ADVICE, "`grind` found no proof")
+        two = {"end": "found 2 errors\n"}
+        self.assertEqual(self.refusals(self.step(stopped, refused, **two)), [self.LINE])
+        self.assertEqual(self.refusals(self.step(refused, stopped, **two)), [self.LINE])
+        self.assertEqual(self.refusals(self.step(refused, self.OPEN, **two)), [self.LINE, "spend"])
+        elsewhere = self.error("x", "`grind` found no proof", file="json/proofs/A.antt")
+        self.assertEqual(self.refusals(self.step(stopped, elsewhere, **two)), [])
+        broken = self.step(self.error("expected `u64`, found `bool`", file="b/money/src/lib.rt"), step="contracts")
+        self.assertEqual(self.refusals(broken + self.step(self.OPEN)), ["spend"])
+
+    def test_errors_that_refuse_nothing(self):
+        no_proof, short = "`grind` found no proof", self.mismatch("a ≡ b", "a ≡ a")
+        for name, error in {
+                "a stopped tactic": self.error("prove a part of the goal as a lemma of its own", self.STOPPED),
+                "a stopped tactic, on one line": self.error("prove a part of the goal as a lemma of its own — " + self.STOPPED),
+                "may hold": self.error("write the step", "`grind_qf` finds no proof, but the goal", "may hold: it decides only"),
+                "omega met a bound": self.error("`omega`: the goal does not follow from what it read. It left out 3 in which it met a bound "
+                                                "of its own. The values may break those, so the goal may hold"),
+                "omega stopped": self.error("`omega` stopped at a bound of its own"),
+                "omega stopped with the products multiplied out": self.error("`omega`: the goal does not follow from what it read. `omega` also tried with the products "
+                                                                             "multiplied out, and stopped at a bound of its own"),
+                "omega left a product": self.error("`omega`: the goal does not follow from what it read. A product that comes to more than 64 monomials was not multiplied out"),
+                "omega left hypotheses out": self.error("`omega`: the goal does not follow from what it read. It left out 2 in which it met a bound of its own."),
+                "omega met a bound at its atoms": self.error("`omega`: the goal does not follow from what it read. It takes lemmas at atoms at most 9 times. It has met one of these bounds"),
+                "omega gave up": self.error("`omega`: the goal does not follow from what it read", "`omega` then went on past its bounds, and gave up: for that it has 9 steps in a call"),
+                "omega did not find out": self.error("`omega`: the goal does not follow from what it read. 2 of them have no atom in common with the goal; for 1 group(s) of those "
+                                                     "it did not find out whether they are absurd by themselves"),
+                "omega given up by search": self.error("`search`: a deeper search. A deeper search would find nothing. `omega` was tried too, since the list holds its set, "
+                                                       "and was given up after 3000000 steps"),
+                "omega too deep for search": self.error("`search`: A deeper search would find nothing. `omega` ran too long or too deep in one computation, so `search` went on"),
+                "another tactic of the row stopped": self.error(self.ADVICE, no_proof, "also tried: `grind_qf` stopped at its own limit of terms"),
+                "search stopped": self.error("`search`: it stands open. It stopped after 64 lemmas. `omega` was tried too, and it found no proof"),
+                "search left ways out": self.error("`search`: `omega` found no proof. Not every way was tried"),
+                "search left ways out of a part": self.error("`search`: `omega` found no proof of the first part that is left, where not every way was tried"),
+                "omega stopped inside search": self.error("`search`: no proof of `a ≤ b` was found", "`omega` was tried too, since the list holds its set, and it found",
+                                                          "no proof. In its own words: `omega` stopped"),
+                "cc met a bound": self.error("`cc`: the equations do not join `a` to `b`, by congruence. Not all was computed: 1 time(s) a term"),
+                "a missing unfolding line": self.error("write the line `unfolding f` under the signature, as its one such line: a trial run with it "
+                                                       "got past this refusal", "as printed, the two types differ only where one has `1` (expected)", short),
+                "`cc` at no equation": self.error("`cc` proves a path `a ≡ b` whose two ends have one type, and the goal `Never` is not one. `cc` looked for a path "
+                                                  "from `Unit` to the goal: `cc`: the equations do not join `Unit {0}` to `Never`"),
+                "types that print alike": self.error("as printed, the two types are identical"),
+                "the checker's step limit": self.error("stopped at the step limit (50000000 steps a task, the default)"),
+                "the checker's memory": self.error("the process could not allocate more memory"),
+                "an internal error": self.error("internal error: the search found no proof tree. This is a bug in antt"),
+                "refused with another proof": self.error("`a` stands by its signature alone, and does not compute: this refusal may go when "
+                                                         "that is mended", no_proof),
+                "a refusal that may go": self.error("mend `a` first: this refusal may go when that is mended", no_proof),
+                "an unknown name": self.error("`base-lenth` is not in scope; did you mean `base-length`?"),
+                "a missing field": self.error("record `k` has no field `if-x`", "the fields that can be named here are `y`"),
+                "syntax": self.error("expected `=`, found `in`"),
+                "words in a quoted term": self.error("nothing named `does not follow` is in scope"),
+                "words in the source line": self.error("`x` is not in scope", source="-- does not follow"),
+                "code that does not compile": self.error("expected `u64`, found `bool`", file="b/money/src/lib.rt"),
+                "a compiler bug": self.error("compiler bug: the proof generated for `f` doesn't check", "antt says: " + no_proof,
+                                             file="b/money/src/lib.rt"),
+                "no place": "error: " + no_proof + "\n\n",
+                "a warning": self.error(no_proof).replace("error:", "warning:"),
+                "a warning after an error": self.error("`x` is not in scope") + self.OPEN.replace("error:", "warning:"),
+                "a mismatch quoted from a trial run": self.error("`base-lenth` is not in scope", "A trial run was refused too. That run's refusal: " + short),
+                "a mismatch inside another sentence": self.error("nothing fits the " + short),
+                "a mismatch quoted, the words before it on another line": self.error("`x` is not in scope", "That run's refusal:", short),
+                "a mismatch quoted on the first line": self.error("`x` is not in scope — That run's refusal: `f` does not unfold — " + short),
+                "a tactic quoted from a trial run": self.error("`x` is not in scope", "A trial run was refused too. That run's refusal: " + no_proof),
+                "long types quoted from a trial run": self.error("`x` is not in scope", "That run's", "refusal: as printed, the two types differ", short),
+                "the two types alone": self.error("computed as far as they go, the two types are `T a` (expected) and `T b` (found)"),
+                "a mismatch in a term or a path": self.error("nothing named `" + short.replace("`", "") + "` is in scope", file="b/money/proofs/" + short),
+                "a mismatch in a string": self.error("`x` is not in scope", source=f'let s = "{short}" in'),
+                "a mismatch on a source line of its own": self.error("`x` is not in scope", source=short),
+                "a mismatch at the step limit": self.error(short, "it stopped while comparing two types"),
+                "an unproved law": self.error("this impl has a law that proofs/ doesn't answer; add `x : goals.y`", file="b/money/src/lib.rt"),
+                "the words of unanswered goals in another sentence": self.error("nothing named `f` has goals that proofs/ doesn't answer", file="b/money/src/lib.rt"),
+                "a tactic that builds nothing": self.error("write each value, and call `grind` for each other field — `grind` builds no proof here"),
+                "a tactic that does not read the goal": self.error("`omega` does not read the part `.0` of the goal: it is the data type `List`"),
+                "nothing to rewrite": self.error("`rw`: no occurrence of the path's left endpoint in the goal"),
+                "a comparison that waited": self.error("`a + 2` ≟ `4`: does not hold (this comparison, made at this position, had to wait for a metavariable)"),
+                "a mismatch in src/": self.error(short, file="b/money/src/lib.rt"),
+                "a mismatch in another package": self.error(short, file="json/proofs/A.antt"),
+                "an aborted report and a warning": "error: aborting due to errors\n" + self.OPEN.replace("error:", "warning:"),
+                "a full disk": "error: can't write x: No space left on device (os error 28)\n\n"}.items():
+            with self.subTest(name):
+                self.assertEqual(self.refusals(self.step(error)), [])
+
+    def test_steps_that_refuse_nothing(self):
+        other = self.step(self.OPEN, target="//json:j")
+        for name, output in {
+                "another target": other,
+                "a longer name": self.step(self.OPEN, target=self.TARGET + "_decl"),
+                "another step": self.step(self.OPEN, step="codegen"),
+                "killed": self.step(self.OPEN, ended="(Killed)", end=""),
+                "killed after the report": self.step(self.OPEN, ended="(Exit 137)"),
+                "cut": self.step(self.OPEN, end=""),
+                "cut, then another target": self.step(self.OPEN, end="") + other,
+                "too long for Bazel": self.step("stderr (/o/stderr-1) 1300000 exceeds maximum size\n", end=""),
+                "not Bazel's error": self.step(self.OPEN).replace("ERROR:", "WARNING:"),
+                "not at the start of a line": self.step(self.OPEN).replace("ERROR:", "(12:00:01) ERROR:"),
+                "no step": self.OPEN + "found 1 error\n",
+                "empty": "",
+                "no server": "Server terminated abruptly\n"}.items():
+            with self.subTest(name):
+                self.assertEqual(self.refusals(output), [])
+        for code in (0, 2, 37, 137, "timeout", "error"):
+            with self.subTest(code):
+                self.assertEqual(self.refusals(self.step(self.OPEN), code=code), [])
+
+    def test_a_refusal_told_below_the_source_line(self):
+        built = "Target {target} up-to-date:\n"
+        log = fx("bazel-theorem-continuation.log").replace("//build/sign/money:cascabel_money", "{target}").replace("build/sign/money/", "{pkg}/")
+        line = "c/proofs/Answers.antt: let sign : part.neg ≡ (neg && ltb 0 part.minor) = grind only (made) in"
+        self.assertEqual(self.planted(built, log), ("passed", "refused"))
+        self.assertEqual(self.planted(built, log, refused_by=line), ("passed", "refused"))
+        self.assertEqual(self.planted(built, log, refused_by="allocate"), ("failed", "invalid"))
 
     def test_nothing_counts_without_a_proved_unchanged_copy(self):
         self.assertEqual(self.planted("Build completed\n", self.GOAL), ("failed", None))

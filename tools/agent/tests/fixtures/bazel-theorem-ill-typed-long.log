@@ -1,0 +1,135 @@
+INFO: Invocation ID: f8278add-991c-4911-a9ac-ab89389666e7
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `a ≡ b`, but this has type `a ≡ b × b ≡ a`
+   --> build/probe/ratelimit/proofs/Trace.antt:230:31
+    |
+230 | u01-pair-for-equation a b h = h
+    |                               ^
+      computed as far as they go, the two types are `a ≡ b` (expected) and `Path ℕ a b × Path ℕ b a` (found)
+      an equation is to be proved here, and this proves none: a path library's `refl` proves `a ≡ a`, and its chain of `≡⟨ ⟩` ends in `∎`
+
+error: expected type `a ≡ b × b ≡ a`, but this has type `a ≡ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:233:31
+    |
+233 | u02-equation-for-pair a b h = h
+    |                               ^
+      computed as far as they go, the two types are `Path ℕ a b × Path ℕ b a` (expected) and `a ≡ b` (found)
+      this proves an equation, and none is wanted here
+
+error: computed as far as they go, the two types are `Path ℕ a a` (expected) and `Path (Type 0) (List ℕ) (List Bool)` (found): expected type `a ≡ a`, but this has type `List ℕ ≡ List Bool`
+   --> build/probe/ratelimit/proofs/Trace.antt:236:29
+    |
+236 | u03-equation-of-types h a = h
+    |                             ^
+
+error: computed as far as they go, the two types are `List ℕ` (expected) and `ℕ` (found): expected type `Times`, but this has type `ℕ`
+   --> build/probe/ratelimit/proofs/Trace.antt:239:26
+    |
+239 | u04-number-for-alias a = a
+    |                          ^
+
+error: as printed, the two types differ only where one has `Bool` (expected), right after `List (Option (List (Option (List (Option (List (Option (List`, and the other has `ℕ` (found)
+   --> build/probe/ratelimit/proofs/Trace.antt:242:19
+    |
+242 | u05-long-data a = a
+    |                   ^
+      expected type `List (Option (List (Option (List (Option (List (Option (List Bool))))))))`, but this has type `List (Option (List (Option (List (Option (List (Option (List ℕ))))))))`
+
+error: expected type `a < b`, but this has type `ℕ`
+   --> build/probe/ratelimit/proofs/Trace.antt:245:27
+    |
+245 | u06-number-for-less a b = a
+    |                           ^
+      computed as far as they go, the two types are `suc a ≤ b` (expected) and `ℕ` (found)
+      `omega` may prove what is wanted; `omega h` also reads a term `h`
+
+error: expected type `a < b`, but this has type `(u : ℕ) → u < b`
+   --> build/probe/ratelimit/proofs/Trace.antt:248:30
+    |
+248 | u07-missing-argument a b h = h
+    |                              ^
+      computed as far as they go, the two types are `suc a ≤ b` (expected) and `(u : ℕ) → suc u ≤ b` (found)
+      this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`
+
+error: computed as far as they go, the two types are `ℕ` (expected) and `suc a ≤ b` (found): expected type `ℕ`, but this has type `a < b`
+   --> build/probe/ratelimit/proofs/Trace.antt:251:29
+    |
+251 | u08-less-for-number a b h = h
+    |                             ^
+
+error: expected type `SwInv n w L h`, but this has type `ℕ`
+   --> build/probe/ratelimit/proofs/Trace.antt:254:36
+    |
+254 | u09-number-for-invariant n w L h = n
+    |                                    ^
+      computed as far as they go, the two types are `Path Bool (desc h) true × Path ℕ (head_or L) (head_or h) × ((u : ℕ) → head_or h ≤ u → Path (List ℕ) (live w u L) (live w u h)) × Path Bool (windowed n w h) true`
+      (expected) and `ℕ` (found)
+
+error: this `num` lands at index `ℕ` (position 1) but the expected type `Code Bool` has `Bool` there
+   --> build/probe/ratelimit/proofs/Trace.antt:257:28
+    |
+257 | u10-index-that-is-a-type = Code.num
+    |                            ^^^^^^^^
+
+error: expected type `Box Bool`, but this has type `Box ℕ`
+   --> build/probe/ratelimit/proofs/Trace.antt:260:30
+    |
+260 | u11-data-of-another-type b = b
+    |                              ^
+
+error: expected type `Bool × a ≡ b`, but this has type `ℕ × a ≡ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:263:34
+    |
+263 | u12-pair-with-other-data a b h = h
+    |                                  ^
+
+error: expected type `Bool → f 0 ≡ 1`, but this has type `ℕ → f 0 ≡ 0`
+   --> build/probe/ratelimit/proofs/Trace.antt:266:35
+    |
+266 | u13-for-all-of-another-type f h = h
+    |                                   ^
+
+error: expected type `5 ≤ 4`, but this has type `◌≡◌ {?ℓ0} {A = ?0} ?1 ?1`
+   --> build/probe/ratelimit/proofs/Trace.antt:269:29
+    |
+269 | u14-refl-for-a-comparison = refl
+    |                             ^^^^
+      this proves an equation, and none is wanted here: `omega` may prove what is wanted; `omega h` also reads a term `h`
+      here `?0` is the implicit argument {A} of `refl` (introduced at 269:29), `?1` is the implicit argument {a} of `refl` (introduced at 269:29), `?ℓ0` is the level argument {ℓ} of `refl` (introduced at 269:29)
+
+error: expected type `0 < a`, but this has type `a ≢ 0`
+   --> build/probe/ratelimit/proofs/Trace.antt:272:29
+    |
+272 | u15-negation-for-less a h = h
+    |                             ^
+      computed as far as they go, the two types are `1 ≤ a` (expected) and `Path ℕ a 0 → ⊥` (found)
+      this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`
+
+error: expected type `List ℕ ≡ Option ℕ`, but this has type `List ℕ ≡ List Bool`
+   --> build/probe/ratelimit/proofs/Trace.antt:275:33
+    |
+275 | u16-equation-of-other-types h = h
+    |                                 ^
+
+error: computed as far as they go, the two types are `Bool × Path ℕ n 0` (expected) and `ℕ × Path ℕ n 0` (found): expected type `Bool × n ≡ 0`, but this has type `Marked ℕ n`
+   --> build/probe/ratelimit/proofs/Trace.antt:281:34
+    |
+281 | u17-other-data-in-an-alias n m = m
+    |                                  ^
+
+found 17 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.234s, Critical Path: 1.14s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

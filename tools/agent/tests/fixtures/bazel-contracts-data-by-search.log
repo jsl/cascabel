@@ -1,0 +1,25 @@
+INFO: Invocation ID: 17ac4202-0b39-4255-b0c4-ac9f7b1eee1d
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-dr6gr5h7/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 111 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `search`: no proof of `Ticket-pair n` was found. A deeper search would find nothing either. No hypothesis fits the goal as it stands
+  --> build/agent-planted/run-dr6gr5h7/ratelimit/specs/Lib.antt:17:13
+   |
+17 | pair_of n = search
+   |             ^^^^^^
+      what is tried: the hypotheses, which are the variables that can be written where the call stands, applied backward; their fields; then congruence closure. antt's docs/primer-tactics.md has the order and the bounds, under `search L`. No lemma is tried, because this `search` has no list: give it the lemmas that it may apply, `search (lemma₁, lemma₂)`, or apply one by hand
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-dr6gr5h7/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.505s, Critical Path: 0.44s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,27 @@
+INFO: Invocation ID: fbf790ba-99f7-49b9-bd92-285e697f86c6
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz (1 packages loaded, 8 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-lkd6pgd3/tz/BUILD.bazel:6:15: Checking the theorem of //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_civil_tz --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-lkd6pgd3/tz/cascabel_civil_tz.theorem --threads 12 ... (remaining 116 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: these invariants of its values aren't proved
+  --> build/agent-planted/run-lkd6pgd3/tz/src/data.rt:13:1
+   |
+13 | pub static UTC: Zone = Zone {
+   | ^
+      zone-Period-invariant-as-written (constant_value (λ declarations. _) (constant_variant 0 (cons (constant_scalar (int u32) 0) (cons (constant_scalar bool 0) (cons (constant_variant 0 (cons (constant_elements (cons (constant_scalar (int u8) 85) (cons (constant_scalar (int u8) 84) (cons (constant_scalar (int u8) 67) nil)))) nil)) nil)))))
+      -- `grind_qf`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `Prim.Native.Nat.◌<◌ 0 0`; change the statement, or bring in a hypothesis that makes it hold
+    answer them all in proofs/, as `pub data-UTC-invariants : data-UTC-invariants-goal`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-lkd6pgd3/tz:cascabel_civil_tz failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.666s, Critical Path: 1.58s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

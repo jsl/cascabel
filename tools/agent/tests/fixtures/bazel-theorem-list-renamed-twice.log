@@ -1,0 +1,25 @@
+INFO: Invocation ID: 54c35792-d67b-496d-bf14-b850b75a16e8
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-lugumq23/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-lugumq23/ratelimit/cascabel_ratelimit.theorem ... (remaining 124 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: computed as far as they go, the two types are `Key` (expected) and `Row Tally` (found): expected type `Key`, but this has type `vec-Vec-Value Tally alloc-Global-Value`
+  --> build/agent-planted/run-lugumq23/ratelimit/proofs/Small.antt:12:20
+   |
+12 | w-log s k = logged s.log k
+   |                    ^^^^^
+      (to paste this, add: from Rattle.alloc.crate.declarations use alloc-Global-Value, vec-Vec-Value)
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-lugumq23/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.969s, Critical Path: 1.80s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

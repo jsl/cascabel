@@ -1,0 +1,28 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+[6 / 9] Checking the contracts of //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit; 1s linux-sandbox
+[7 / 9] Checking the theorem of //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit; 0s linux-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-mwifpdu1/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-mwifpdu1/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: as printed, the two types first differ where one has `sw_log` (expected), right after `SwInv n w (`, and the other has `cond` (found)
+  --> build/agent-planted/run-mwifpdu1/ratelimit/proofs/Trace.antt:44:5
+   |
+44 |     sw-case n w t (sw_log n w ts) (sw_hist n w ts) (sw_ok n w (sw_log n w ts) t) refl (sw-run n w ts)
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      computed as far as they go, the two types first differ where one has `t` (expected) and the other has `max t (head_or (sw_log n w ts))` (found)
+      expected type `SwInv n w (sw_log n w (t ∷ ts)) (sw_hist n w (t ∷ ts))`, but this has type `SwInv n w (cond (sw_ok n w (sw_log n w ts) t) (sw_time (sw_log n w ts) t ∷ live w (sw_time (sw_log n w ts) t) (sw_log n w ts)) (sw_log n w ts)) (cond (sw_ok n w (sw_log n w ts) t) (sw_time (sw_log n w ts) t ∷ sw_hist n w ts) (sw_hist n w ts))`
+      `sw_log n w ts` computes no further: `sw_log` matches on `ts`; `sw_hist n w ts` computes no further: `sw_hist` matches on `ts`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-mwifpdu1/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 5.800s, Critical Path: 5.55s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 linux-sandbox.
+ERROR: Build did NOT complete successfully

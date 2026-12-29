@@ -1,0 +1,25 @@
+INFO: Invocation ID: 3f8f5f09-bc24-40e5-83e0-c8d20aafd5b3
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/core:cascabel_core (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/core:cascabel_core (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/core:cascabel_core (1 packages loaded, 16 targets configured).
+[7 / 9] Checking the theorem of //build/probe/core:cascabel_core; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/probe/core/BUILD.bazel:5:15: Checking the theorem of //build/probe/core:cascabel_core failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/core:cascabel_core) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_core --output bazel-out/k8-fastbuild/bin/build/probe/core/cascabel_core.theorem --threads 12 --logic-hashes ... (remaining 131 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `false ≡ true`, but this has type `false ≡ false`
+   --> build/probe/core/proofs/Lib.antt:799:68
+    |
+799 |     (λ _. same_elements known.args.a.now known.args.b.now at, λ _. refl)
+    |                                                                    ^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/probe/core:cascabel_core failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.484s, Critical Path: 2.40s
+INFO: 2 processes: 6 action cache hit, 2 internal.
+ERROR: Build did NOT complete successfully

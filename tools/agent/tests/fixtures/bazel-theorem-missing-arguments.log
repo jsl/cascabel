@@ -1,0 +1,28 @@
+INFO: Invocation ID: fa989eea-f602-4fca-a66d-02da5ebb9c54
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-ci8vmkmm/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-ci8vmkmm/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `count_in w s rest < suc (length rest)`, but this has type `(xs : List ℕ) → desc xs ≡ true → head_or xs < s → count_in w s xs ≡ 0`
+  --> build/agent-planted/run-ci8vmkmm/ratelimit/proofs/Trace.antt:52:53
+   |
+52 |     let z : count_in w s rest < suc (length rest) = count-below w s in
+   |                                                     ^^^^^^^^^^^^^^^
+      computed as far as they go, the two types are `suc (count_in w s rest) ≤ suc (length rest)`
+      (expected) and `(xs : List ℕ) → Path Bool (desc xs) true → suc (head_or xs) ≤ s → Path ℕ (count_in w s xs) 0` (found)
+      this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`
+      `count_in w s rest` computes no further: `count_in` matches on `rest`; `length rest` computes no further: `length` matches on `rest`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-ci8vmkmm/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.156s, Critical Path: 1.09s
+INFO: 4 processes: 4 action cache hit, 1 disk cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

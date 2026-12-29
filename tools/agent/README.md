@@ -62,8 +62,168 @@ Other flags of `check`: `--only NAME` (a crate or binary, repeatable), `--md`, `
 - **`planted.json`**: `[{"name", "file", "old", "new", "refused_by"}]`, each a bug the verified
   build must refuse. `old` must occur exactly once in `file`. The unchanged copy must be proved
   first. A bug counts as refused only if a proof of this crate fails; with the optional
-  `refused_by` (a function, or `FILE: LINE` of a proof in `proofs/`), only if that one does.
+  `refused_by`, only if that one does. It names a function with an open goal, or gives `FILE: LINE`: a refused
+  line in `proofs/` or `lemmas/`, or in a `specs/` file other than `file`; the line of a function whose goals
+  `proofs/` does not answer; or the line of a static whose value breaks an invariant.
 - **`BUILD.bazel`**: every `rattle_*` rule is a target for `verify.sh`.
+
+### What `--planted` counts as refused
+
+**What this guards against.** A planted entry that is counted by accident: a syntax error, a file that is missing, a
+mismatch in ordinary proof text that has nothing to do with a claim. It does not guard against proof text that is written
+to fool it: a planted list and the proof text that it stands on are reviewed like every other change, with the logs of the
+refusals. The tool reads proof text by patterns, and no such reader can hold against text that is made to mislead it.
+
+A refused proof is itself an ill-typed term, so neither the checker's words nor the names of the types tell a
+refused proof from ordinary code that does not type-check. The step therefore goes by two things: position
+decides proof against code, and wording decides refused against not refused. The unchanged copy was proved, so
+what counts is that something which was accepted before is refused now. An error of the target's own contracts
+or theorem step counts in three positions:
+
+1. **Open goals, wherever they point**: the compiler's own message that a function, a derived function
+   (`#[derive(..)]`), a static or a constant has goals that are not proved.
+2. **A file under `proofs/` or `lemmas/`** of the target's crate, if the error says that the checker refused a
+   proof: a tactic found no proof of its goal; `rw` or `simp` leaves an equation whose sides differ; or a proof of one
+   thing stands where another is stated ("expected type `a ≤ 4`, but this has type `a ≤ 3`", or a constructor at another
+   index). Such a mismatch of two types counts only if the tool finds that **each of the two** is a type or a claim that a
+   crate of this repository defines, a function, a pair or a sum with one of those as a part, or a relation of the
+   language's own between two terms (see "What the tool reads").
+3. **A file under `specs/`** of the target's crate **that the bug did not edit** (its `file` is another one), if
+   the error says that a tactic found no proof of its goal. Crates prove theorems in `specs/` too (for example
+   `money/specs/Facts.antt` and `http/body/specs/Theorems.antt`), and a bug in `src/` can reach them through a
+   constant or a type that `specs/` imports, as can a bug in another `specs/` file. A mismatch of two types does
+   not count there: ordinary code in `specs/` fails with the same words.
+
+**A syntax error makes the bug `invalid` as a whole.** If an error of the build says that a file under `proofs/`,
+`lemmas/` or `specs/` of the target's crate cannot be read (a broken token, an open bracket, a line at the wrong
+column, a missing operand, a signature without its definition or a definition without its signature), nothing counts, not
+even the open goals beside it. The unchanged copy was read, so the bug's edit is the cause, and the goals can be open only because the
+broken text no longer answers them: that shows a broken proof text, not a bug that was caught. The compiler prints no
+kind of error, so the tool knows these errors by a list of their words, `_SYNTAX` in `agentkit/diag.py`. A file that is cut
+short or damaged so that what is left can still be read (cut between two declarations, or inside a list of imports) has no
+syntax error: the goals that it leaves open count. An operator with no fixity in scope is none either.
+
+**What the tool reads** to know the two types of a mismatch (`agentkit/claims.py`), in the sources of the changed copy and
+of the crates that its `BUILD.bazel` leads to, never from how a name looks:
+
+- *types that a crate defines*, in the `.antt` files of `specs/`, `proofs/` and `lemmas/`: `data NAME` and `record NAME`, with
+  or without `pub`, at the start of a line or in a `mutual` block. In `src/`: `struct NAME` and `enum NAME`, with or without
+  `pub`, at the start of a line of the file of the module that `Rattle.CRATE.types` names;
+- *claims that a crate defines*, in the same `.antt` files and places: `NAME : ..`, with or without `abbrev`, `pub` and
+  `unfoldable`, and its clauses `NAME .. = ..`, if the right side of one of them **is** a type of this list or a relation of the
+  language's own, or a function, a pair or a sum with one of them as a part (`Within a b = (a ≤ b) × ..`);
+- *relations of the language's own*: `≡`, `≢`, `≤`, `<`, `≥`, `>`, `≤ℤ`, `<ℤ`, `≥ℤ`, `>ℤ`, between two terms or in front of them
+  (`◌≤◌ a b`), and `Path` with three arguments, as the checker writes `≡` where it says what a type computes to;
+- *functions, pairs and sums*, by `→`, `×`, `⊎` and `↔` outside brackets: one part of the kinds above is enough, whatever the other
+  parts are, but for a universe (`Type 0`, also by a definition) and an operator that a crate defines or that the file binds. If
+  one of these stands outside all brackets, or in a part in the same way, the whole type is unknown; inside the arguments of
+  another type (`Key × List (Type 0)`) it changes nothing. A `λ`, `let`, `do`, `unfold` or `where` outside all brackets makes the
+  whole type unknown too. A relation is enough as a part only in a definition, and in what the checker says that a type computes
+  to;
+- *names*, as the file of the error has them. The tool follows a name to its declaration, also where it is renamed more than
+  once, by the lines `from M use a, b as c`, `from M use *`, `use M as N` and `mod N`, each with or without `pub`, and by the line
+  "to paste this, add: .." of the error. `from M use *` brings what M declares or passes on with a `pub`, and is asked only for a
+  name that the file does not declare or import itself; a name that only a `mod` line of the file has is asked too. The
+  parts of a name with dots have to be modules;
+- *operators*: `+`, `-`, `*`, `/`, `%`, `^`, `++`, `∷`, `&&`, `||`, `+ℤ`, `-ℤ`, `*ℤ` and the relations, where they are the language's own;
+- *names that can mean something else in the file*, to rule them out: a name that a clause, a case, a `let` or a bracket
+  `(NAME : ..)` binds, but for some patterns over several lines (see the end of "Not read"); that stands between a `λ` and the first
+  dot behind it that ends a word, or in front of a `←` on the line of the `←`, but for some record patterns (see the end of "Not
+  read"); or that the printed type itself binds; and one that indented text declares or brings.
+
+**Everything else is unknown, and so `invalid`**: the bug does not count if either type is unknown. So is a name that leads
+nowhere, in a circle, to two declarations or to a library, a type whose text the checker cut, and any type of plain values. If
+the error also says what the two types compute to, those must be known too.
+
+**Not read**, or read wrongly, as far as is known. A mismatch can be a refused proof and be missed by each of these:
+
+- a claim of which every clause has another right side: a `cond`, a `let`, an `elim`, a `λ`, a `¬`, `⊤`, `⊥`, another definition with
+  the claim as its argument (`Every (λ m. m ≤ n)`), or one with a `where`;
+- a type or a claim that is declared in indented text, such as under a `where` or in a `mod .. where` block; and a `struct` or `enum`
+  that is indented, has an attribute in front of it on its line, or is made by a macro or a `type` alias;
+- a type with an operator that the crate defines or binds, or that it imports, but for some of a library (see the end of this list);
+- `≡` where the checker prints it as `Equal {..} a b`;
+- a name that such a line brings or declares, and every name of the file if the line has a `*`: `from M use N.d`, `use M.{a, b as c}`,
+  `use M` without `as`, an import with arguments (`from M t use a`), with `syntax` or `unfoldable`; `open`; `instance`, `axiom`,
+  `pattern`, `ruleset` and `instances`; `unfolding K = ..`; `mod N .. where`; and each name that the file writes as `«x»` anywhere;
+- every name in a file that has a comment inside a comment;
+- a name that a private line of a module has, behind a `from .. use *` of that module;
+- a name with dots of which a part is also a name, not only a module, in its place;
+- a name that the tool takes for a variable, though the file binds none of that name. That can happen to each name in a typed
+  `λ` (`λ (z : Key).`); in front of a constructor in the pattern of a case (`Key.A ↦`); between an `elim` and its first `↦`, so
+  also in its motive (`elim b as (λ _. Key) [`); in front of a `←` in the list of a tactic; in a type that goes on over lines in
+  front of a `=`; and to the first name that a `mutual` block declares, if a clause follows. In such a file a mismatch about that
+  name is missed, wherever it stands.
+
+And read wrongly the other way. A mismatch can count that should not:
+
+- a variable whose whole name is the bare sign of a relation, as in `λ ≤. ..`;
+- a name behind the first dot after a `λ` that ends a word, if that is not the dot of this `λ`, as `State` in
+  `λ (e : Same (λ w. w)) State x. ..`;
+- a name in a pattern that goes on over several lines, if it stands on a line above the sign (`←`, `=` or `↦`) that ends the
+  pattern: in front of a `←`; in front of a `=`, if the pattern begins behind other text on its line (a `;`, or a `where` that
+  has text behind it) or if a later line of it is not indented deeper than the first, but the first pattern behind a `let` is read
+  whole; and in front of a `↦`, if the pattern has a square bracket in it (`State ∷ []`), or if it is neither the first behind the
+  `[` nor behind a `|`;
+- a name in a record pattern, if a `;` stands behind it, in front of a `←` (`record { Carrier = State; val = x } ← p`), or in front
+  of a `↦` if the pattern also has a square bracket in it; these four, if the variable is named like a type or a claim of a crate
+  or like a relation;
+- a type with an operator of a library that is not in the list of operators above: the tool does not see it as an operator, so
+  `ℕ × (Key ∨₁ ℕ)` counts like a pair with a crate's type as a part;
+- any name, in a file that has a `"` in a comment that begins right behind a bracket, a `,`, a `;` or a `.`, or that has the byte literal
+  `b'"'`: the tool takes what follows, up to the next `"`, for a text, and sees nothing that is bound or declared there;
+- a variable that is bound, or a name that is brought, in a way that is not named here.
+
+Where position or words do not decide, or a type is not known, the bug is `invalid`, which fails the check. The way out:
+look at the log, and aim the bug or its proof so that a goal stays open, or so that a tactic refuses the step, and name that
+goal or step in `refused_by`.
+
+Not counted, though a proof may have been refused:
+
+- **a theorem in the `specs/` file that the bug itself edits.** Ill-typed code that the bug adds there cannot be told
+  from a theorem that is refused there. A fact that is meant to catch a change of a `specs/` file belongs in another
+  file of `specs/`, or under `proofs/` or `lemmas/`;
+- in any other `specs/` file, a theorem that is refused in other words than a tactic's: a `refl` or a cited fact that
+  no longer has the stated type, or what `rw` or `simp` leaves. Under `proofs/` or `lemmas/` these count;
+- any other error in `src/`, in another crate or elsewhere, whatever it says;
+- a mismatch in which either type is printed as a function, a pair, a sum or an equivalence of relations alone, such as
+  `(n : ℕ) → f n ≤ 3` or `a ≡ b × b ≡ c`: name the claim (`abbrev`), or prove the step by a tactic;
+- proof text that no longer fits the changed code: a name or a field that is gone, `rw` that finds nothing to
+  rewrite, an argument that the checker itself calls missing, misplaced or too many (so also `a ≢ b` given for
+  `a ≡ b`, since `a ≢ b` is a function);
+- a tactic that cannot take the form of the goal: "`omega` does not read the goal", "`grind` builds no proof here",
+  `cc` at no equation;
+- a tactic or the checker that says that it stopped at a limit or that the goal may hold, a step that was killed, and a
+  message or a report that was cut, since the end may say that a bound was met. One cut message counts: "`grind`: the
+  goal does not follow", which ends the search, so that only the values that break the goal are cut. `omega` counts as
+  stopped also where it says that the goal does not follow, but that it met a bound of its own on the way or left a
+  product as it was. So a false goal beyond such a bound is missed;
+- `omega` at a goal with named fields: Rattle prints only "`omega` can't prove `FIELD`" there and drops whether `omega` met
+  a bound, left a product as it was or left a hypothesis out, so the words do not decide;
+- a refusal that is only quoted from a trial run, and a term in a hole `{! .. !}` that does not fit;
+- a comparison that "had to wait for a metavariable", a `_` that no term can fill, a law of an `impl` that
+  `proofs/` does not answer, and an error that says that a proof was refused only after a text that holds a backquote.
+
+Counted by definition, though no false claim need be behind it:
+
+- everything under `proofs/` and `lemmas/` is taken for the proof development. If the unchanged copy proves and
+  the changed copy fails there in the words of the second kind, the bug counts, also when the text that failed
+  is a helper definition of data in a proof file, or when a type changed in the code, or a function no longer
+  unfolds, and a proof about it no longer type-checks;
+- what a tactic gave in a `specs/` file that the bug did not edit, and no longer finds, also when it is a value of
+  a type of data and no proof;
+- an argument of another claim type, or of another type that a crate defines (or a function, a pair or a sum with one
+  as a part, as in `Key × ℕ`, whatever `ℕ` stands for there), also when a function or a lemma only takes its arguments in another order or number: a
+  crate's own type given for another, or a hypothesis given for another one, reads like any wrong proof;
+- a type by a definition of which only another clause holds a claim or a crate's type: with `Cell true = ℕ` and
+  `Cell false = Key`, a `ℕ × Cell true` counts like a type that the crate defines, though it is a pair of numbers.
+  `Cell true` alone does not count if the checker prints what it computes to;
+- a proof that cites the wrong fact, also where another proof of the same statement may exist;
+- a tactic that met a bound and does not say so. `omega`, for one, never reads a sum (`⊎`) of more than 16 cases, and says
+  only that it passed over something that it does not read, as it says of any hypothesis that is not about numbers;
+- an open goal, whatever stands beside it but a syntax error: a tactic that stopped, or a name that is gone.
+
+`refused_by` pins a bug to one proof.
 
 ## Must-not-compile demos: the `// expect:` header
 
@@ -144,7 +304,7 @@ distinctive part of it, the part that names the guarantee, never a file path or 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tools/agent/tests -v          # 61 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
+python3 -m unittest discover -s tools/agent/tests -v          # 114 tests, ~10 s warm, builds ws, docs and a scratch crate with --fast
 AGENTKIT_E2E=1 python3 -m unittest discover -s tools/agent/tests   # + new crate -> full check in a scratch module
 ```
 
