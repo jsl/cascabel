@@ -77,6 +77,15 @@ browser check. **Argued** = reasoning in the docs, not checked.
 | Nothing the policy accepts makes Chromium request another origin | **Tested** | `tests/browser_check.sh` part 3 (CSP differential) |
 | Ordinary unlinked assets are unaffected | **Tested** and by construction | `css_browser_page` (`unlinked status=200 unchanged=true finalize=import_refused`); no change to `assets/` |
 
+## Planted bugs (`planted.json`)
+
+`tools/agent/check css --planted` first proves an unchanged copy of the crate, then builds a copy with each of the 37
+bugs. A bug counts as refused only when a goal, or a step of a proof, is one that the checker could not prove; an error
+about a missing name says that a proof's text no longer fits the code, and nothing about the contract. 36 of the bugs
+leave a goal of the changed function open. `bytes-equal-prefix` fails at the step `same` of the one hand answer
+(`proofs/Answers.antt`): after a pass of the loop in `bytes_equal`, the bytes at `i` are equal. That step names no fact
+whose name or type follows the test in the code, and `refused_by` names it, so no other failure counts for this bug.
+
 ## Not proved
 
 - The policy's soundness, "accepted ⇒ no `@import` and no unaccepted target in a resource
