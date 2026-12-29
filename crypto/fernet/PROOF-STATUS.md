@@ -89,7 +89,11 @@ until the loop invariants are written.
 | Every one-character change, every truncation, 200 random strings, another key | refused |
 | Rotation, declaration, errors, random key generation | pass |
 | `tests/cross_check.py`: 3,000 fresh random pyca tokens read and re-made here, and 3,000 tokens made here read by pyca | 0 mismatches (seed printed each run) |
-| `scripts/mutate.py`: 22 planted bugs (`planted.json`) applied to a copy, each must fail the self-check | 22 of 22 refused **by the self-check** (tested, not proved) |
+| `scripts/mutate.py`: 22 planted bugs (`planted-selfcheck.json`) applied to a copy; each must build and fail the self-check at the check it names in `refused_by` | 22 of 22 refused **by the self-check** (tested, not proved) |
+
+There is no `planted.json`: that list is for bugs that a proof refuses, and no proof here
+passes. So `tools/agent/check crypto/fernet --planted` exits 1 at its `verify` step, as the
+full check does without `--planted`, and counts no planted bug.
 
 About the vectors: `generate.json` and `verify.json` were written from memory of the
 published files (no network here) and confirmed byte for byte by recomputing the token with

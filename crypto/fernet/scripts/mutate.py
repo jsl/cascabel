@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Planted bugs in cascabel_fernet, run against the SELF-CHECK (tested, not proved).
 
-planted.json is the list `tools/agent/check --planted` gives the verified build once this
-crate proves; until then this script applies each bug to a copy of src/ (under OUT, never in
-the checkout), builds `fernet_check` against the copy with `rattle build --unproved`, runs
-it, and counts the bug as refused only if the build fails or the self-check exits non-zero.
+This crate is not proved (PROOF-STATUS.md), so its list is planted-selfcheck.json, not the
+planted.json that `tools/agent/check --planted` gives the verified build. This script applies
+each bug to a copy of src/ (under OUT, never in the checkout), builds `fernet_check` against
+the copy with `rattle build --unproved` and runs it. A bug counts as refused only if the
+self-check exits 1 and prints the `FAIL` line that the bug names in "refused_by". One that
+does not build is invalid: it says nothing about the self-check.
 Writes OUT/mutants.json; exit 0 only if every bug is refused and the unmutated copy passes.
 
     OUT=$CASCABEL_SCRATCH/... python3 crypto/fernet/scripts/mutate.py
@@ -38,12 +40,12 @@ def build_and_run(src, tag):
     b = subprocess.run(cmd, capture_output=True, text=True)
     if b.returncode != 0:
         first = next((l for l in b.stderr.splitlines() + b.stdout.splitlines() if l.startswith("error")), "build failed")
-        return "build", first
+        return "build", [first]
     r = subprocess.run([binary], capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
-        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-        return "selfcheck", (fails[0] if fails else "exit %d" % r.returncode)
-    return None, r.stdout.strip().splitlines()[-1]
+        fails = [l for l in r.stdout.splitlines() if l.startswith("FAIL ")]
+        return "selfcheck" if r.returncode == 1 else "exit %d" % r.returncode, fails or ["no FAIL line"]
+    return None, r.stdout.strip().splitlines()[-1:]
 
 
 def prepare(tag):
@@ -55,14 +57,14 @@ def prepare(tag):
 
 
 def main():
-    planted = json.load(open(os.path.join(HERE, "planted.json")))
+    planted = json.load(open(os.path.join(HERE, "planted-selfcheck.json")))
     os.makedirs(OUT, exist_ok=True)
     work = prepare("clean")
     how, what = build_and_run(os.path.join(work, "src"), "clean")
     if how is not None:
-        print("FAIL: the unmutated copy does not pass: %s %s" % (how, what))
+        print("FAIL: the unmutated copy does not pass: %s: %s" % (how, what[0]))
         return 1
-    print("clean copy: %s" % what)
+    print("clean copy: %s" % what[0])
     results = []
     for i, m in enumerate(planted):
         tag = "m%02d" % i
@@ -75,9 +77,11 @@ def main():
             continue
         open(path, "w").write(text.replace(m["old"], m["new"]))
         how, what = build_and_run(os.path.join(work, "src"), tag)
-        status = "refused" if how else "accepted"
-        results.append({"name": m["name"], "status": status, "by": how, "detail": what})
-        print("%-8s %-58s %s" % (status.upper(), m["name"], (how or "") + ": " + what[:90]))
+        named = how == "selfcheck" and "FAIL " + m["refused_by"] in what
+        status = "accepted" if how is None else "refused" if named else "invalid"
+        detail = "FAIL " + m["refused_by"] if named else what[0]
+        results.append({"name": m["name"], "status": status, "by": how, "detail": detail})
+        print("%-8s %-58s %s" % (status.upper(), m["name"], (how or "") + ": " + detail[:90]))
         shutil.rmtree(work, ignore_errors=True)
     refused = sum(1 for r in results if r["status"] == "refused")
     json.dump({"refused_by": "self-check (tested, not the verified build)", "refused": refused,
