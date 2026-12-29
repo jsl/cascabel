@@ -15,14 +15,14 @@ from Rattle.cascabel_crypto.specs use
     hex, hex_value, hex_ok, hex_decode_spec, all_bytes, each-bytes, hex-is-hex_ok, hex_decode_spec-hex,
     mismatches, b64, b64_char, xor_bytes, keystream, block
 from Rattle.cascabel_crypto.crate.proofs.Lemmas use
-    hex-append, hex-pair, hex_ok-odd, hex_decode_spec-odd, hex_value-is_hex_byte, hex_decode_spec-none,
+    hex-append, hex-pair, hex_value-is_hex_byte, hex_decode_spec-none,
     hex_decode-step, hex-length, mismatches-zero, byte-mismatch, b64-drop3, b64-drop0, drop-two, drop-one,
-    drop-four, xor-nil-r, xor-nil-l, xor-step, xor-append, xor-length, ks-next, length-append
+    drop-four, xor-nil-r, xor-nil-l, xor-step, xor-append, xor-length, ks-next, block-at,
+    length-append
 from Rattle.cascabel_crypto.crate.needs use
     ct-ct_eq-loop-i-preserved-goal, ct-ct_eq-returns-goal,
     codec-hex_encode-returns-clause-canonical-goal, codec-hex_encode-returns-clause-round_trip-goal,
-    codec-hex_decode-loop-text-preserved-goal, codec-hex_decode-returns-then-len-ne0-clause-complete-goal,
-    codec-hex_decode-returns-then-len-ne0-clause-exact-goal,
+    codec-hex_decode-loop-text-preserved-goal,
     codec-hex_decode-returns-then-lo-gt15-clause-complete-goal,
     codec-hex_decode-returns-then-lo-gt15-clause-exact-goal,
     codec-hex_decode-returns-then-lo-gt15-clause-round_trip-goal,
@@ -98,16 +98,6 @@ codec-hex_decode-loop-text-preserved known =
     (grind (known.loop-text-test.is, known.len-2.ensures.value, known.i.is), grind (inv.1, known.i.is), inv.2,
      grind (inv.3, d0, d1, pair, app, hi, lo, known.push.ensures.value, known.i.is, append_assoc),
      h_some, h_none)
-
-pub codec-hex_decode-returns-then-len-ne0-clause-complete {𝓁} : codec-hex_decode-returns-then-len-ne0-clause-complete-goal {𝓁}
-codec-hex_decode-returns-then-len-ne0-clause-complete known =
-    let odd = hex_ok-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
-    grind (odd)
-
-pub codec-hex_decode-returns-then-len-ne0-clause-exact {𝓁} : codec-hex_decode-returns-then-len-ne0-clause-exact-goal {𝓁}
-codec-hex_decode-returns-then-len-ne0-clause-exact known =
-    let odd = hex_decode_spec-odd known.args.text.now (grind (known.if-len-ne0.is, known.len.ensures.value)) in
-    grind (odd)
 
 pub codec-hex_decode-returns-then-lo-gt15-clause-exact {𝓁} : codec-hex_decode-returns-then-lo-gt15-clause-exact-goal {𝓁}
 codec-hex_decode-returns-then-lo-gt15-clause-exact known =
@@ -254,15 +244,16 @@ chacha-xor-loop-b-preserved known =
     let ks = keystream known.args.key.now known.args.counter known.args.nonce.now b in
     let blk = known.block-ks.result in
     let fits : length ks ≤ length dat =
-        grind (inv.1, inv.2, inv.4, known.loop-b-test.is, known.blocks_for-blocks.ensures.value, known.len-n.ensures.value) in
+        omega (inv.1, inv.2, inv.4, known.loop-b-test.is) in
     let app = xor-append dat ks blk fits in
     let nx = ks-next known.args.key.now known.args.counter known.args.nonce.now b in
-    let bv : blk ≡ block known.args.key.now (known.args.counter + b) known.args.nonce.now = known.block-ks.ensures.value in
+    let bv : blk ≡ block known.args.key.now (known.args.counter + b) known.args.nonce.now =
+        block-at known.block-ks.ensures.value omega in
     let ks1 : keystream known.args.key.now known.args.counter known.args.nonce.now known.b.result ≡ ks ++ blk =
         grind only (nx, bv, known.b.is) in
     let out1 : known.borrow-xor_chunk.new ≡ xor_bytes dat ks ++ xor_bytes (drop (64 * b) dat) blk =
         grind only (inv.3, known.as_slice.ensures.value, known.xor_chunk.ensures.value) in
-    (grind (known.loop-b-test.is, known.b.is), inv.1, inv.2,
+    (omega (known.loop-b-test.is, known.b.is), inv.1, inv.2,
      grind only (ks1, out1, app, inv.4),
      grind only (ks1, inv.4, length-append ks blk, known.block-ks.ensures.size, known.b.is))
 

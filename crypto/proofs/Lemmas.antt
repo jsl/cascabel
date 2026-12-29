@@ -165,6 +165,12 @@ ks-next key ctr nonce b =
     let is_next : b + 1 ≡ suc b = omega in
     ap (λ n. keystream key ctr nonce n) is_next ∙ ks-suc key ctr nonce b
 
+-- A block made with the counter `c` is the block for `d` when the two counters are equal: a premise about numbers,
+-- so that no tactic has to look inside `block`.
+pub block-at : {key : List ℕ} {c d : ℕ} {nonce blk : List ℕ}
+    → blk ≡ block key c nonce → c ≡ d → blk ≡ block key d nonce
+block-at {key = key} {nonce = nonce} is same = is ∙ ap (λ n. block key n nonce) same
+
 pub length-append : (a b : List ℕ) → length (a ++ b) ≡ length a + length b
 length-append [] b = grind
 length-append (x ∷ rest) b = let r = length-append rest b in grind (r)
