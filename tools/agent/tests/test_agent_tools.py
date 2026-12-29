@@ -175,12 +175,14 @@ class Tables(unittest.TestCase):
         listed = subprocess.run(["git", "-C", ROOT, "ls-files", "*crates.txt"], capture_output=True, text=True).stdout.split()
         folders = [os.path.dirname(f) for f in listed if "/templates/" not in f]
         self.assertGreater(len(folders), 30)
-        moved = 0
+        moved, said = 0, {}
         for d in folders:
             t = bt.merged(ROOT, lib, os.path.join(ROOT, d))
             for n, c in t.crates.items():
+                self.assertEqual(said.setdefault(n, (c.root, c.deps)), (c.root, c.deps), f"{d}: {n}")  # a repeated line says the same
                 if not all(x in t.crates for x in c.deps):
-                    continue                                                # tls/client: cascabel_tls is in no table
+                    self.assertEqual(d, "tls/client", f"{n} needs a crate in no table that check reads")   # cascabel_tls
+                    continue
                 order = bt.closure(t, [n])
                 self.assertEqual((order[-1], len(set(order))), (n, len(order)), d)
                 for i, x in enumerate(order):
