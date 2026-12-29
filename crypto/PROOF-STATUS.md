@@ -49,11 +49,11 @@ REFUSED  SealingKey::seal uses the advanced counter        goal returns-clause-n
 REFUSED  SealingKey::seal without the exhaustion check     goal overflow_add-next: next + 1 < 2^64
 REFUSED  XKey::seal writes a zero nonce in front           goal returns-clause-nonce
 REFUSED  XKey::seal without the message length check      goal xseal-body-requires
-REFUSED  chacha20 xor runs one block too many              goal cast-ks: b < 2^32
+REFUSED  chacha20 xor runs one block too many              step fits: the key stream so far is no longer than the data
 REFUSED  chacha20 quarter round rotates by 6 for 7          goal returns: result ≡ specs.quarter a b c d
 REFUSED  chacha20 diagonal round takes the wrong word       goal returns: result ≡ specs.double_round s
 REFUSED  chacha20 block skips one word's final addition     goal returns: result ≡ specs.block key ctr nonce
-REFUSED  chacha20 xor reuses block 0's key stream           the loop-b answer no longer typechecks (counter + b)
+REFUSED  chacha20 xor reuses block 0's key stream           step bv: the block is made with the counter `counter + b`
 REFUSED  HChaCha20 takes words 4-7 for 12-15                goal returns: result ≡ specs.hchacha key nonce
 REFUSED  SHA-256 schedule reads one byte past the block    goal in_bounds-bytes
 REFUSED  Poly1305 block buffer one byte short              goal loop-n-init (the invariant's 17-byte buffer)
@@ -61,10 +61,21 @@ REFUSED  HKDF expand allows one block more than 255        goal expand_raw-requi
 REFUSED  AEAD open accepts a value shorter than a tag      goal overflow_sub-len: 16 ≤ len
 REFUSED  HmacKey::sign returns an empty tag                 goal returns: length result.bytes ≡ 32
 REFUSED  Tag::as_bytes returns empty slice                  goal returns: result.now ≡ self.now.bytes
-REFUSED  hex_decode always returns None                     goal returns-then-len-ne0-clause-complete / exact
+REFUSED  hex_decode always returns None                     goals of clauses complete, exact, round_trip at the early return
 ```
 
 22 of 22 refused (`crypto/planted.json`, verified via `tools/agent/check crypto --planted`).
+
+A bug counts only when a goal, or a step of a proof, cannot be proved: not when a name is missing or a type does not
+fit in the text of a proof, and not when a tactic stops at its own limit. For three entries `refused_by` names what
+has to fail, because each of them once failed, in part or only, for such a reason:
+
+- `chacha20 xor reuses block 0's key stream`: `block-at` turns the step into an equation of two counters. It fails at
+  `b` = 1, with 65 bytes of data.
+- `chacha20 xor runs one block too many`: `omega` decides the steps about lengths. `fits` fails at `b` = 1, with one
+  byte of data. The goals `cast-ks`, `overflow_add-ks`, `xor_chunk-requires` and `loop-b-smaller` are open as well.
+- `hex_decode always returns None`: the early return for an odd length has no answer of its own, whose name would
+  follow the condition in the code. The default tactic proves it by `hex_ok-odd` and `hex_decode_spec-odd`.
 
 ## Tested, not proved
 

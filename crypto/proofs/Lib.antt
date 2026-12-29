@@ -8,10 +8,13 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
 from std.List use append-nil, append_assoc
 from native.List use elements, lengths
-from Rattle.cascabel_crypto.crate.proofs.Lemmas use hex-append, hex-length
+from Rattle.cascabel_crypto.crate.proofs.Lemmas use hex-append, hex-length, hex_ok-odd, hex_decode_spec-odd
 
 pub mod Lemmas
 pub mod Answers
 
+-- `hex_ok-odd` and `hex_decode_spec-odd` are for the early return of `hex_decode`: an answer to its goals would carry
+-- the condition in its name, and a planted bug in that condition would then break the name before any goal.
 pub ruleset default_tactic =
-    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length)
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length,
+     hex_ok-odd, hex_decode_spec-odd)

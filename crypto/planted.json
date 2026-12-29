@@ -57,7 +57,8 @@
     "name": "chacha20 xor runs one block too many",
     "file": "src/chacha.rt",
     "old": "    while b < blocks {",
-    "new": "    while b <= blocks {"
+    "new": "    while b <= blocks {",
+    "refused_by": "crypto/proofs/Answers.antt: omega (inv.1, inv.2, inv.4, known.loop-b-test.is) in"
   },
   {
     "name": "chacha20 quarter round rotates by 6 for 7",
@@ -81,7 +82,8 @@
     "name": "chacha20 xor reuses block 0's key stream",
     "file": "src/chacha.rt",
     "old": "        let ks = block(key, counter + (b as u32), nonce);",
-    "new": "        let ks = block(key, counter, nonce);"
+    "new": "        let ks = block(key, counter, nonce);",
+    "refused_by": "crypto/proofs/Answers.antt: block-at known.block-ks.ensures.value omega in"
   },
   {
     "name": "HChaCha20 takes words 4-7 for 12-15",
@@ -129,6 +131,7 @@
     "name": "hex_decode always returns None",
     "file": "src/codec.rt",
     "old": "    if text.len() % 2 != 0 {\n        return None;\n    }",
-    "new": "    if text.len() % 2 != 0 || true {\n        return None;\n    }"
+    "new": "    if text.len() % 2 != 0 || true {\n        return None;\n    }",
+    "refused_by": "codec-hex_decode"
   }
 ]
