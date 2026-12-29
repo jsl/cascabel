@@ -114,12 +114,14 @@ swaps (`<`/`<=`, `==`/`!=`, `&&`/`||`, `+`/`-`), off-by-one integer literals, a 
 guard whose block returns made `false`, a dropped `push`/`+=` statement, `true`/`false`, and an
 early return of a default value. It copies the crate into the lane module, checks that the
 unmutated copy builds, then for each mutant writes it into the copy, runs `bazel build TARGET`,
-and restores the original. The repository is never edited.
+and restores the original. At the end it builds the unmutated copy once more and removes it. The
+repository is never edited.
 
-Outcomes: **killed** (the build refused it with a proof goal), **survived** (the build exited 0),
-**invalid** (refused with an error and no open goal: it did not compile, the crate's existing
-`proofs/` no longer fit the new body, or a tactic stopped; it says nothing definite about the
-contract), **timeout**. A kill is split by the failed goals' names: by the *contract*
+Outcomes: **killed** (Bazel ended with 1 and names an open goal in the contracts or theorem step
+of TARGET itself), **survived** (the build exited 0 and names TARGET as built), **invalid**
+(refused in any other way: it did not compile, a proof line in `proofs/` or `specs/` was refused
+without an open goal, the existing `proofs/` no longer fit the new body, a tactic stopped, or Bazel
+itself failed; it says nothing definite about the contract), **timeout**. A kill is split by the failed goals' names: by the *contract*
 (`returns`, clause, callee `requires`), by *safety* (overflow, bounds), by *totality* (a loop's
 termination measure, for `#[total]`), or by the *proof only* (every failed goal is a loop
 invariant or other step written for the original body). A kill by the proof only is weaker
@@ -129,8 +131,34 @@ true rate lies between the strict and the loose one.
 
 A survivor is either equivalent to the original (no input tells them apart) or a sign that the
 contract is too weak. Each needs a person to decide. The lane module needs the setup in
-`docs/building.md` §1 (a `MODULE.bazel` and the shared `.bazelrc`);
-`--subdir` must not be a symlink into the repository.
+`docs/building.md` §1 (a `MODULE.bazel` and the shared `.bazelrc`).
+
+The script ends with 2 and writes no report (an older file at that path stays as it is) when a
+result could be of something else than the mutant:
+
+- `--target` is not a target of the copy in `--subdir`, or has no theorem of its own that reads
+  every mutated file;
+- the folder `--subdir` exists in the module, or is behind a symlink. The script does not replace
+  a folder: remove it by hand, also after a run that was killed;
+- another folder of the module has the name of a folder of the crate's checkout, but is neither
+  that folder nor an equal copy;
+- a build fails and names only other targets, or exits 0 without building the target;
+- a source file of the checkout or the copy changes during the run;
+- the unmutated copy does not build, before the first mutant or after the last.
+
+`--log` names a new file: a log holds one run. Its first line has the crate, the target, the command
+and the SHA-256 of every source file of the crate: the files that end in `.rt`, `.rs`, `.antt`,
+`.bazel`, `.bzl`, `.c` or `.h`. Other files, such as the `.js` file of a client crate, are not in the
+log, so `--from-log` does not notice a change to one. Each mutant's line has the target, the steps
+that failed, what the build printed for them (without the module's path, cut at 4000 characters and
+marked there) and the SHA-256 of the whole output. The last line has the number of mutants and the
+exit status of the last build.
+
+`python3 tools/contracts/mutate.py CRATE --from-log LOG` renders the report again. It takes only the
+log of a complete run on CRATE, and only while the crate's source files are those of the run. So the
+report of an older run can be rendered again only at its own commit. The crate's dependencies and
+the compiler are not compared.
+
 Each mutant costs one incremental verified build: about 2.5 to 3.5 s for `core` with the shared
 cache warm.
 
@@ -180,7 +208,7 @@ python3 -m unittest discover -s tools/contracts/tests -v
 ```
 
 The tests use the real crates (`core`, `json`, `db/schema`, `examples/board`) and the two
-fixtures. They run in about a second and never run Bazel. Temporary files go under
+fixtures. They run in about fifteen seconds and never run Bazel: `mutate` gets a stand-in for it. Temporary files go under
 `tools/contracts/.tmp` (or `$CONTRACT_TOOLS_TMP`), never `/tmp`.
 
 ## Limits
@@ -206,6 +234,10 @@ fixtures. They run in about a second and never run Bazel. Temporary files go und
   shown as written: for `get_for(path, guard, ..)` that is the name `guard`, not its definition.
 - **Weakening flags are textual.** `diff` cannot tell a stronger `ensures` from a weaker one;
   it lists every changed clause. A clause split in two looks like a removal.
+- **A mutant is only as good as its build.** `mutate` cannot see a change by another process that
+  is undone before the next check, nor a folder that only the module has, except through the last
+  build of the unmutated copy. A target with `proves_on_build = False` is built without its proof,
+  so all its mutants would survive; no crate here has that.
 - **Mutation kills depend on the proofs.** A mutant can be refused because the original loop
   invariant no longer holds, not because the contract rules it out; the report separates
   those. Survivors may be equivalent mutants.
