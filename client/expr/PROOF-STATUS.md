@@ -142,6 +142,7 @@ Results of the last run (on `lane/expr-proof`):
   overflow, totality, and conformance (`Record::new`) obligations; a bit-level
   encoding/round-trip spec is left as future work.
 - **Wave 4 mutation check (`tools/contracts/samples/mutate/client_expr.md`)**:
+  **Superseded, do not quote these counts** ([why](../../tools/contracts/samples/README.md#mutate-is-superseded)).
   All 3 survivors in `clamp(x: i64)` (`ensures { result ≡ specs.clamp x }`,
   `client/expr/src/lib.rt:322-328`) are genuinely equivalent to the original:
   1. `>` → `>=` at line 322 (`x > MAX_INT`): at `x == MAX_INT`, both return `MAX_INT == x`.

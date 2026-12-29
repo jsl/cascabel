@@ -62,7 +62,9 @@ In the Wave 4 mutation run on `lane/forms-and-survivors` (`tools/contracts/sampl
 40 mutants across `decide`, `grants`, `authorize`, `ct_eq`, `hex_decode`, `open_session`,
 `verify_password`): 26 killed, 13 refused without a goal, and 1 survivor
 (`hex_decode` `2` → `1` at line 328, equivalent because `length text % 2 ≡ 0` and `i % 2 ≡ 0`
-make `length text - i` always even). `CONTRACTS.lock`: `59 items, 43 spec definitions, 5 constants/types`.
+make `length text - i` always even).
+**Superseded, do not quote these mutation counts** ([why](../tools/contracts/samples/README.md#mutate-is-superseded)).
+`CONTRACTS.lock`: `59 items, 43 spec definitions, 5 constants/types`.
 
 ## Tested, not proved
 

@@ -156,6 +156,7 @@ each run. The script is `$CASCABEL_SCRATCH/lanes/db-proof/bin/mutate.py`, with t
 
 All by the verified build (`bazel build //db/query:db_query` in a copy of the crate), 2026-12-19.
 
+**The two `mutate.py` counts below are superseded, do not quote them** ([why](../../tools/contracts/samples/README.md#mutate-is-superseded)).
 `tools/contracts/mutate.py` over the 13 gate and helper functions: 56 mutants, 48 killed, 2
 refused without a goal (did not compile), 6 survived. The survivors showed two contracts too
 weak in one direction, and a missing check:

@@ -20,6 +20,7 @@ definitions, 5 constants/types`, `lock.py concurrency --check` exits 0). Mutatio
 (`tools/contracts/samples/mutate/concurrency.md`, 26 mutants): 24 killed, 1 refused without goal,
 1 survivor (`deliver_next` `>=` → `>` at line 459, equivalent because `cursor ≥ head` leaves
 `drop cursor events` empty just as `cursor > head` does).
+**Superseded, do not quote these mutation counts** ([why](../tools/contracts/samples/README.md#mutate-is-superseded)).
 
 ## What is proved
 
