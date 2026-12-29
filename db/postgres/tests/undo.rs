@@ -14,7 +14,7 @@
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,6 +60,10 @@ struct Seen {
     savepoints: usize,
     /// Lock requests outside BEGIN.
     lone_locks: usize,
+    /// COMMITs that reached the server.
+    commits: usize,
+    /// The SQLSTATE that answers a COMMIT; with 40003 the rows are stored all the same.
+    commit_error: Option<&'static str>,
 }
 
 struct Server {
@@ -193,6 +197,13 @@ impl Session {
             return Ok(no_rows("BEGIN"));
         }
         if sql == "COMMIT" {
+            seen.commits += 1;
+            if let Some(code) = seen.commit_error {
+                if code == "40003" {
+                    seen.durable.extend(self.staged.iter().cloned());
+                }
+                return Err((code, "no commit"));
+            }
             seen.durable.extend(self.staged.iter().cloned());
             self.end();
             return Ok(no_rows("COMMIT"));
@@ -266,6 +277,9 @@ impl Session {
             }
             Err((code, message)) => {
                 self.failed = true;
+                if sql == "COMMIT" {
+                    self.end(); // the transaction is over, whatever became of it
+                }
                 if let Fault::UndoRefused(status) | Fault::NoWayBack(status) = self.fault {
                     if sql.starts_with("ROLLBACK") {
                         match status {
@@ -377,7 +391,7 @@ impl Server {
                 }
             }
         };
-        let seen = Arc::new(Mutex::new(Seen { trace: Vec::new(), outside: Vec::new(), durable: Vec::new(), savepoints: 0, lone_locks: 0 }));
+        let seen = Arc::new(Mutex::new(Seen { trace: Vec::new(), outside: Vec::new(), durable: Vec::new(), savepoints: 0, lone_locks: 0, commits: 0, commit_error: None }));
         let stop = Arc::new(AtomicBool::new(false));
         let (shared, stopping) = (seen.clone(), stop.clone());
         std::thread::spawn(move || {
@@ -409,6 +423,15 @@ impl Server {
 
     fn durable(&self) -> Vec<String> {
         self.seen.lock().unwrap().durable.clone()
+    }
+
+    fn commits(&self) -> usize {
+        self.seen.lock().unwrap().commits
+    }
+
+    /// The answer to every COMMIT from now on.
+    fn answer_commit(&self, code: Option<&'static str>) {
+        self.seen.lock().unwrap().commit_error = code;
     }
 
     fn nothing_outside(&self, c: &mut Checks, what: &str) {
@@ -668,6 +691,109 @@ fn runtime_read_check(c: &mut Checks) {
     c.ok(result.is_err(), &format!("undo, {}: the read is an error: {}", what, answer));
 }
 
+/// A failed statement, and a server that answers COMMIT with an error. 40003 says that the outcome is unknown,
+/// and here the rows are stored; 53100 says that nothing was committed.
+fn commit_error_check(c: &mut Checks, code: &'static str) {
+    let unknown = code == "40003";
+    let names = |r: &Result<(), DbError>| matches!(r, Err(DbError::Io(m)) if m.contains(code));
+
+    // The undo works, so COMMIT is sent, and its answer counts.
+    let what = format!("the undo works, COMMIT answered with {}", code);
+    if let Some((server, mut conn)) = connected(c, &what, Fault::None) {
+        let opened = conn.begin(TxMode::Write).and_then(|_| insert(&mut conn, "blue"));
+        let failed = duplicate(&mut conn);
+        let later = insert(&mut conn, "green");
+        server.answer_commit(Some(code));
+        let ended = conn.commit();
+        server.answer_commit(None);
+        c.ok(opened.is_ok() && failed.is_err() && later.is_ok() && names(&ended) && server.commits() == 1
+            && !conn.in_transaction() && conn.is_broken() == unknown,
+            &format!("undo, {}: commit: {}; COMMITs sent: {}; the connection says broken: {}", what, show(&ended), server.commits(), conn.is_broken()));
+    }
+
+    // The undo fails, so no COMMIT is sent: the error means that nothing was committed, and the session goes on. The next
+    // transaction on it is an ordinary one.
+    let what = format!("undo refused, the server would answer COMMIT with {}", code);
+    if let Some((server, mut conn)) = connected(c, &what, Fault::UndoRefused(b'E')) {
+        server.answer_commit(Some(code));
+        let opened = conn.begin(TxMode::Write).and_then(|_| insert(&mut conn, "blue"));
+        let failed = duplicate(&mut conn);
+        let ended = conn.commit();
+        c.ok(opened.is_ok() && failed.is_err() && matches!(&ended, Err(DbError::Io(m)) if m.contains("was rolled back"))
+            && server.commits() == 0 && server.durable().is_empty() && !conn.in_transaction() && !conn.is_broken(),
+            &format!("undo, {}: commit: {}; COMMITs sent: {}; the connection says broken: {}", what, show(&ended), server.commits(), conn.is_broken()));
+        let opened = conn.begin(TxMode::Write).and_then(|_| insert(&mut conn, "next"));
+        let ended = conn.commit();
+        c.ok(opened.is_ok() && names(&ended) && server.commits() == 1 && conn.is_broken() == unknown,
+            &format!("undo, {}: the next transaction: {}; commit: {}; COMMITs sent: {}; the connection says broken: {}", what, show(&opened), show(&ended), server.commits(), conn.is_broken()));
+        server.answer_commit(None);
+        let after = conn.begin(TxMode::Write).and_then(|_| insert(&mut conn, "after")).and_then(|_| conn.commit());
+        c.ok(after.is_ok() != unknown, &format!("undo, {}: the connection after that answer: {}", what, show(&after)));
+    }
+
+    // The same through `Db`: (commit_tried, session_lost) = (true, false) means "rolled back". `commit` was called in
+    // each case, but sent only if the undo worked.
+    for (name, fault, sent, lost) in [
+        ("the undo works", Fault::None, 1, unknown),
+        ("undo refused", Fault::UndoRefused(b'E'), 0, false),
+        ("undo and ROLLBACK refused", Fault::NoWayBack(b'E'), 0, true),
+    ] {
+        let what = format!("Db::transaction_reported, {}, COMMIT answered with {}", name, code);
+        let server = match Server::start(fault) {
+            Some(server) => server,
+            None => {
+                c.fail(format!("undo, {}: no free port (CASCABEL_PG_FAKE_PORTS)", what));
+                continue;
+            }
+        };
+        let mut db = match open(&server) {
+            Ok(db) => db,
+            Err(e) => {
+                c.fail(format!("undo, {}: open: {}", what, describe(&e)));
+                continue;
+            }
+        };
+        let before = server.commits();
+        server.answer_commit(Some(code));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let seen = runs.clone();
+        let result: Result<(), TxFailure<DbError>> = db.transaction_reported(move |tx| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            let (blue, red) = (tag(tx.schema(), "blue")?, tag(tx.schema(), "red")?);
+            tx.insert(&blue)?;
+            let _ = tx.insert(&red); // the caller goes on
+            Ok(())
+        });
+        server.answer_commit(None);
+        let facts = result.as_ref().err().map(|f| (f.commit_tried, f.session_lost));
+        let kept = server.durable();
+        let stored = sent == 1 && unknown;
+        c.ok(facts == Some((true, lost)) && server.commits() == before + sent && runs.load(Ordering::SeqCst) == 1
+            && kept == if stored { vec![s("blue")] } else { Vec::new() },
+            &format!("undo, {}: (commit_tried, session_lost) = {:?}; COMMITs sent: {}; runs: {}; rows kept: {:?}",
+                what, facts, server.commits() - before, runs.load(Ordering::SeqCst), kept));
+        let next = db.transaction(|_| Ok(()));
+        c.ok(next.is_ok(), &format!("undo, {}: the next transaction of Db: {}", what, show(&next)));
+    }
+}
+
+fn connected(c: &mut Checks, what: &str, fault: Fault) -> Option<(Server, PgConn)> {
+    let server = match Server::start(fault) {
+        Some(server) => server,
+        None => {
+            c.fail(format!("undo, {}: no free port (CASCABEL_PG_FAKE_PORTS)", what));
+            return None;
+        }
+    };
+    match server.backend().and_then(|pg| pg.connect(OpenMode::ReadWrite)) {
+        Ok(conn) => Some((server, conn)),
+        Err(e) => {
+            c.fail(format!("undo, {}: connect: {}", what, describe(&e)));
+            None
+        }
+    }
+}
+
 /// PostgreSQL itself refuses the undo: `tag.name` is a `character(20)`, which the client does not
 /// decode. By then the server has run RELEASE, so there is no savepoint to go back to (3B001).
 pub fn live_checks(c: &mut Checks, pg: &PgBackend) {
@@ -748,4 +874,6 @@ pub fn offline_checks(c: &mut Checks) {
     runtime_read_check(c);
     runtime_abort_check(c);
     runtime_rerun_check(c);
+    commit_error_check(c, "40003");
+    commit_error_check(c, "53100");
 }

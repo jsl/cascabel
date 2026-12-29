@@ -214,7 +214,10 @@ the backup schema is created (`Backup` if it exists, is empty, is not an identif
 database schema) and every table, every identity sequence (its position: one row) and the
 meta table are copied and their row counts and schema text verified; every probe must find 0 rows (else `Refused` with the
 count); then the statements; a foreign key that the data breaks is `Integrity`; any other
-failure is `Failed { index, sql, .. }`, and everything (backup included) rolls back. Postgres
+failure of a statement of the plan is `Failed { index, sql, .. }`, and everything (backup included) rolls back.
+An error from the final `COMMIT` is `Db`, as other database errors are, and can leave the outcome unknown: the
+migration and its backup may be there. After a `Db` error call `preview` again before a second `apply`; an empty
+plan says that the database has the declared schema. Postgres
 specifics: a rebuild creates `_cascabel_rebuild` with an identity `"id"` (sequence
 `_seq__cascabel_rebuild`, primary key `_pk__cascabel_rebuild`), copies every row with its id,
 sets the sequence to the later of the old table's next id and the highest copied id + 1, drops
@@ -528,7 +531,16 @@ See [`examples/pool.rs`](examples/pool.rs) (built as `pg_pool_example` by
 - **Unknown commit outcomes.** Any `COMMIT` error, missing or unexpected `COMMIT` command tag,
   broken wire, or non-idle `ReadyForQuery` status discards the session immediately and **never
   auto-retries**. Reconcile the outcome via durable application identity before issuing another
-  write.
+  write. An error that the server sends for `COMMIT` with SQLSTATE 40003 (statement completion
+  unknown), 08\*, 57P\* or XX\* does not say that nothing was committed: `commit_with_evidence` gives
+  `Unknown`, and on a plain connection `commit` closes the session, so `is_broken()` is true and
+  `Db::transaction_reported` reports `session_lost`. `Db` then opens a new connection for the next job. If a new
+  connection ends in the same way before it has finished one good job, `Db` waits before it opens another (10 ms,
+  doubling to 1 s). A job that reaches that worker during the wait, also another caller's, is not run: it fails with
+  "the database connection was lost; not reconnected yet", and `commit_tried` is false. A server that works can cause
+  this: a deferred trigger that raises one of these SQLSTATEs does so at each `COMMIT`.
+  A `commit` after the driver could not undo a failed statement (§3) is another case: it sends no `COMMIT`, so nothing
+  was committed, and an idle session stays open. If the driver had to close the session, `is_broken()` is true there too.
 - **Additive contention telemetry (`PgPool::metrics()`).** Existing `PgPool::stats()` and
   `PgPoolStats` are unchanged. For per-role contention and outcome visibility, call
   `PgPool::metrics() -> PgPoolMetrics`, which returns `read` and `write` `PgPoolRoleMetrics`
