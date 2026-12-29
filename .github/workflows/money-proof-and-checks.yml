@@ -1,0 +1,148 @@
+# One job, three checks. A green run means exactly what follows, for the commit it checked out:
+# on main the pushed commit, on a pull request GitHub's merge of the pull request into main.
+#
+# 1. Contract locks: every contract hash in every committed CONTRACTS.lock matches its package,
+#    and there are at least LOCKS_AT_LEAST such files. This compares text hashes, so a changed
+#    contract needs a changed lock file, which a reviewer can see. It proves nothing, and
+#    packages without a lock file are not checked.
+# 2. Shed tests: the tests of tools/shed pass. They are tests, not proofs. Nothing here notices
+#    a test that was deleted; the log shows how many ran.
+# 3. Proof build of one library crate, //money:cascabel_money. Its own theorem is given no axiom
+#    and leaves no module out. The Rattle libraries below it are checked in the same build, but
+#    Rattle leaves some modules of core, alloc and std out of their proofs (12 at the pinned
+#    commit). What money's contracts say is in money/specs and money/PROOF-STATUS.md. No other
+#    Cascabel crate is built here.
+#
+# What it rests on:
+# - A library build is not a verdict on a whole program. It assumes the contracts of the modules
+#   left out below it and of any extern function, and does not list them as axioms. Rattle says
+#   to rely on a library's contracts only from a verified program (its docs/THREAT_MODEL.md,
+#   "Unlinked libraries"). This job builds no such program.
+# - The Rattle compiler is a prebuilt binary published by a third party, not by Cascabel or the
+#   Rattle project. The SHA-256 below shows that it is the same file each time. That it is what
+#   a bootstrap of the pinned Rattle commit produces is an assumption.
+# - Bazel runs the proof steps in its processwrapper-sandbox, which is weaker than its
+#   linux-sandbox: it does not stop a step from reading files outside its declared inputs, or
+#   from using the network. It is set explicitly, so that Bazel cannot choose another silently.
+# - The Rust toolchain of the Shed tests is pinned by version, not by hash: rustup checks it
+#   against a manifest from the same server. It, and the build scripts of Shed's dependencies,
+#   run as the same user before the proof build, so the proof build trusts them too.
+# - What Bazel resolves is not locked in this repository: git ignores MODULE.bazel.lock.
+# - A pull request is checked with its own copy of this file, of verify.sh and of the tools. If
+#   it changes them, read that change before you trust the green mark.
+#
+# A red run is not always a fault in Cascabel. Each run downloads from GitHub, crates.io,
+# static.rust-lang.org, the Bazel registry and the third party's release, and fails if one of
+# them is down or has removed a file.
+#
+# No secrets, no caches, and a token that can only read this public repository.
+name: Contract locks, Shed tests, proof build of one library (money)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run it replaces. Each commit on main keeps its own.
+concurrency:
+  group: money-proof-and-checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # with -e and pipefail
+
+jobs:
+  check:
+    name: Contract locks match, Shed tests pass, money library proof build passes (processwrapper-sandbox)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The commit that MODULE.bazel pins, and a compiler for it. They change together.
+      RATTLE_COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+      RATTLE_URL: https://github.com/jtrefry/rattle-framework-api/releases/download/rattle-3237c14/rattle
+      RATTLE_SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+      # The version in .bazelversion.
+      BAZEL_VERSION: 9.3.1
+      BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
+      # For the Shed tests only. The proof build fetches the toolchain that MODULE.bazel pins.
+      RUST_VERSION: 1.97.1
+      # The number of committed lock files today. Raise it when a package gets one.
+      LOCKS_AT_LEAST: 29
+    steps:
+      - name: Check out Cascabel
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that this file and the repository pin the same Rattle and Bazel
+        run: |
+          grep -F "commit = \"$RATTLE_COMMIT\"" MODULE.bazel
+          grep -Fx "$BAZEL_VERSION" .bazelversion
+
+      - name: Check every contract lock (text hashes, no proof)
+        run: |
+          count=0 failed=0
+          while read -r lock; do
+            count=$((count + 1))
+            python3 -B tools/contracts/lock.py "${lock%/*}" --check || failed=$((failed + 1))
+          done < <(git ls-files -- '*/CONTRACTS.lock')
+          echo "$count locks checked (at least $LOCKS_AT_LEAST expected), $failed failed"
+          [ "$count" -ge "$LOCKS_AT_LEAST" ] && [ "$failed" -eq 0 ]
+
+      - name: Run the Shed tests
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/shed-target" TMPDIR="$RUNNER_TEMP/shed-tmp"
+          mkdir -p "$TMPDIR"
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          cargo "+$RUST_VERSION" fetch --locked --manifest-path tools/shed/Cargo.toml
+          cargo "+$RUST_VERSION" test --locked --offline --manifest-path tools/shed/Cargo.toml
+          rm -rf "$CARGO_TARGET_DIR" # 1.1 GB; the proof build needs the disk
+
+      - name: Fetch Bazel and the Rattle compiler, and check their SHA-256
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          git init -q "$RUNNER_TEMP/rattle"
+          for wait in 5 20 0; do
+            git -C "$RUNNER_TEMP/rattle" fetch -q --depth 1 https://github.com/anthropics/rattle.git "$RATTLE_COMMIT" && break
+            sleep "$wait"
+          done
+          git -C "$RUNNER_TEMP/rattle" checkout -q --detach "$RATTLE_COMMIT"
+          mkdir -p "$RUNNER_TEMP/rattle/rattle/build"
+          # fetch URL SHA256 FILE: the file becomes executable only if the hash matches.
+          fetch() {
+            curl --proto '=https' --retry 3 -fsSL -o "$3" "$1"
+            echo "$2  $3" | sha256sum -c -
+            chmod +x "$3"
+          }
+          fetch "https://github.com/bazelbuild/bazel/releases/download/$BAZEL_VERSION/bazel-$BAZEL_VERSION-linux-x86_64" \
+            "$BAZEL_SHA256" "$RUNNER_TEMP/bin/bazel"
+          fetch "$RATTLE_URL" "$RATTLE_SHA256" "$RUNNER_TEMP/rattle/rattle/build/rattle"
+
+      - name: Proof build of the money library
+        id: proof
+        env:
+          BAZEL: ${{ runner.temp }}/bin/bazel
+          RATTLE_CHECKOUT: ${{ runner.temp }}/rattle/rattle
+          LOGS: ${{ runner.temp }}/proof-logs
+          VERIFY_STRICT: 1
+        run: |
+          df -h "$HOME" # the build needs about 9 GB; the next step shows what is left
+          # .bazelrc allows 12 actions at a time; this runner has 4 cores and 16 GB of memory.
+          {
+            echo "build --local_resources=cpu=4 --local_resources=memory=12288"
+            echo "build --spawn_strategy=processwrapper-sandbox"
+          } > .bazelrc.user
+          ./verify.sh //money:cascabel_money | tee "$RUNNER_TEMP/table.md"
+          cat "$RUNNER_TEMP/table.md" >> "$GITHUB_STEP_SUMMARY"
+          # verify.sh also says "proved" when a crate is given an axiom or leaves a module out.
+          grep -F "| \`//money:cascabel_money\` | proved | none | none |" "$RUNNER_TEMP/table.md"
+
+      - name: Show the free disk and Bazel's log of the proof build
+        if: ${{ !cancelled() && steps.proof.outcome != 'skipped' }}
+        run: |
+          df -h "$HOME"
+          cat "$RUNNER_TEMP"/proof-logs/*.log
