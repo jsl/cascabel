@@ -1389,10 +1389,11 @@ pub enum PooledCommitOutcome {
     Committed,
     /// Definite non-commit: `COMMIT` was never sent (`PreCommit`), or the server explicitly
     /// answered `COMMIT` with `CommandComplete("ROLLBACK")` or `ErrorResponse` + `ReadyForQuery('I')`
-    /// over an unbroken wire.
+    /// over an unbroken wire, with an SQLSTATE that does not leave the outcome open (see `Unknown`).
     NotCommitted(DbError),
     /// `COMMIT` send was attempted and the outcome could not be proved (lost reply, EOF, timeout,
-    /// corrupt/unexpected tag, broken wire, or non-idle `ReadyForQuery`). The pooled session is
+    /// corrupt/unexpected tag, broken wire, non-idle `ReadyForQuery`, or an `ErrorResponse` with
+    /// SQLSTATE 40003, 08*, 57P* or XX*). The pooled session is
     /// discarded, never auto-retried, and callers must reconcile by reading durable state back.
     Unknown {
         error: DbError,

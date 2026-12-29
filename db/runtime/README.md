@@ -46,7 +46,10 @@ let w: Db<_> = db.split();                                       // another writ
   - **An error from a commit whose reply was lost does not mean the commit failed.** The rows may
     be there, or may still appear: after a reply timeout the old session can be finishing the
     commit. Check inside the same `transaction` that would write them again, not with `read`: a
-    write transaction first takes the lock the old session holds.
+    write transaction first takes the lock the old session holds. The PostgreSQL backend closes the
+    session itself when the server answers the commit with an error that leaves this open (for
+    example SQLSTATE 40003), so that case counts as a lost session, in the report and for the wait
+    between attempts (below).
   - `transaction_reported` is `transaction_with` whose error also says whether COMMIT was tried and
     whether the session was lost (`TxFailure`). Only `commit_tried == false` is certain to have
     written nothing, provided that no store rule ends the transaction itself (rules are trusted code)

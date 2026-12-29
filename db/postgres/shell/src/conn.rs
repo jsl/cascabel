@@ -155,6 +155,13 @@ impl Backend for PgBackend {
     }
 }
 
+/// Whether an ErrorResponse to COMMIT with this SQLSTATE leaves open if the transaction committed:
+/// 40003 (statement_completion_unknown) says so itself; connection exceptions (08*), operator
+/// intervention and shutdown (57P*) and internal errors (XX*) can come after the commit took effect.
+fn commit_error_is_unknown(code: &str) -> bool {
+    code == "40003" || code.starts_with("08") || code.starts_with("57P") || code.starts_with("XX")
+}
+
 /// Text parameter steps for the session settings.
 fn text(s: &str) -> Value {
     Value::Text(s.to_string())
@@ -688,13 +695,7 @@ impl PgConn {
                 }
             }
             Ok(CommitWireReply::ServerError(fields)) => {
-                // Connection exceptions (08*), operator/crash/shutdown (57P*), and internal
-                // errors (XX*) leave COMMIT durability uncertain even when ErrorResponse arrives
-                // before ReadyForQuery.
-                let ambiguous_sqlstate = fields.code.starts_with("08")
-                    || fields.code.starts_with("57P")
-                    || fields.code.starts_with("XX");
-                let reply = if ambiguous_sqlstate {
+                let reply = if commit_error_is_unknown(&fields.code) {
                     CommitReply::LostOrCorruptReply
                 } else {
                     CommitReply::ServerErrorReady
@@ -924,6 +925,11 @@ impl Connection for PgConn {
                     self.wire.is_broken(),
                 );
                 self.tainted = true;
+                if matches!(&e, PipeError::Server { fields, .. } if commit_error_is_unknown(&fields.code)) {
+                    // The error alone cannot say "unknown". A session that still works would mean
+                    // "rolled back" to its owner, so it ends here (`is_broken`).
+                    self.wire.close();
+                }
                 let mapped = self.map(e, &Schema::empty(), "");
                 self.abandon();
                 Err(mapped)
@@ -965,8 +971,9 @@ impl Connection for PgConn {
     }
 
     /// The wire failed, or the server is still in a transaction this side has given up (a
-    /// ROLLBACK that did not end it). `tainted` alone is not enough: a commit the server
-    /// refused, such as a constraint, leaves an idle session that works.
+    /// ROLLBACK that did not end it), or `commit` closed it because the server's error left the
+    /// outcome open. `tainted` alone is not enough: a commit the server refused, such as a
+    /// constraint, leaves an idle session that works.
     fn is_broken(&self) -> bool {
         self.wire.is_broken() || (self.tx.is_none() && self.wire.status != b'I')
     }

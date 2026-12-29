@@ -26,7 +26,7 @@
 //! 5. the backup: `backup_to_schema` names a schema that must not exist; every stored table, its
 //!    identity sequence (its position) and the meta table are copied into it, and it must hold
 //!    the same schema text and the same row count in every copy. It commits with the migration (a refused or
-//!    failed migration changed nothing, and leaves no backup);
+//!    failed migration changed nothing, and leaves no backup, unless the error came from `COMMIT`: `MigrationError::Db`);
 //! 6. every probe of the plan counts 0 offending rows (refused with the count otherwise);
 //! 7. every statement, in order; any failure rolls the whole transaction back. The foreign keys
 //!    the plan re-adds validate every row: a violation is `Integrity`, rolled back;
@@ -52,7 +52,8 @@ use db_postgres_wire::value::param_type;
 use crate::conn::{PgBackend, PgConn};
 use crate::wire::{PipeError, Step};
 
-/// Why a migration was not applied. In every case the database is as it was before `apply`.
+/// Why `apply` (or `preview`) did not succeed. The database is as it was before `apply`, except perhaps after an
+/// error from the final `COMMIT`, which is a `Db`: the migration may have been applied, with its backup.
 pub enum MigrationError {
     /// The planner refused (a destructive step without its acknowledgement, an unsupported or
     /// ambiguous change); the text says which.
@@ -68,6 +69,9 @@ pub enum MigrationError {
     Failed { index: usize, sql: String, error: DbError },
     /// A foreign key the plan re-adds does not hold for the rows; rolled back.
     Integrity(String),
+    /// Any other database error. It does not say if it came from the `COMMIT`. If that `COMMIT` lost its reply, or
+    /// the server answered it with SQLSTATE 40003, 08*, 57P* or XX*, the outcome is unknown. So call `preview` again
+    /// before a second `apply`: an empty plan says that the database has the declared schema.
     Db(DbError),
 }
 

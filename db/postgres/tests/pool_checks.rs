@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use db_postgres::{
     AppendError, Column, CompanionAppend, DependentInsert, LookupKey, NativeValue, NewProjection,
     PageType, PgBackend, PgConfig, PgPool, PgPoolConfig, PgPoolMetrics, PgPoolRoleMetrics,
-    ProjectedCleanup, ProjectionFilter, VersionedRelation,
+    PooledCommitOutcome, ProjectedCleanup, ProjectionFilter, VersionedRelation,
 };
 use db_postgres_wire::frame::{self, Auth, Split};
 use db_postgres_wire::pool_policy::{
@@ -23,7 +23,8 @@ use db_postgres_wire::pool_policy::{
     AcquireAction, CounterStep, PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
 };
 use db_postgres_wire::scram::client_first;
-use db_query::{Backend, Connection, DbError, OpenMode, Statement};
+use db_query::{Backend, Connection, DbError, OpenMode, Statement, TxMode};
+use db_runtime::{default_config, Db, TxFailure};
 use db_schema::example::TAG;
 use db_schema::Value;
 use db_sqlite::conformance::Checks;
@@ -97,6 +98,8 @@ enum CommitBehavior {
     MalformedError,
     /// Answers COMMIT with a malformed CommandComplete (trailing bytes after NUL) + ReadyForQuery('I').
     MalformedTag,
+    /// Answers COMMIT with an ErrorResponse of this SQLSTATE + ReadyForQuery of this status.
+    Error(&'static str, u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -518,6 +521,11 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                 };
                                 reply.extend_from_slice(&backend_msg(b'n', b""));
                                 reply.extend_from_slice(&backend_msg(b'C', b"BEGIN\0"));
+                            } else if sql == "COMMIT" {
+                                // The schema of a new writer is made in one pipeline, with its COMMIT.
+                                tx_status = b'I';
+                                reply.extend_from_slice(&backend_msg(b'n', b""));
+                                reply.extend_from_slice(&backend_msg(b'C', b"COMMIT\0"));
                             } else if sql.contains("set_config") {
                                 // The value as set, or 'on' for the setting without a parameter.
                                 let behavior = *stats.reset_behavior.lock().unwrap();
@@ -767,6 +775,16 @@ fn serve_conn(stream: &mut TcpStream, stats: &FakeStats, stop: &AtomicBool) {
                                     staged_rows.clear();
                                     tx_status = b'I';
                                     let mut reply = backend_msg(b'E', b"Mmissing sqlstate");
+                                    reply.extend_from_slice(&backend_msg(b'Z', &[tx_status]));
+                                    if stream.write_all(&reply).is_err() {
+                                        break;
+                                    }
+                                }
+                                CommitBehavior::Error(code, status) => {
+                                    staged_rows.clear();
+                                    tx_status = status;
+                                    let error = format!("SERROR\0C{}\0Mno commit\0\0", code);
+                                    let mut reply = backend_msg(b'E', error.as_bytes());
                                     reply.extend_from_slice(&backend_msg(b'Z', &[tx_status]));
                                     if stream.write_all(&reply).is_err() {
                                         break;
@@ -1835,6 +1853,118 @@ fn unknown_commit_outcome_checks(c: &mut Checks) {
         "pool: reconciliation read sees committed state after unknown commit outcome (insert_native)",
     );
     c.ok(srv.stats.committed_count() == 2, "pool: exactly 2 committed rows after both unknown commit tests");
+}
+
+/// The server answers COMMIT with an ErrorResponse. For some SQLSTATEs that does not say that nothing was
+/// committed: 40003 is "statement completion unknown". No path may then report a definite rollback.
+fn commit_error_outcome_checks(c: &mut Checks) {
+    let srv = match FakeServer::start(None) {
+        Some(s) => s,
+        None => {
+            c.fail(s("pool: no free fake port for the COMMIT error test"));
+            return;
+        }
+    };
+    srv.stats.native_shape_enabled.store(true, Ordering::SeqCst);
+    let pool = must(PgPool::new(
+        srv.backend(),
+        PgPoolConfig { max_read_conns: 1, max_write_conns: 1, max_waiters: 1, acquire_timeout_ms: 500, max_idle_ms: 60000 },
+    ), "COMMIT error pool");
+    let mut db = must(Db::open(srv.backend(), db_schema::example::schema(), Vec::new(), default_config()), "COMMIT error Db");
+    let fields = [("id", Column::Required(PageType::Uuid)), ("ver", Column::Required(PageType::Int4))];
+    let k = [23u8; 16];
+    let row = [NativeValue::Uuid(&k), NativeValue::Int4(1)];
+    let commits = || srv.stats.commits.load(Ordering::SeqCst);
+    let names = |e: &DbError, code: &str| matches!(e, DbError::Io(m) if m.contains(code));
+
+    for (code, status) in [("40003", b'I'), ("40003", b'T'), ("40003", b'E'), ("08007", b'I'), ("57P01", b'I'), ("XX000", b'I'), ("53100", b'I')] {
+        let unknown = code != "53100";
+        let what = format!("COMMIT answered with {} and status {}", code, status as char);
+        let answer = |b: CommitBehavior| srv.stats.set_commit(b);
+
+        // commit_with_evidence.
+        let rows: [&[NativeValue]; 1] = [&row];
+        let staged = pool.stage_versioned(
+            "ns", &k, 0,
+            VersionedRelation { table: "log_t", fields: &fields }, &rows,
+            VersionedRelation { table: "view_t", fields: &fields }, &row,
+        );
+        let (sent, gone) = (commits(), pool.stats().discards);
+        answer(CommitBehavior::Error(code, status));
+        let said = match staged.map(|p| p.commit_with_evidence()) {
+            Ok(PooledCommitOutcome::Committed) => "Committed",
+            Ok(PooledCommitOutcome::NotCommitted(e)) if names(&e, code) => "NotCommitted",
+            Ok(PooledCommitOutcome::Unknown { error, requires_reconciliation: true }) if names(&error, code) => "Unknown",
+            Ok(_) => "another error",
+            Err(_) => "not staged",
+        };
+        answer(CommitBehavior::Ok);
+        c.ok(said == if unknown { "Unknown" } else { "NotCommitted" }, &format!("{}: commit_with_evidence says {}", what, said));
+        c.ok(commits() == sent + 1 && pool.stats().discards == gone + 1 && pool.stats().idle_write == 0,
+            &format!("{}: commit_with_evidence sends one COMMIT and discards the session", what));
+
+        // The paths without evidence have only the error: it names the SQLSTATE and is never `Busy`.
+        let (sent, gone) = (commits(), pool.stats().discards);
+        answer(CommitBehavior::Error(code, status));
+        let r = pool.insert_native("notes", &fields, &row);
+        answer(CommitBehavior::Ok);
+        c.ok(matches!(&r, Err(e) if names(e, code)) && commits() == sent + 1 && pool.stats().discards == gone + 1,
+            &format!("{}: insert_native gives the server's error once and discards the session", what));
+        c.ok(pool.insert_native("notes", &fields, &row).is_ok(), &format!("{}: the pool goes on with a new session", what));
+
+        // One connection: `is_broken` is how its owner learns that the outcome is unknown.
+        let mut conn = must(srv.backend().connect(OpenMode::ReadWrite), "COMMIT error connection");
+        must(conn.begin(TxMode::Write), "COMMIT error begin");
+        answer(CommitBehavior::Error(code, status));
+        let r = conn.commit();
+        answer(CommitBehavior::Ok);
+        c.ok(matches!(&r, Err(e) if names(e, code)) && !conn.in_transaction() && conn.is_broken() == unknown,
+            &format!("{}: after commit the connection says broken: {}", what, conn.is_broken()));
+
+        // `Db`, and the jobs worker, which decides by these two facts whether a job may have been done.
+        let runs = Arc::new(AtomicUsize::new(0));
+        let seen = runs.clone();
+        let sent = commits();
+        answer(CommitBehavior::Error(code, status));
+        let r: Result<(), TxFailure<DbError>> = db.transaction_reported(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        answer(CommitBehavior::Ok);
+        let facts = r.as_ref().err().filter(|f| names(&f.error, code)).map(|f| (f.commit_tried, f.session_lost));
+        c.ok(facts == Some((true, unknown)), &format!("{}: Db reports (commit_tried, session_lost) = {:?}", what, facts));
+        c.ok(runs.load(Ordering::SeqCst) == 1 && commits() == sent + 1, &format!("{}: Db does not run the work again", what));
+        c.ok(db.transaction(|_| Ok(())).is_ok(), &format!("{}: the next transaction of Db commits", what));
+    }
+
+    // The same answer to every COMMIT: `Db` spaces its new connections, and a job that comes too early is not run.
+    let runs = Arc::new(AtomicUsize::new(0));
+    let sent = commits();
+    srv.stats.set_commit(CommitBehavior::Error("XX000", b'I'));
+    let end = Instant::now() + Duration::from_secs(10);
+    let (mut tried, mut refused) = (0, None);
+    while refused.is_none() && Instant::now() < end {
+        let seen = runs.clone();
+        let r: Result<(), TxFailure<DbError>> = db.transaction_reported(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        match r {
+            Err(f) if f.commit_tried && f.session_lost => tried += 1,
+            Err(f) => refused = Some((f.commit_tried, f.session_lost)),
+            Ok(()) => break,
+        }
+    }
+    srv.stats.set_commit(CommitBehavior::Ok);
+    c.ok(tried >= 2 && refused == Some((false, true)) && runs.load(Ordering::SeqCst) == tried && commits() == sent + tried,
+        &format!("COMMIT answered with XX000 each time: after {} jobs Db refuses one without running it: {:?}", tried, refused));
+    let end = Instant::now() + Duration::from_secs(10);
+    let mut healthy = false;
+    while !healthy && Instant::now() < end {
+        healthy = db.transaction(|_| Ok(())).is_ok();
+        thread::sleep(Duration::from_millis(5));
+    }
+    c.ok(healthy, "COMMIT answered with XX000 each time, then well: Db commits again after the wait");
 }
 
 fn pooled_native_lifecycle_and_errors_offline(c: &mut Checks) {
@@ -4131,6 +4261,7 @@ pub fn offline_checks(c: &mut Checks) {
     stale_idle_and_server_restart_checks(c);
     mixed_idle_stack_check(c);
     unknown_commit_outcome_checks(c);
+    commit_error_outcome_checks(c);
     pooled_native_lifecycle_and_errors_offline(c);
     shutdown_with_mixed_outstanding_leases_check(c);
     pooled_guard_append_offline(c);

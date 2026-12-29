@@ -63,8 +63,25 @@ runs outside the caller's transaction, `commit` is an error and no row is kept; 
 be rolled back or committed, also after `reset_session`. Live: PostgreSQL 16 refuses the undo (3B001) after a query on
 a column altered to `character(20)`, which the driver does not decode; nothing is stored, through `Connection` and
 `Db::transaction_reported`. Not tested on a real server: any other reason for a refused undo, and a refused `ROLLBACK`.
-Not changed: after a `COMMIT` that the server refuses, `rollback` of a later transaction on the same `Connection` still
-returns "ROLLBACK did not return to idle" although it did.
+Not changed: after a `COMMIT` that the server refuses with an SQLSTATE that means "not committed" (next section),
+`rollback` of a later transaction on the same `Connection` still returns "ROLLBACK did not return to idle" although it
+did.
+
+## An error as the answer to COMMIT (2026-12-29)
+
+Tested only, with a fake server (`tests/pool_checks.rs`): which SQLSTATEs of an `ErrorResponse` to `COMMIT` leave
+the outcome unknown (40003, 08\*, 57P\*, XX\*), what `commit_with_evidence`, `commit` and `Db::transaction_reported`
+then report, that the session is not used again, and that `Db` waits between new connections if every `COMMIT` ends
+so. The proved classifier (`pool_policy::classify_commit_outcome`)
+does not see the SQLSTATE: the shell maps these codes to its `LostOrCorruptReply`. Not tested here: the jobs worker with
+this backend, and a migration whose `COMMIT` ends so (`MigrationError::Db`).
+
+Together with a failed statement, also tested only, with the fake server of `tests/undo.rs`. If the undo failed, `commit`
+sends no `COMMIT`, so nothing was committed: an idle session stays open and works, and `Db` reports `session_lost`
+false. If the undo worked, the answer to `COMMIT` counts as in any other transaction, and so it does in the next
+transaction of a session whose earlier one was lost. If the server refused the undo and `ROLLBACK` and
+the session is not idle afterwards, it is closed and `Db` reports `session_lost`, although no `COMMIT` was sent. Not tested, because no public call was
+found that reaches it: `commit_with_evidence` on a session that reports no open transaction.
 
 ## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
 
@@ -352,6 +369,9 @@ the existing-backup pre-check first survived review (the check now requires its 
 | COMMIT is sent after the undo failed, to a session with no transaction | undo: `commit` is ok and no row is kept |
 | the `commit` of a transaction lost by a failed undo marks its healthy session | undo: a later `rollback` is a false error |
 | a session that refuses the undo and `ROLLBACK` stays open | undo: the later insert runs and is committed |
+| the `commit` of a transaction lost by a failed undo closes its healthy session | undo: `Db` reports a lost session for a definite rollback |
+| 40003 at `COMMIT` counts as not committed | COMMIT answered with 40003: `commit_with_evidence` says `NotCommitted` |
+| `commit` leaves the session open after an error that leaves the outcome unknown | COMMIT answered with 40003: `Db` reports a definite rollback |
 | `MetaGet` before `MetaInit` is an error (live) | conformance: MetaGet before MetaInit |
 | `AuthenticationOk` without SCRAM accepted although a password is configured | fake server: trust with a password (found by review: it was accepted) |
 | `AuthenticationOk` accepted before the SCRAM server signature | fake server: SCRAM then Ok |
