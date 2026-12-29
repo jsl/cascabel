@@ -23,7 +23,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     [ $status = 3 ] && { echo "tls test: build skipped (no cargo or crates)"; exit 3; }
     [ $status = 0 ] || { tail -30 "$OUT/tls-build.log"; echo "tls test: build failed"; exit 1; }
 fi
-pki=$OUT/tls/test-certs
+. "$tls/scripts/own-folder.sh"
+new_folder "$OUT/tls/test-certs.XXXXXX" || exit 1; pki=$folder; trap 'drop_folder "$folder_fd" "$pki"' EXIT
 "$tls/scripts/make-certs.sh" "$pki" >/dev/null || { echo "tls test: make-certs.sh failed"; exit 1; }
 
 failed=0
@@ -41,7 +42,7 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then echo "port $port is in
 log=$OUT/tls/server.log
 TLS_HANDSHAKE_MS=2000 TLS_IO_MS=30000 PORT=$port HOST=127.0.0.1 "$OUT/hello_tls" "$pki/chain.pem" "$pki/key.pem" >"$log" 2>&1 &
 pid=$!
-trap 'kill $pid 2>/dev/null || true' EXIT
+trap 'kill $pid 2>/dev/null || true; drop_folder "$folder_fd" "$pki"' EXIT
 for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep 0.1; done
 base=https://localhost:$port
 resolve=(--resolve "localhost:$port:127.0.0.1")
@@ -81,9 +82,10 @@ code=$?
 [ $code != 0 ]
 check "curl --tls-max 1.1 is refused (exit $code)" $? ""
 
-# Plain-text garbage: the server answers with an alert at most, closes, and keeps serving.
+# Plain-text garbage, in one write (cat; printf of bash 5.3 writes line by line, and the server may close after the
+# first line): the server answers with an alert at most, closes, and keeps serving.
 start=$(date +%s%N)
-reply=$(timeout 5 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port; printf 'GET / HTTP/1.1\r\nHost: x\r\n\r\n' >&3; od -An -tx1 -N 16 <&3" 2>/dev/null)
+reply=$(timeout 5 bash -c "exec 3<>/dev/tcp/127.0.0.1/$port; cat <<<\$'GET / HTTP/1.1\r\nHost: x\r\n\r' >&3; od -An -tx1 -N 16 <&3" 2>/dev/null)
 status=$?
 ms=$(( ($(date +%s%N) - start) / 1000000 ))
 [ $status = 0 ] && ! echo "$reply" | grep -q "48 54 54 50"
@@ -123,24 +125,22 @@ check "4 MiB body intact (sha256)" $? "got $got want $expected"
 # Concurrent clients.
 pids=()
 for i in $(seq 40); do
-    curl -sS --cacert "$pki/ca.pem" "${resolve[@]}" "$base/hello/c$i" -o "$OUT/tls/c$i.out" 2>/dev/null &
+    curl -sS --cacert "$pki/ca.pem" "${resolve[@]}" "$base/hello/c$i" -o "$pki/c$i.out" 2>/dev/null &
     pids+=($!)
 done
 all=0
 for i in $(seq 40); do
     wait "${pids[$((i - 1))]}" || all=1
-    grep -q "Hello, c$i!" "$OUT/tls/c$i.out" || all=1
+    grep -q "Hello, c$i!" "$pki/c$i.out" || all=1
 done
-rm -f "$OUT"/tls/c*.out
 check "40 concurrent clients" $all ""
 pids=()
 for i in $(seq 8); do
-    curl -sS --cacert "$pki/ca.pem" "${resolve[@]}" "$base/big" 2>/dev/null | sha256sum | cut -d' ' -f1 >"$OUT/tls/b$i.sum" &
+    curl -sS --cacert "$pki/ca.pem" "${resolve[@]}" "$base/big" 2>/dev/null | sha256sum | cut -d' ' -f1 >"$pki/b$i.sum" &
     pids+=($!)
 done
 all=0
-for i in $(seq 8); do wait "${pids[$((i - 1))]}"; [ "$(cat "$OUT/tls/b$i.sum")" = "$expected" ] || all=1; done
-rm -f "$OUT"/tls/b*.sum
+for i in $(seq 8); do wait "${pids[$((i - 1))]}"; [ "$(cat "$pki/b$i.sum")" = "$expected" ] || all=1; done
 check "8 concurrent 4 MiB bodies intact" $all ""
 
 # A POST, through the same origin rules as plain HTTP.
@@ -168,7 +168,7 @@ kill -0 $pid 2>/dev/null
 check "server alive at the end" $? ""
 kill $pid 2>/dev/null
 wait $pid 2>/dev/null
-trap - EXIT
+trap 'drop_folder "$folder_fd" "$pki"' EXIT
 echo "server log: $(grep -c 'tls handshake failed' "$log") failed handshakes logged, e.g.:"
 grep "tls handshake failed" "$log" | sort | uniq -c | sort -rn | head -6
 if [ $failed = 0 ]; then echo "tls test: all passed"; else echo "tls test: FAILED"; fi

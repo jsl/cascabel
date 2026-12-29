@@ -319,7 +319,9 @@ The TLS build links its image with `rustc`: when none is on `PATH` (or next to `
 `RUSTC` and `CARGO` to the toolchain that built the TLS base (`PG_TLS_BASE`, an output of
 `tls/scripts/build.sh` or `scripts/build-tls.sh`), and `CARGO_HOME` if its crates are vendored.
 Without a `rustc`, `build-tls.sh` says so and exits 3, and `check-with-rattle.sh` fails (it
-does not skip: `PG_TLS_BASE` asked for the TLS check). `scripts/planted.sh` counts a planted
+does not skip: `PG_TLS_BASE` asked for the TLS check). If only one of `PG_TLS_BASE` and
+`PG_TLS_PKI` is set, or a live setting (`CASCABEL_PG_TLS_HOST`, `_PORT`, `_USER`, `_DATABASE`, `_ROOTS` or
+`_PASSWORD`) is set without both, it stops with exit 2; an empty value counts as not set. `scripts/planted.sh` counts a planted
 bug as refused only when the unmutated copy builds and passes first and the mutated check
 prints a `FAIL` line; a broken toolchain is an error (exit 2), never a refusal.
 

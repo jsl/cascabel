@@ -22,9 +22,12 @@
 # - every build starts with an empty output folder and must leave a program there, so the check never
 #   runs an older one. A mutation whose program equals the baseline's cannot count as refused.
 # All FAIL lines of every mutation go to OUT/planted-results.json.
+# Refuses a path with a newline (exit 2) before it writes anything.
 # Works in a new folder OUT/planted.XXXXXX, removed at the end; writes nothing else in OUT.
 # Prints one line per mutation and a summary `planted: R refused, A accepted, S skipped`;
-# exits 1 if any mutation was accepted, 2 on a baseline failure, an invalid mutation or an error.
+# exits 1 if any mutation was accepted, 2 on a baseline failure, an invalid mutation or an error, if none was tried, or if a
+# source file of the checkout changed meanwhile: *.rt, *.rs, *.antt, *.bazel, *.bzl, *.c and *.h. A change of another
+# file, such as a build script or the list of mutations, is not noticed (tools/evidence/sources.py).
 # scripts/planted-selftest.sh checks these rules.
 #
 #   db/postgres/scripts/planted.sh [OUT]     (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/db/db_postgres/planted)
@@ -33,14 +36,41 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-${OUT:-${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/db/db_postgres/planted}}
 case "$out" in /tmp/*) echo "planted: refusing /tmp (RAM-backed)" >&2; exit 2 ;; esac
-mkdir -p "$out"; out=$(cd "$out" && pwd)
-work=$(mktemp -d "$out/planted.XXXXXX"); trap 'rm -rf "$work"' EXIT
+case $out in /*) ;; *) out=$PWD/$out ;; esac   # not through $(pwd), which drops a newline at the end
+case $PWD/$0/$out in *$'\n'*) echo "planted: refusing a path with a newline" >&2; exit 2 ;; esac   # before anything is written
+mkdir -p "$out" || exit 2
+work=$(mktemp -d "$out/planted.XXXXXX") || exit 2; trap 'rm -rf "$work"' EXIT
 live=0
 [ -n "${CASCABEL_PG_HOST:-}" ] && [ -n "${CASCABEL_PG_PASSWORD:-}" ] && live=1
 python3 - "$here" "$work" "$live" "$out/planted-results.json" <<'PY'
 import hashlib, json, os, shutil, subprocess, sys
+
+def crashed(kind, error, trace):   # Python would exit 1, which here means an accepted mutation
+    try:
+        sys.__excepthook__(kind, error, trace)
+        print(f"ERROR: {kind.__name__}: nothing counted", flush=True)
+    finally:
+        os._exit(2)
+sys.excepthook = crashed
+
 here, out, live, results_file = sys.argv[1], sys.argv[2], sys.argv[3] == "1", sys.argv[4]
 tls_base, tls_pki = os.environ.get("PG_TLS_BASE", ""), os.environ.get("PG_TLS_PKI", "")
+
+def write_results():
+    staged = os.path.join(out, "results.json")   # in our own folder, so that no other name in OUT is touched
+    with open(staged, "x") as f:   # never a file that is already there, also if our folder was replaced
+        json.dump(results, f, indent=1, ensure_ascii=False)
+    os.replace(staged, results_file)   # a link of that name is replaced, not followed
+
+results = []
+write_results()  # first of all, so that the file never holds an earlier run, however this one ends
+sys.path.insert(0, os.path.join(here, "../../tools/evidence"))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+try:
+    from planted import own, same_sources
+except ImportError as e:
+    print(f"ERROR: {e}: planted.sh needs tools/evidence of its checkout"); sys.exit(2)
+own(out)
 muts = json.load(open(os.environ.get("PLANTED_FILE") or os.path.join(here, "planted-selfcheck.json")))
 
 def skip_reason(m):
@@ -93,14 +123,11 @@ def fails(r):
 def tail(r):
     return " | ".join((r.stdout + r.stderr).strip().splitlines()[-3:])[:300]
 
+if not muts:
+    print("planted: nothing counted (the list is empty)"); sys.exit(2)
+
 # Baselines: the unmutated copy must build and pass every check a mutation will be judged by.
 kinds = sorted({(m.get("binary") == "pg_tls_check", bool(m.get("live"))) for m in muts if skip_reason(m) is None})
-def write_results():
-    json.dump(results, open(results_file + ".new", "w"), indent=1, ensure_ascii=False)
-    os.replace(results_file + ".new", results_file)
-
-results = []
-write_results()  # so that the file never holds an earlier run
 baseline_lines = {}
 baseline_digest = {}
 for tls, is_live in kinds:
@@ -157,7 +184,10 @@ for m in muts:
         verdict(m, "REFUSED", named, r); refused += 1
     else:
         verdict(m, "ERROR", f"exit {r.returncode}, without \"{want}\" but with {lines[:3] or tail(r)}", r); errors += 1
+same_sources()   # each mutation was made in a new copy
 write_results()
 print(f"planted: {refused} refused, {accepted} accepted, {skipped} skipped" + (f", {errors} errors" if errors else ""))
+if not refused + accepted + errors:
+    print("planted: nothing counted (every mutation was skipped)"); sys.exit(2)
 sys.exit(2 if errors else (1 if accepted else 0))
 PY
