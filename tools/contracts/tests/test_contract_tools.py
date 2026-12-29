@@ -75,7 +75,7 @@ class ReaderTest(unittest.TestCase):
         names = {it.qualname for it in c.all_items()}
         self.assertIn("def::Schema::new", names)
         self.assertIn("example::Note::from_row", names)
-        self.assertEqual(rt.read_build(crate("db/schema")).unproved, ["def", "example", "form", "json", "selfcheck"])
+        self.assertEqual(rt.read_build(crate("db/schema")).unproved, ["selfcheck"])
 
     def test_json_ghost_imports_resolve_to_specs(self):
         c = rt.CrateReader(crate("json")).read()
@@ -121,7 +121,9 @@ class SurfaceTest(unittest.TestCase):
 
     def test_db_schema_surface_lists_unproved_and_entities(self):
         md = surface.render(crate("db/schema"), "db/schema")
-        self.assertIn("module `def` is listed `unproved`", md)
+        self.assertIn("- unproved modules: `selfcheck`\n", md)
+        # `selfcheck` is Rust dialect; the fixture has a plain-Rattle module that is unproved.
+        self.assertIn("module `extra` is listed `unproved`", surface.render(WEAK))
         self.assertIn("### Entity `note`", md)
         self.assertIn("| check `due_after_created` | `due_day ≥ created_day` | | |", md)
 
@@ -130,8 +132,28 @@ class SurfaceTest(unittest.TestCase):
         self.assertIn("| `lane` | Enum [todo, doing, done] | no | `\"todo\"` |", md)
         self.assertIn("| `stylesheet` | `/assets/board.css` |", md)
         self.assertIn("`card_move` | write | `{id: Int { min: 1, max: MAX_INT }, lane: Str { max_bytes: 8 }}`", md)
-        self.assertIn("`&cards_channel()` is guarded by `allow_cards`", md)
-        self.assertIn("No `BUILD.bazel`", md)
+        guard = 'Guard::new("card", "view")'
+        self.assertIn(f"`&cards_channel()` is guarded by `{guard}, Audience::Tenant`", md)
+        self.assertIn(f"| GET page (read-only, `&S`) | `routes::cards() = /cards` | `{guard}` | `cards_page` |", md)
+        self.assertIn("| POST (read-only, `&S`) | `routes::login() = /login` | `public` | `login` |", md)
+        # Registered on the variable that holds the builder, not in its first chain.
+        self.assertIn(f"| GET page (read-only, `&S`) | `routes::home() = /` | `{guard}` | `home` |", md)
+        # The self-check builds a router of its own, from `Router::<App>::secure(..)`.
+        self.assertRegex(md, r'\| `"/x"` \| `Guard::new\("card", "archive"\)` \| `nothing` \| \d+ in `self_check` \|')
+        self.assertRegex(surface.render(crate("examples/production_evidence")),
+                         r'\| `"/session"` \| `guard` \| `\\\|cx, _, _\\\| \.\.` \| \d+ in `routes` \|')
+        forms = """fn app() {
+            let (b, key) = Router::<App<K, V>>::secure(access?)?.second_factor_gate();
+            let c = b.public_page::<Path>("/a", show::<K, V>);
+            let done = c.limits(x)?.get_for("/b", guard, move |cx, _, _| cx.get("/c")).build();
+            done.get("/d");
+        }"""
+        self.assertEqual([(g["method"], g["args"][0], g["rule"], g["handler"]) for g in declarations.registrations(forms)],
+                         [("public_page", '"/a"', "public", "show::<K, V>"),
+                          ("get_for", '"/b"', "guard", "move |cx, _, _| ..")])
+        self.assertIn("From `BUILD.bazel` (`rattle_binary`)", md)
+        self.assertIn("- `proved = False`", md)
+        self.assertIn("No `BUILD.bazel`", surface.render(crate("examples/topics")))
 
     def test_declarations_skip_return_types(self):
         with open(crate("examples/board/src/main.rs"), encoding="utf-8") as fh:
@@ -295,13 +317,12 @@ class LintTest(unittest.TestCase):
         self.assertEqual([f.text() for f in lint.lint_crate(GOOD)], [])
 
     def test_real_crates_have_few_warnings(self):
-        # Keep false positives low: json and db/schema raise no warning; core's five are the
-        # parsers whose ensures only bound their output (see samples/lint/core.md).
+        # Keep false positives low: json, db/schema and core raise no warning. Core's parsers
+        # did while their ensures only bounded the output; each now says what was parsed.
         self.assertEqual([f for f in lint.lint_crate(crate("json")) if f.level == "warn"], [])
         self.assertEqual([f for f in lint.lint_crate(crate("db/schema")) if f.level == "warn"], [])
         core = [f.item for f in lint.lint_crate(crate("core")) if f.level == "warn"]
-        self.assertEqual(sorted(core), ["parse_head", "parse_header_line", "parse_request_line", "split_lines",
-                                        "split_urlencoded"])
+        self.assertEqual(core, [])
 
 
 class MutateTest(unittest.TestCase):

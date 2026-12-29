@@ -230,7 +230,8 @@ def render_declarations(decls) -> list:
             out.append(f"| `{r['name']}` | `{r['path']}` | `{r['file']}:{r['line']}` |")
         out.append("")
     if decls["registrations"]:
-        out += ["### Router registrations", "", "| Registration | Target | Handler | Line |", "|---|---|---|---|"]
+        out += ["### Router registrations", "", "| Registration | Target | Rule | Handler | Line |",
+                "|---|---|---|---|---|"]
         for g in decls["registrations"]:
             tgt = g["args"][0] if g["args"] else ""
             mm = re.match(r"routes::(\w+)\(\)", tgt)
@@ -239,8 +240,9 @@ def render_declarations(decls) -> list:
             mm = re.match(r"&?(\w+)\(", tgt)
             if mm and mm.group(1) in made_by:
                 tgt = f"{tgt} = {made_by[mm.group(1)]}"
-            handler = g["args"][1] if len(g["args"]) > 1 else ""
-            out.append(f"| {g['kind']} | `{_cell(tgt)}` | `{_cell(handler)}` | {g['line']} |")
+            line = f"{g['line']} in `{g['fn']}`" if g["fn"] else g["line"]
+            rule, handler = (f"`{_cell(x)}`" if x else "" for x in (g["rule"], g["handler"]))
+            out.append(f"| {g['kind']} | `{_cell(tgt)}` | {rule} | {handler} | {line} |")
         out.append("")
     if decls["procedures"]:
         out += ["### Procedures", "", "| Name | Reads or writes | Arguments | Result | Declared at |",
@@ -253,11 +255,11 @@ def render_declarations(decls) -> list:
         out += ["### Channels", "", "| Name | Message | Codec | Declared at |", "|---|---|---|---|"]
         for c in decls["channels"]:
             out.append(f"| `{c['name']}` | `{_cell(c['shape'])}` | `{_cell(c['codec'])}` | `{c['file']}:{c['line']}` |")
-        allow = [g for g in decls["registrations"] if g["method"] == "channel"]
+        allow = [g for g in decls["registrations"] if g["base"] == "channel"]
         if allow:
             out.append("")
             out.append("Who may listen: " + "; ".join(
-                f"`{g['args'][0]}` is guarded by `{g['args'][1] if len(g['args']) > 1 else '?'}`" for g in allow) + ".")
+                f"`{g['args'][0]}` is guarded by `{g['handler'] or g['rule'] or '?'}`" for g in allow) + ".")
         out.append("")
     return out
 

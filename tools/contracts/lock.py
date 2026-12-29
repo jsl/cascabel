@@ -117,7 +117,9 @@ def declaration_texts(crate_dir: str) -> dict:
     for r in d["routes"]:
         out[f"route:{r['name']}"] = r["path"]
     for g in d["registrations"]:
-        out[f"registration:{g['method']}({g['args'][0] if g['args'] else ''})"] = " ".join(g["args"])
+        key = f"registration:{g['method']}({g['args'][0] if g['args'] else ''})"
+        # One target can be registered in two branches: keep both, so neither guard is hidden.
+        out[key] = "\n".join(filter(None, (out.get(key), " ".join(g["args"]))))
     for p in d["procedures"]:
         out[f"procedure:{p['name']}"] = f"{p['kind']} {p['args']} -> {p['result']}"
     for c in d["channels"]:

@@ -16,13 +16,22 @@ import rattle_text as rt
 
 
 def _args(text: str, open_pos: int):
-    """Split the call arguments starting at the '(' at `open_pos` (top-level commas)."""
+    """Split the call arguments starting at the '(' at `open_pos` (top-level commas; not those
+    between the bars of a closure `|a, b| ..` or in a turbofish `f::<A, B>`)."""
     lx = rt.lex(text)
     m = lx.masked
     close = rt.match_close(m, open_pos)
-    parts, depth, start = [], 0, open_pos + 1
+    parts, depth, start, skip = [], 0, open_pos + 1, 0
     for k in range(open_pos + 1, close - 1):
         c = m[k]
+        if k < skip:
+            continue
+        if depth == 0 and c == "|" and re.fullmatch(r"\s*(?:move\s*)?", m[start:k]):
+            skip = m.find("|", k + 1) + 1
+            continue
+        if depth == 0 and m.startswith("::<", k):
+            skip = _angle_close(m, k + 2)
+            continue
         if c in "([{":
             depth += 1
         elif c in ")]}":
@@ -34,6 +43,19 @@ def _args(text: str, open_pos: int):
     if last:
         parts.append(last)
     return parts, close
+
+
+def _angle_close(m: str, i: int) -> int:
+    """`m[i]` is the '<' of a type argument list; return the index just past its '>'."""
+    depth = 0
+    for k in range(i, len(m)):
+        if m[k] == "<":
+            depth += 1
+        elif m[k] == ">" and m[k - 1] != "-":
+            depth -= 1
+            if depth == 0:
+                return k + 1
+    return len(m)
 
 
 def _string(expr: str) -> str:
@@ -226,28 +248,100 @@ def routes(text: str) -> dict:
 
 
 REG_KINDS = {
-    "page": "GET page (read-only, `&S`)", "get": "GET (read-only, `&S`)", "post": "POST (write, `&mut S`)",
-    "put": "PUT (write)", "patch": "PATCH (write)", "delete": "DELETE (write)", "post_pub": "POST (public write)",
-    "procedure": "procedure (read)", "procedure_mut": "procedure (write)", "channel": "channel", "layout": "layout",
+    "page": "GET page (read-only, `&S`)", "page_wasm": "GET Wasm page (read-only, `&S`)",
+    "get": "GET (read-only, `&S`)", "post": "POST (write, `&mut S`)", "form": "POST (write, `&mut S`)",
+    "post_read": "POST (read-only, `&S`)", "post_pub": "POST (public write)",
+    "put": "PUT (write)", "patch": "PATCH (write)", "delete": "DELETE (write)",
+    "procedure": "procedure (read)", "procedure_mut": "procedure (write)", "channel": "channel",
+    "duplex": "WebSocket (first-message admission)", "layout": "layout", "routes": "routes added by a helper",
 }
 
 
+def _registration(method: str, args: list):
+    """What one builder call registers, or None. `SecureBuilder` (server/src/secure.rs) spells the
+    rule in the method: `public_X(target, handler)`, `X_for(target, guard, handler)` and
+    `X_on(target, guard, .., handler)`; `channel_for(chan, guard, audience)` has no handler.
+    A handler written in place is cut to its parameters (`|cx, _| ..`): no body is reported."""
+    mm = re.match(r"(public_)?(\w+?)(_for|_on)?$", method)
+    base, guarded = mm.group(2), bool(mm.group(3))
+    if base not in REG_KINDS:
+        return None
+    inline = re.match(r"(?:move\s*)?\|[^|]*\|", args[-1]) if args else None
+    if inline:
+        args = args[:-1] + [inline.group(0) + " .."]
+    rest = args[1:]
+    handler = rest.pop() if rest and not (guarded and base == "channel") else ""
+    rule = "public" if mm.group(1) else ", ".join(rest)
+    # `procedure_on` takes a write procedure; there is no `procedure_mut_on`.
+    kind = REG_KINDS["procedure_mut" if method == "procedure_on" else base]
+    return {"method": method, "base": base, "kind": kind, "args": args, "rule": rule, "handler": handler}
+
+
 def registrations(text: str) -> list:
-    """`.page(..)`, `.post(..)`, `.procedure_mut(..)`, `.channel(..)` calls in a `Router::builder()` chain."""
-    out = []
-    lx = rt.lex(text)
-    for bm in re.finditer(r"Router::builder\(\)", lx.masked):
-        k = bm.end()
+    """The registrations (`.page_for(..)`, `.public_post(..)`, `.channel_for(..)`, ..) chained on
+    `Router::secure(..)`, `Router::public()` or `Router::builder()` (also `Router::<App>::secure(..)`),
+    and those chained later in the same block on a variable that `let` binds to such a chain.
+    Every router in the text counts, one that a self-check builds too: `fn` says where it is."""
+    m = rt.lex(text).masked
+    bodies = _fn_bodies(m)
+    found, seen = {}, set()
+
+    def follow(start, k):
+        """Read the chain at `k` of the expression that begins at `start`, then its variable's."""
+        if start in seen:
+            return
+        seen.add(start)
         while True:
-            mm = re.match(r"\s*\.(\w+)\s*\(", lx.masked[k:])
+            mm = re.match(r"[\s?]*\.(\w+)\s*(::\s*<)?", m[k:])
             if not mm:
                 break
-            args, close = _args(text, k + mm.end() - 1)
-            if mm.group(1) in REG_KINDS:
-                out.append({"method": mm.group(1), "kind": REG_KINDS[mm.group(1)], "args": args,
-                            "line": rt.line_of(text, k + mm.start(1))})
-            k = close
+            at = k + mm.start(1)
+            k = _angle_close(m, k + mm.end() - 1) if mm.group(2) else k + mm.end()
+            call = re.match(r"\s*\(", m[k:])
+            if not call or mm.group(1) == "build":
+                return  # a field, or the finished router: no longer the builder
+            args, k = _args(text, k + call.end() - 1)
+            reg = _registration(mm.group(1), args)
+            if reg:
+                fn = [name for name, a, b in bodies if a < at < b]
+                found[at] = {**reg, "line": rt.line_of(text, at), "fn": fn[-1] if fn else ""}
+        # `let b = ..` or, for `second_factor_gate()`, `let (b, key) = ..`
+        var = re.search(r"\blet\s+(?:\(\s*)?(?:mut\s+)?(\w+)\s*(?:,[^()=;]*\)\s*)?(?::[^=;]*)?=\s*$", m[:start])
+        if var:
+            for use in re.finditer(r"(?<![\w.])" + var.group(1) + r"(?=\s*\.)", m[k:_block_end(m, k)]):
+                follow(k + use.start(), k + use.end())
+
+    for bm in re.finditer(r"\bRouter\s*::\s*", m):
+        k = bm.end()
+        if m.startswith("<", k):
+            k = _angle_close(m, k)
+        start = re.compile(r"(?:\s*::\s*)?(?:secure|public|builder)\s*\(").match(m, k)
+        if start:
+            follow(bm.start(), rt.match_close(m, start.end() - 1))
+    return [found[at] for at in sorted(found)]
+
+
+def _fn_bodies(masked: str) -> list:
+    """(name, start, end) of each function body, outer before inner. A function with contract
+    clauses is left out: its first brace is not its body."""
+    out = []
+    for mm in re.finditer(r"\bfn\s+(\w+)(?:\[[^\]]*\]|[^{;\[])*\{", masked):
+        if not re.search(r"\b(?:" + "|".join(rt.CLAUSE_KEYWORDS) + r")\b[^{]*\{$", mm.group(0)):
+            out.append((mm.group(1), mm.end() - 1, rt.match_close(masked, mm.end() - 1)))
     return out
+
+
+def _block_end(masked: str, pos: int) -> int:
+    """The end of the `{ .. }` block that `pos` is in."""
+    depth = 0
+    for k in range(pos, len(masked)):
+        if masked[k] == "{":
+            depth += 1
+        elif masked[k] == "}":
+            depth -= 1
+            if depth < 0:
+                return k
+    return len(masked)
 
 
 def _enclosing_fn(lx, pos) -> str:
