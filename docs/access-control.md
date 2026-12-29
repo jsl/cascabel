@@ -170,9 +170,11 @@ Each statement of `ScopedTx` on an owned entity goes through the proved rule
 evidence) and `TenantKey::for_job(&JobAccount)`, where `JobAccount::from_wire(i64)` is the
 checked constructor a job uses on its payload (a positive id; the jobs table is written only by
 the server through enqueue, which stores `JobAccount::of(&tenant).to_wire()`). `TenantTable` is
-now a thin layer over `scoped_transaction`/`scoped_read`. Tests: scope/tests/scoped.rs, 56
-checks on the in-memory backend and real SQLite, with cross-tenant read, update, delete and Ref
-attempts. What stays outside: a raw `Db` handle the app keeps (`split()` at start-up) and uses
+now a thin layer over `scoped_transaction`/`scoped_read`. Tests: scope/tests/scoped.rs,
+on the in-memory backend, on real SQLite and, optionally (when a server is configured), on
+PostgreSQL, with the cross-tenant attempts that are tried and those that are not in the tables of
+[scope/PROOF-STATUS.md](../scope/PROOF-STATUS.md#what-the-self-check-tries-on-another-tenants-rows).
+What stays outside: a raw `Db` handle the app keeps (`split()` at start-up) and uses
 directly; `locate(id)`; a forged `JobAccount::from_wire` in app code (visible in review).
 
 **Opt-in scoped commands.** [`scope/command/`](../scope/command/README.md) (`cascabel_command`, see also [the command boundary proposal](command-boundary.md)) provides `ScopedDb`: reads take a shared snapshot (`&Allowed`), while commands require `&mut ScopedDb` and run multiple writes across declared tables in one retryable transaction without exposing the raw pool. Existing `TenantTable` applications and Board's HTTP routes remain unchanged and compatible. Raw `Db` handles kept elsewhere in an app, durable notifications, and client retries are outside this boundary and are not covered; GETs cannot write through any of them (they hold the state as `&S`, and writes need `&mut Db`).
