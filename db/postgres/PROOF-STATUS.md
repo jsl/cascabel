@@ -54,6 +54,18 @@ a login with a default role on a real server. Trusted: that `DISCARD ALL` does w
 
 The run in `status.json` had no PostgreSQL server with TLS: its `tls_checks` are the checks against fake servers only.
 
+## A failed undo of a statement (2026-12-29)
+
+Nothing is proved: the code is in the shell. Tested only (`tests/undo.rs`). With a fake server: when `ROLLBACK TO
+SAVEPOINT` fails, with each transaction status after it and also when `ROLLBACK` is refused too, no later statement
+runs outside the caller's transaction, `commit` is an error and no row is kept; through `Connection`, and through
+`Db::transaction`, `transaction_reported` and `Db::read`. If the session is idle after that, the next transaction can
+be rolled back or committed, also after `reset_session`. Live: PostgreSQL 16 refuses the undo (3B001) after a query on
+a column altered to `character(20)`, which the driver does not decode; nothing is stored, through `Connection` and
+`Db::transaction_reported`. Not tested on a real server: any other reason for a refused undo, and a refused `ROLLBACK`.
+Not changed: after a `COMMIT` that the server refuses, `rollback` of a later transaction on the same `Connection` still
+returns "ROLLBACK did not return to idle" although it did.
+
 ## `PgPool` acquisition deadline & handoff disposition (plain Rattle, 2026-12-20)
 
 `bazel build //db/postgres:db_postgres_wire` (Rattle `3237c149`, 0 axioms, 0 holes) proves
@@ -334,6 +346,12 @@ the existing-backup pre-check first survived review (the check now requires its 
 | a non-loopback host is accepted in plaintext | configuration policy |
 | `begin(Write)` takes no write lock (live) | conformance: a second `begin(Write)` is Busy |
 | a failed statement in a transaction is not undone to its savepoint (live) | conformance: commit |
+| a failed undo clears the caller's transaction mark | undo: the later insert is stored alone |
+| a write runs after the undo failed | undo: the later insert is stored alone |
+| a query runs after the undo failed | undo: `Db::read` counts outside its snapshot |
+| COMMIT is sent after the undo failed, to a session with no transaction | undo: `commit` is ok and no row is kept |
+| the `commit` of a transaction lost by a failed undo marks its healthy session | undo: a later `rollback` is a false error |
+| a session that refuses the undo and `ROLLBACK` stays open | undo: the later insert runs and is committed |
 | `MetaGet` before `MetaInit` is an error (live) | conformance: MetaGet before MetaInit |
 | `AuthenticationOk` without SCRAM accepted although a password is configured | fake server: trust with a password (found by review: it was accepted) |
 | `AuthenticationOk` accepted before the SCRAM server signature | fake server: SCRAM then Ok |

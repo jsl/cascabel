@@ -11,7 +11,9 @@
 //! - **A failed statement leaves the transaction open without its effects.** PostgreSQL aborts
 //!   the whole transaction on an error, so inside a transaction every statement runs between
 //!   `SAVEPOINT` and `RELEASE` in the same pipeline, and a failure is followed by
-//!   `ROLLBACK TO SAVEPOINT`.
+//!   `ROLLBACK TO SAVEPOINT`. If the server refuses that too, the driver rolls the whole transaction
+//!   back and refuses every statement until the caller ends the transaction, so none of them
+//!   runs outside it. `commit` is then an error.
 //! - **Autocommit.** Outside a transaction a statement (with the lock, for a write) runs as
 //!   one pipeline: the extended protocol's implicit transaction commits at the Sync, or rolls
 //!   back entirely if any part failed.
@@ -82,12 +84,17 @@ pub struct PgConn {
     settings: Vec<Step>,
     reported: Vec<StepOut>,
     /// Set whenever a commit/rollback fails, returns an unexpected status, or is explicitly
-    /// invalidated; a tainted connection is never returned to a `PgPool`.
+    /// invalidated; a tainted connection is never returned to a `PgPool`. Not set by a commit that was
+    /// never sent because the transaction was `lost`, if the session is idle: it works.
     tainted: bool,
 }
 
 fn misuse(text: &str) -> DbError {
     DbError::Misuse(text.to_string())
+}
+
+fn rolled_back() -> DbError {
+    DbError::Io("the transaction had failed and was rolled back".to_string())
 }
 
 impl PgBackend {
@@ -280,22 +287,34 @@ impl PgConn {
         }
     }
 
-    /// Undoes the failed statement inside the caller's transaction; the transaction stays open.
+    /// The caller's transaction is open on this side only: the server has ended it, or will not go on with it.
+    fn lost(&self) -> bool {
+        self.tx.is_some() && self.wire.status != b'T'
+    }
+
+    /// Undoes the failed statement inside the caller's transaction; the transaction stays open. If the
+    /// undo fails, the transaction is `lost`.
     fn undo_statement(&mut self) -> Result<(), DbError> {
         match self.wire.simple(UNDO_STATEMENT) {
             Ok(_) if !self.wire.is_broken() && self.wire.status == b'T' => Ok(()),
             Ok(_) => {
-                self.tainted = true;
-                self.abandon();
-                self.tx = None;
+                self.give_up();
                 Err(DbError::Io("ROLLBACK TO SAVEPOINT did not leave transaction open".to_string()))
             }
             Err(e) => {
-                // The transaction cannot be repaired: end it, so the state is never half-known.
-                self.abandon();
-                self.tx = None;
+                self.give_up();
                 Err(self.map(e, &Schema::empty(), ""))
             }
+        }
+    }
+
+    /// The transaction cannot be repaired: ends it on the server, by closing the session if ROLLBACK
+    /// does not. `tx` stays set until the caller ends the transaction too: without it, the
+    /// caller's next statement would run, and commit, on its own.
+    fn give_up(&mut self) {
+        self.abandon();
+        if self.wire.status != b'I' {
+            self.wire.close();
         }
     }
 
@@ -609,10 +628,10 @@ impl PgConn {
             return (outcome, Some(misuse("commit outside a transaction")), reuse);
         }
         self.tx = None;
-        if self.wire.is_broken() || self.wire.status == b'E' {
+        if self.wire.is_broken() || self.wire.status != b'T' {
             // `COMMIT` bytes were never sent on the socket.
-            let err = if self.wire.status == b'E' {
-                DbError::Io("the transaction had failed and was rolled back".to_string())
+            let err = if self.wire.status != b'T' {
+                rolled_back()
             } else {
                 DbError::Io("the database connection is broken".to_string())
             };
@@ -758,6 +777,9 @@ impl Connection for PgConn {
         if self.tx == Some(TxMode::Read) {
             return Err(misuse("write statement in a read transaction"));
         }
+        if self.lost() {
+            return Err(rolled_back());
+        }
         let entity = statement_entity(schema, statement);
         if catalog_needed(schema, statement) {
             return self.execute_with_catalog(schema, statement, &entity);
@@ -794,6 +816,9 @@ impl Connection for PgConn {
         statement_check(schema, statement)?;
         if !is_query(statement) {
             return Err(misuse("query called with a statement that is not a query"));
+        }
+        if self.lost() {
+            return Err(rolled_back());
         }
         let step = PgConn::query_step(schema, statement)?;
         let meta = matches!(statement, Statement::MetaGet);
@@ -858,17 +883,21 @@ impl Connection for PgConn {
             return Err(misuse("commit outside a transaction"));
         }
         self.tx = None;
-        if self.wire.status == b'E' {
-            // Never let COMMIT turn into a silent ROLLBACK.
+        if self.wire.status != b'T' {
+            // Never let COMMIT turn into a silent ROLLBACK, or succeed with no transaction to commit.
             let _ = pool_policy::commit_error_disposition(
                 false,
                 false,
                 self.wire.status,
                 self.wire.is_broken(),
             );
-            self.tainted = true;
             self.abandon();
-            return Err(DbError::Io("the transaction had failed and was rolled back".to_string()));
+            // No COMMIT was sent. An idle session is as good as before; a mark would only make
+            // `rollback` of a later transaction an error.
+            if self.wire.is_broken() || self.wire.status != b'I' {
+                self.tainted = true;
+            }
+            return Err(rolled_back());
         }
         match self.wire.simple(COMMIT) {
             Ok(tags) => {

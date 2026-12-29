@@ -46,6 +46,7 @@ mod render_drift;
 mod rollback;
 mod select_order;
 mod session_reset;
+mod undo;
 
 fn s(t: &str) -> String {
     t.to_string()
@@ -904,6 +905,13 @@ fn live(c: &mut Checks) -> bool {
         }
         None => c.fail(s("live: session reset backend")),
     }
+    match live_backend("undo", 500) {
+        Some(pg) => {
+            undo::live_checks(c, &pg);
+            finish(c, &pg, "undo");
+        }
+        None => c.fail(s("live: undo backend")),
+    }
     true
 }
 
@@ -933,6 +941,7 @@ fn main() {
     errmap_checks(&mut c);
     config_checks(&mut c);
     fake_server_checks(&mut c);
+    undo::offline_checks(&mut c);
     tls_checks(&mut c);
     evolve_checks::offline_checks(&mut c);
     pool_checks::offline_checks(&mut c);
