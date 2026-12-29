@@ -70,6 +70,16 @@ def step(name: str) -> dict:
     return {"name": name, "status": "skipped", "seconds": 0.0, "summary": "", "diagnostics": []}
 
 
+def write_log(out, name, commands):
+    """OUT/agent-logs/NAME: every command with its exit status and output."""
+    log = os.path.join(out, "agent-logs", name)
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "w", encoding="utf-8") as fh:
+        for c in commands:
+            fh.write(f"$ {' '.join(map(str, c['argv']))}\n# exit {c['exit']} in {c['seconds']} s\n{c['output']}\n")
+    return log
+
+
 def run_build(s, root, directory, out, checkout, only, table=None):
     t = time.time()
     r = rb.build(root, directory, out, checkout, only, table=table)
@@ -86,12 +96,7 @@ def run_build(s, root, directory, out, checkout, only, table=None):
         s["summary"] = r.get("reason", "")
     else:
         s["summary"] = r.get("reason") or f"{len(r['diagnostics'])} compiler errors in {', '.join(r.get('failed', []))}"
-    log = os.path.join(out, "agent-logs", "build.log")
-    os.makedirs(os.path.dirname(log), exist_ok=True)
-    with open(log, "w", encoding="utf-8") as fh:
-        for c in r["commands"]:
-            fh.write(f"$ {' '.join(map(str, c['argv']))}\n# exit {c['exit']} in {c['seconds']} s\n{c['output']}\n")
-    s["log"] = log
+    s["log"] = write_log(out, "build.log", r["commands"])
     return r
 
 
@@ -178,13 +183,16 @@ def demo_counts(results: list) -> dict:
     return c
 
 
-def run_broken(s, root, directory, out, checkout, table, own_crates):
+def run_broken(s, root, directory, out, checkout, table, own_crates, built=()):
     """Every DIR/broken/*.rs|*.rt is accounted for. One with `// expect: TEXT` lines must be
     refused by the compiler with every TEXT in its output (and `// errors: N` errors, if given).
     One without a header is `unchecked` and one with a malformed header `bad-header`: both
-    fail the step (a demo nobody checks is not evidence), and both are counted."""
+    fail the step (a demo nobody checks is not evidence), and both are counted.
+    BUILT are the crates the build step of this run stepped into OUT. Any other crate a demo
+    needs is stepped here first; a demo whose dependency does not build is an `error`."""
     t = time.time()
     results = []
+    crates, failed, why = [], set(), {}
     files = demo_files(directory)
     if files:
         b = rb.Builder(root, out, checkout)
@@ -212,6 +220,18 @@ def run_broken(s, root, directory, out, checkout, table, own_crates):
             except KeyError as e:
                 results.append({"file": rel(path, root), "status": "error", "reason": str(e)})
                 continue
+            absent = [n for n in below if n not in bt.STD and n not in built and n not in crates and n not in failed]
+            tried, ds = b.step_crates(table, absent, failed)
+            crates += tried
+            s["diagnostics"] += ds
+            for n in tried:
+                if n in failed:
+                    why[n] = next((d["message"] for d in ds if d["crate"] == n and d["severity"] == "error"), "see the log")
+            unusable = [n for n in below if n in why]   # the crates that fail, not those above them
+            if unusable:
+                results.append({"file": rel(path, root), "status": "error", "expect": expects,
+                                "reason": "a crate it needs does not build: " + "; ".join(f"{n} ({why[n]})" for n in unusable)})
+                continue
             argv = [b.rattle, "build", "--unproved", "--crate-name", "demo", "--output", os.path.join(out, "agent-demo"),
                     "--library-crates", rb.LIBRARY_CRATES, *[f"{n}={b.crates_dir}/{n}.rti" for n in below],
                     "demo=" + src + "".join("," + d for d in deps)]
@@ -229,6 +249,9 @@ def run_broken(s, root, directory, out, checkout, table, own_crates):
             results.append({"file": rel(path, root), "status": status, "expect": expects, "missing": missing,
                             "errors": errors, "errors_expected": want, "first_error": first[:300],
                             "diagnostics": diag.parse_rattle(r["output"], root) if status == "wrong-error" else []})
+        if crates:
+            s["log"] = write_log(out, "broken-deps.log", b.commands)
+    s["crates"] = crates
     s["results"] = results
     s["counts"] = c = demo_counts(results)
     s["seconds"] = round(time.time() - t, 2)
@@ -239,7 +262,9 @@ def run_broken(s, root, directory, out, checkout, table, own_crates):
     s["status"] = "passed" if c["refused"] == c["total"] else "failed"
     others = [f"{c[k.replace('-', '_')]} {k}" for k in DEMO_STATUSES[1:] if c[k.replace("-", "_")]]
     s["summary"] = (f"{c['refused']} of {c['total']} must-not-compile demos refused with the expected error"
-                    + (f"; {', '.join(others)}" if others else ""))
+                    + (f"; {', '.join(others)}" if others else "")
+                    + (f"; crates that do not build: {', '.join(why)}" if why else "")
+                    + (f"; {len(crates)} more crates stepped for the demos" if crates else ""))
 
 
 def run_contracts(s, crate_dirs, root, strict_lint):
@@ -559,7 +584,7 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
     sk = step("broken")
     report["steps"].append(sk)
     if sb["status"] == "passed":
-        run_broken(sk, root, directory, out, checkout, table, r["own_crates"])
+        run_broken(sk, root, directory, out, checkout, table, r["own_crates"], built=r["crates"])
     elif sb["status"] == "failed":
         n = len(demo_files(directory))
         sk["summary"] = ("skipped: the unproved build failed, so the crates the demos link against are missing"
