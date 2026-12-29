@@ -39,14 +39,17 @@ definitions, 5 constants/types`, `lock.py concurrency --check` exits 0). Mutatio
 
 ## Enforced by types (observed refused by real Rattle `--unproved`)
 
-Six deliberately broken programs in `concurrency/broken/` were compiled with `rattle build --unproved`:
+`concurrency/broken/` holds six deliberately broken programs. `tools/agent/check concurrency --fast`
+compiles each with `rattle build --unproved` and passes only if the compiler refuses it with exactly
+one error that has every text in the program's `// expect:` lines: the message below and the source
+lines it points at. The root `check-with-rattle.sh` reads the same lines.
 
 - `broken/drop_reply.rt`: refused (`a value that can't be dropped is lost here`)
 - `broken/double_reply.rt`: refused (`this value may have been moved`)
 - `broken/drop_tx.rt`: refused (`a value that can't be dropped is lost here`)
 - `broken/double_commit.rt`: refused (`this value may have been moved`)
 - `broken/drop_lock.rt`: refused (`a value that can't be dropped is lost here`)
-- `broken/bad_lock_order.rt`: refused (`expected &Level1, found &Level2`)
+- `broken/bad_lock_order.rt`: refused (``expected `&Level1`, found `&Level2` ``)
 
 ## Tested, not proved
 

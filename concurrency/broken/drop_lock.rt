@@ -1,5 +1,8 @@
 // DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
 // Bug: acquiring a `HeldLock` and returning without calling `release_lock`.
+// expect: a value that can't be dropped is lost here
+// expect: let guard = match acquire_lock(LEVEL_NONE, LEVEL_APP) {
+// errors: 1
 
 #![targets("x86_64-linux")]
 

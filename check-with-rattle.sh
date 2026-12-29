@@ -123,8 +123,11 @@ total=$(grep -c '^error' "$out/early_return.log" || true)
 echo "broken/early_return.rt: refused with exactly 3 linearity errors"
 
 echo "== concurrency: what must not compile (concurrency/broken)"
-refuse_concurrency() {   # FILE PATTERN
-    local file=$1 pattern=$2
+# As in tools/agent/check: one error, whose text has every `// expect:` line of the demo.
+refuse_concurrency() {   # FILE
+    local file=$1 want pattern
+    want=$(sed -n 's|^// expect: *||p' "$here/concurrency/broken/$file")
+    [ -n "$want" ] || { echo "FAIL: concurrency/broken/$file has no // expect: line" >&2; exit 1; }
     if "$(cat "$out/rattle.path")" build --unproved --crate-name probe --output "$out/conc_probe" \
         --library-crates core,os,access,heap,global,alloc,std \
         core="$out/crates/core.rti" os="$out/crates/os.rti" access="$out/crates/access.rti" \
@@ -133,16 +136,15 @@ refuse_concurrency() {   # FILE PATTERN
         "probe=$here/concurrency/broken/$file,core,std,cascabel_concurrency" > "$out/conc_probe.log" 2>&1; then
         echo "FAIL: Rattle accepted concurrency/broken/$file" >&2; exit 1
     fi
-    [ "$(grep -c '^error' "$out/conc_probe.log")" = 1 ] && grep -qF "$pattern" "$out/conc_probe.log" ||
-        { echo "FAIL: concurrency/broken/$file: expected one error with: $pattern" >&2; cat "$out/conc_probe.log" >&2; exit 1; }
+    while IFS= read -r pattern; do
+        [ "$(grep -c '^error' "$out/conc_probe.log")" = 1 ] && grep -qF -- "$pattern" "$out/conc_probe.log" ||
+            { echo "FAIL: concurrency/broken/$file: expected one error with: $pattern" >&2; cat "$out/conc_probe.log" >&2; exit 1; }
+    done <<< "$want"
     echo "concurrency/broken/$file: refused ($(grep -m1 '^error' "$out/conc_probe.log"))"
 }
-refuse_concurrency drop_reply.rt "a value that can't be dropped is lost here"
-refuse_concurrency double_reply.rt "this value may have been moved"
-refuse_concurrency drop_tx.rt "a value that can't be dropped is lost here"
-refuse_concurrency double_commit.rt "this value may have been moved"
-refuse_concurrency drop_lock.rt "a value that can't be dropped is lost here"
-refuse_concurrency bad_lock_order.rt 'expected `&Level1`, found `&Level2`'
+for demo in "$here"/concurrency/broken/*.rt; do
+    refuse_concurrency "$(basename "$demo")"
+done
 
 echo "== persistence: db/build.sh libs --run (schema, query, runtime self-checks, integration, MemBackend)"
 OUT="$out/db" "$here/db/build.sh" libs --run > "$out/db.log" 2>&1 ||

@@ -1,5 +1,9 @@
 // DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
 // Bug: committing (or aborting after committing) consumes `TxToken` twice.
+// expect: this value may have been moved
+// expect: let o1 = commit_tx(tx);
+// expect: let o2 = abort_tx(tx);
+// errors: 1
 
 #![targets("x86_64-linux")]
 

@@ -1,6 +1,9 @@
 // DELIBERATELY BROKEN. Must be refused by Rattle's type checker (even --unproved).
-// Bug: attempting to acquire a lower-level lock (`acquire_hub`, needing `&Level1`)
-// while holding a higher-level lock (`Level2`, i.e., `LEVEL_HUB`).
+// Bug: acquiring a lock that is not above the one held: `acquire_hub` gives the hub lock
+// (level 2) and needs `&Level1`, but `l2` already is the hub lock (`Level2`).
+// expect: expected `&Level1`, found `&Level2`
+// expect: let bad = acquire_hub(&l2);
+// errors: 1
 
 #![targets("x86_64-linux")]
 

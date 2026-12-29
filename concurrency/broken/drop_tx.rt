@@ -1,5 +1,9 @@
 // DELIBERATELY BROKEN. Must be refused by Rattle's linear type checker (even --unproved).
 // Bug: forgetting to commit or abort a transaction on an early return drops `TxToken`.
+// expect: a value that can't be dropped is lost here
+// expect: let tx = begin_tx(tx_id);
+// expect: return None;
+// errors: 1
 
 #![targets("x86_64-linux")]
 
