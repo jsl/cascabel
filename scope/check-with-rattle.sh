@@ -2,7 +2,7 @@
 # scope/: the scoped-transaction self-check (scope/tests/scoped.rs) on the in-memory backend AND
 # real SQLite, compiled per crate with --feature db_sqlite/sqlite (as scope/command/ and
 # examples/board do). The proved rule has its own check: tools/agent/check scope/rule --planted.
-# PLANTED=1 also plants each bug of scope/planted.json in a copy of scope/src (the tested shell),
+# PLANTED=1 also plants each bug of scope/planted-selfcheck.json in a copy of scope/src (the tested shell),
 # rebuilds the self-check against it, and requires the self-check to FAIL for every one.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -123,12 +123,12 @@ done
 
 if [ "${PLANTED:-0}" = 1 ]; then
     unset 'base_objects[${#base_objects[@]}-1]'   # the real cascabel_scope.rto (compiled last)
-    n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$here/planted.json")
+    n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$here/planted-selfcheck.json")
     for ((i = 0; i < n; i++)); do
         m="$work/planted$i"
         mkdir -p "$m"
         cp -r "$here/src" "$m/src"
-        name=$(python3 - "$here/planted.json" "$i" "$m" <<'PY'
+        name=$(python3 - "$here/planted-selfcheck.json" "$i" "$m" <<'PY'
 import json, sys
 bug = json.load(open(sys.argv[1]))[int(sys.argv[2])]
 path = sys.argv[3] + "/" + bug["file"]
