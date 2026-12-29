@@ -36,7 +36,7 @@
   "Postgres DDL texts",
   "SQLSTATE mapping",
   "transactions, locking, savepoints, ids (shared suites, live)",
-  "TLS (TLS build only): SSLRequest, no downgrade, verified roots and server name (fake servers doing real handshakes, and live)",
+  "TLS (TLS build only): SSLRequest, no downgrade, verified roots and server name (fake servers doing real handshakes; the recorded run had no live PostgreSQL with TLS)",
   "evolve executor on identity columns: refusals, probes, drift and backup verdicts (pure, offline), the one-row backup count text, Integrity at the call site, rebuild SQL keeping ids and the sequence position (offline texts and live)"
  ],
  "tested_run": "2026-12-29: one check-with-rattle.sh run; live suites ran; TLS check ran (18 checks); planted bugs: 73 refused, 0 skipped, of 73",
