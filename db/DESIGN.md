@@ -549,8 +549,18 @@ Contract for every backend:
   Outside a transaction each call is its own transaction.
 - `begin` inside a transaction, or `commit`/`rollback` outside one, is `Misuse`. A write statement on a `ReadOnly`
   connection or in a `Read` transaction is `Misuse`.
-- A failed statement inside a transaction leaves the transaction open and without that statement's effects; the caller
-  decides whether to roll back.
+- A failed statement inside a transaction has no effects of its own and leaves the transaction open; the caller
+  decides whether to roll back. In these cases the whole transaction is lost instead:
+  - PostgreSQL: the server cannot go back to the savepoint before the statement. The statement returns the error of
+    that step (`db/postgres/USAGE.md`, section 3).
+  - SQLite: an error after which SQLite may have rolled everything back (a full disk, an I/O error, no memory, an
+    interrupt, `SQLITE_BUSY`), or any other error with which it did. The statement returns its own error
+    (`db/sqlite/README.md`, "Errors inside a transaction").
+  - The in-memory backend has no such case.
+
+  Nothing of a lost transaction is stored. Every later statement in it is an error, and so is `commit`.
+  `in_transaction` stays true until the caller calls `commit` or `rollback`; after that the connection can be used
+  again, unless `is_broken` is true.
 - Constraint failures are `Constraint{..}` with the names of 5.1. Lock contention is `Busy`.
 - `MetaGet` before `MetaInit` returns zero rows, not an error.
 - `reset_session` is called outside a transaction, on a connection that is not broken, and blocks only for a short

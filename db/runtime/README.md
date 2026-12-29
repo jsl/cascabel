@@ -37,7 +37,8 @@ let w: Db<_> = db.split();                                       // another writ
 - Write loop (per attempt): `begin(Write)` → `work` → `check_rules` → `commit`. A `Busy` from any
   of these steps rolls back, sleeps `backoff_ms(attempt)` and reruns `work`. When the attempts run
   out, the result is `Busy`. Any other error, including `Rule(name)`, rolls back and is returned
-  unchanged. A failed rollback is ignored.
+  unchanged; if the session is lost during the commit, the outcome is unknown ("Lost connections",
+  below). A failed rollback is ignored.
 - Reads: `Busy` is retried only at `begin`. `work` runs at most once, and the read transaction is
   always rolled back.
 - **Lost connections.** After each job the worker asks `Connection::is_broken()`. A broken
@@ -53,7 +54,9 @@ let w: Db<_> = db.split();                                       // another writ
   - `transaction_reported` is `transaction_with` whose error also says whether COMMIT was tried and
     whether the session was lost (`TxFailure`). Only `commit_tried == false` is certain to have
     written nothing, provided that no store rule ends the transaction itself (rules are trusted code)
-    and that the backend reports `Busy` only for a transaction that did not commit. Like
+    and that the backend reports `Busy` only for a transaction that did not commit. COMMIT
+    counts as tried also when the backend does not send it, because a failed statement had lost the
+    transaction and `work` went on after it (`db/query/src/backend.rs`); nothing was committed then. Like
     `transaction_with`, it reruns `work` only after `Busy`, never because the connection died.
   - An idle session's loss is found by the next job on it, which fails. Later jobs reconnect.
   - A worker without a connection fails its jobs with the last connect error, and their work never

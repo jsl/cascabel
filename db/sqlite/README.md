@@ -62,7 +62,8 @@ contract says, with these exceptions:
   that an application might want to answer them with an explicit `ROLLBACK`. After these codes
   and their extended codes the transaction is lost.
 - **SQLite did roll it back.** The documentation says that later versions may add codes, and a trigger or a table that
-  another program made can say `ROLLBACK`. So after every other error `SqliteConn` asks SQLite: it sends `BEGIN`,
+  another program made can say `ROLLBACK`. SQLite 3.55.0 also does it for a statement that writes one row that is too big
+  in all (`SQLITE_TOOBIG`), if it keeps no statement journal for it. So after every other error `SqliteConn` asks SQLite: it sends `BEGIN`,
   which must fail inside a transaction. If it does not fail with that answer, the transaction is lost.
 
 When the transaction is lost, the statement returns its own error, and `SqliteConn` sends `ROLLBACK`. Every
@@ -145,8 +146,8 @@ The conformance scenarios cover:
 - Three-valued filters over NULLs (including under `NOT`, `NOT IN`, empty `And`/`Or`) and
   bytewise text, each checked with both `Select` and `Count`.
 - `ORDER BY` with NULLs first ascending and last descending, plus limit and offset.
-- Transactions: rollback; a failed statement leaves the transaction open and without its
-  effects; a rolled-back id is handed out again.
+- Transactions: rollback; a statement that breaks a unique constraint leaves the transaction open
+  and without its effects; a rolled-back id is handed out again.
 - Locking and snapshots: `Busy` for a second writer and for an autocommit write while locked;
   readers do not see uncommitted writes; a `Read` snapshot is stable across another commit.
 - Misuse: wrong-kind calls, nested `begin`, `commit`/`rollback` outside a transaction,

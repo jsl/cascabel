@@ -507,7 +507,8 @@ fn transactions<B: Backend>(c: &mut Checks, backend: &B, a: &mut B::Conn, s: &Sc
     c.ok(!a.in_transaction(), "not in a transaction after rollback");
     c.ok(count(a, s, TAG, Filter::All) == before, "rollback discarded the insert");
 
-    // A failed statement leaves the transaction open and without its effects; commit keeps the rest.
+    // A statement that breaks a unique constraint leaves the transaction open and without its effects;
+    // commit keeps the rest.
     c.ok(a.begin(TxMode::Write).is_ok(), "begin write 2");
     let r1 = a.execute(s, &insert(TAG, tag_row("kept")));
     let r2 = a.execute(s, &insert(TAG, tag_row("kept")));

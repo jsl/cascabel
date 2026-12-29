@@ -40,6 +40,12 @@ impl TxError for DbError {
 /// Every row but the third needs store rules that leave `begin`, `commit` and `rollback` to the
 /// pool. If a rule does not, this table says nothing about what was written: a rule that commits and
 /// then fails, for example, leaves its rows although `commit_tried` is false.
+/// `commit_tried` is true once the pool has called `commit`, except for `Busy` (below). That is also so when the backend sends no
+/// COMMIT, because a failed statement had lost the transaction and `work` went on after it
+/// (db/query/src/backend.rs): nothing was committed then, also if PostgreSQL's driver had to close
+/// the session and the third row says unknown.
+/// On PostgreSQL `session_lost` is also true when the server answered COMMIT with an error that leaves
+/// the outcome open (such as SQLSTATE 40003): the driver then closes the session.
 /// `session_lost` is `Connection::is_broken`, so for a backend that does not implement it it is
 /// false even after a loss, and a failed COMMIT then says nothing about whether it applied.
 /// `Busy` is always reported with `commit_tried` false, also when COMMIT itself returned it: a
@@ -558,6 +564,8 @@ impl<B: Backend> Db<B> {
 
     /// Runs `work` on the writer inside one Write transaction; commits on Ok once the store
     /// rules pass, rolls back on Err. Reruns `work` on Busy, so it must be re-runnable.
+    /// If `work` returns Ok although a failed statement had lost the transaction
+    /// (db/query/src/backend.rs), the result is an error and nothing is stored.
     /// When the connection is lost during the commit, the error does not say whether the commit
     /// took effect. The pool reconnects for later jobs but never reruns this one. To try again,
     /// first check for the rows inside the new transaction (README, "Lost connections").
@@ -574,8 +582,8 @@ impl<B: Backend> Db<B> {
         self.submit_transaction(work).wait()
     }
 
-    /// `transaction` for work that aborts with the app's own error `E`: any `Err` rolls the
-    /// transaction back and comes out unchanged; an `E` that is a database `Busy`
+    /// `transaction` for work that aborts with the app's own error `E`: any `Err` of `work`
+    /// rolls the transaction back and comes out unchanged; an `E` that is a database `Busy`
     /// (`TxError::database`) is retried like `transaction` retries it. Needs `&mut self`.
     pub fn transaction_with<R, E, F>(&mut self, work: F) -> Result<R, E>
     where

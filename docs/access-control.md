@@ -153,7 +153,8 @@ gives the same information without touching `db/schema`.
 
 `scoped_transaction(&mut db, &tenancy, &TenantKey, |tx| ..)` needs the write capability
 (`&mut Db`, docs/concurrency.md §7) and runs `work` in one `Db::transaction_with` transaction,
-so it can abort with the app's own error (`E: From<DbError> + TxError`; any `Err` rolls back).
+so it can abort with the app's own error (`E: From<DbError> + TxError`; any `Err` that
+`work` returns rolls back).
 Each statement of `ScopedTx` on an owned entity goes through the proved rule
 `cascabel_scope_rule` (scope/rule/PROOF-STATUS.md):
 
