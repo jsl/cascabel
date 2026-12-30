@@ -1,0 +1,37 @@
+INFO: Invocation ID: 8f30ec14-a8c4-4fde-973e-6a15eab4ba6c
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit (1 packages loaded, 10 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-xq5zdib0/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 113 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+ --> build/agent-planted/run-xq5zdib0/ratelimit/specs/Reach.antt:7:460
+  |
+7 | ls12 a_rather_long_name_of_a_buffer_x0 a_rather_long_name_of_a_buffer_x1 a_rather_long_name_of_a_buffer_x2 a_rather_long_name_of_a_buffer_x3 a_rather_long_name_of_a_buffer_x4 a_rather_long_name_of_a_buffer_x5 a_rather_long_name_of_a_buffer_x6 a_rather_long_name_of_a_buffer_x7 a_rather_long_name_of_a_buffer_x8 a_rather_long_name_of_a_buffer_x9 a_rather_long_name_of_a_buffer_x10 a_rather_long_name_of_a_buffer_x11 n h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 j = grind (h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, j)
+  |                                                                                                                                                                                                                                                                                                                                                                                                                                                                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `n ≤ 3`, at `n` = `4`, `a_rather_long_name_of_a_buffer_x0` =
+        `100 ∷ 101 ∷ 102 ∷ 103 ∷ 104 ∷ 105 ∷ 106 ∷ 107 ∷ 108 ∷ 109 ∷ 110 ∷ 111 ∷ 112 ∷ 113 ∷ 114 ∷ 115 ∷ 116 ∷ 117 ∷ 118 ∷ 119 ∷ 120 ∷ 121 ∷ 122 ∷ 123 ∷ 124 ∷ 125 ∷ 126 ∷ 127 ∷ 128 ∷ 129 ∷ 130 ∷ 131 ∷ 132 ∷ 133 ∷ 134 ∷ 135 ∷ 136 ∷ 137 …`
+      `a_rather_long_name_of_a_buffer_x1` = `107 ∷ 108 ∷ 109 ∷ 110 ∷ 111 ∷ 112 ∷ 113 ∷ 114 ∷ 115 ∷ 116 ∷ 117 ∷ 118 ∷ 119 ∷ 120 ∷ 121 ∷ 122 ∷ 123 ∷ 124 ∷ 125 ∷ 126 ∷ 127 ∷ 128 ∷ 129 ∷ 130 ∷ 131 ∷ 132 ∷ 133 ∷ 134 ∷ 135 ∷ 136 ∷ 137 ∷ 138 ∷ 139 ∷ 140 ∷ 141 ∷ 142 ∷ 143 ∷ 144 …`
+      `a_rather_long_name_of_a_buffer_x2` = `114 ∷ 115 ∷ 116 ∷ 117 ∷ 118 ∷ 119 ∷ 120 ∷ 121 ∷ 122 ∷ 123 ∷ 124 ∷ 125 ∷ 126 ∷ 127 ∷ 128 ∷ 129 ∷ 130 ∷ 131 ∷ 132 ∷ 133 ∷ 134 ∷ 135 ∷ 136 ∷ 137 ∷ 138 ∷ 139 ∷ 140 ∷ 141 ∷ 142 ∷ 143 ∷ 144 ∷ 145 ∷ 146 ∷ 147 ∷ 148 ∷ 149 ∷ 150 ∷ 151 …`
+      `a_rather_long_name_of_a_buffer_x3` = `121 ∷ 122 ∷ 123 ∷ 124 ∷ 125 ∷ 126 ∷ 127 ∷ 128 ∷ 129 ∷ 130 ∷ 131 ∷ 132 ∷ 133 ∷ 134 ∷ 135 ∷ 136 ∷ 137 ∷ 138 ∷ 139 ∷ 140 ∷ 141 ∷ 142 ∷ 143 ∷ 144 ∷ 145 ∷ 146 ∷ 147 ∷ 148 ∷ 149 ∷ 150 ∷ 151 ∷ 152 ∷ 153 ∷ 154 ∷ 155 ∷ 156 ∷ 157 ∷ 158 …`
+      `a_rather_long_name_of_a_buffer_x4` = `128 ∷ 129 ∷ 130 ∷ 131 ∷ 132 ∷ 133 ∷ 134 ∷ 135 ∷ 136 ∷ 137 ∷ 138 ∷ 139 ∷ 140 ∷ 141 ∷ 142 ∷ 143 ∷ 144 ∷ 145 ∷ 146 ∷ 147 ∷ 148 ∷ 149 ∷ 150 ∷ 151 ∷ 152 ∷ 153 ∷ 154 ∷ 155 ∷ 156 ∷ 157 ∷ 158 ∷ 159 ∷ 160 ∷ 161 ∷ 162 ∷ 163 ∷ 164 ∷ 165 …`
+      `a_rather_long_name_of_a_buffer_x5` = `135 ∷ 136 ∷ 137 ∷ 138 ∷ 139 ∷ 140 ∷ 141 ∷ 142 ∷ 143 ∷ 144 ∷ 145 ∷ 146 ∷ 147 ∷ 148 ∷ 149 ∷ 150 ∷ 151 ∷ 152 ∷ 153 ∷ 154 ∷ 155 ∷ 156 ∷ 157 ∷ 158 ∷ 159 ∷ 160 ∷ 161 ∷ 162 ∷ 163 ∷ 164 ∷ 165 ∷ 166 ∷ 167 ∷ 168 ∷ 169 ∷ 170 ∷ 171 ∷ 172 …`
+      `a_rather_long_name_of_a_buffer_x6` = `142 ∷ 143 ∷ 144 ∷ 145 ∷ 146 ∷ 147 ∷ 148 ∷ 149 ∷ 150 ∷ 151 ∷ 152 ∷ 153 ∷ 154 ∷ 155 ∷ 156 ∷ 157 ∷ 158 ∷ 159 ∷ 160 ∷ 161 ∷ 162 ∷ 163 ∷ 164 ∷ 165 ∷ 166 ∷ 167 ∷ 168 ∷ 169 ∷ 170 ∷ 171 ∷ 172 ∷ 173 ∷ 174 ∷ 175 ∷ 176 ∷ 177 ∷ 178 ∷ 179 …`
+      `a_rather_long_name_of_a_buffer_x7` = `149 ∷ 150 ∷ 151 ∷ 152 ∷ 153 ∷ 154 ∷ 155 ∷ 156 ∷ 157 ∷ 158 ∷ 159 ∷ 160 ∷ 161 ∷ 162 ∷ 163 ∷ 164 ∷ 165 ∷ 166 ∷ 167 ∷ 168 ∷ 169 ∷ 170 ∷ 171 ∷ 172 ∷ 173 ∷ 174 ∷ 175 ∷ 176 ∷ 177 ∷ 178 ∷ 179 ∷ 180 ∷ 181 ∷ 182 ∷ 183 ∷ 184 ∷ 185 ∷ 186 …`
+      `a_rather_long_name_of_a_buffer_x8` = `156 ∷ 157 ∷ 158 ∷ 159 ∷ 160 ∷ 161 ∷ 162 ∷ 163 ∷ 164 ∷ 165 ∷ 166 ∷ 167 ∷ 168 ∷ 169 ∷ 170 ∷ 171 ∷ 172 ∷ 173 ∷ 174 ∷ 175 ∷ 176 ∷ 177 ∷ 178 ∷ 179 ∷ 180 ∷ 181 ∷ 182 ∷ 183 ∷ 184 ∷ 185 ∷ 186 ∷ 187 ∷ 188 ∷ 189 ∷ 190 ∷ 191 ∷ 192 ∷ 193 …`
+      `a_rather_long_name_of_a_buffer_x9` = `163 ∷ 164 ∷ 165 ∷ 166 ∷ 167 ∷ 168 ∷ 169 ∷ 170 ∷ 171 ∷ 172 ∷ 173 ∷ 174 ∷ 175 ∷ 176 ∷ 177 ∷ 178 ∷ 179 ∷ 180 ∷ 181 ∷ 182 ∷ 183 ∷ 184 ∷ 185 ∷ 186 ∷ 187 ∷ 188 ∷ 189 ∷ 190 ∷ 191 ∷ 192 ∷ 193 ∷ 194 ∷ 195 ∷ 196 ∷ 197 ∷ 198 ∷ 199 ∷ 200 …`
+      `a_rather_long_name_of_a_buffer_x10` = `170 ∷ 171 ∷ 172 ∷ 173 ∷ 174 ∷ 175 ∷ 176 ∷ 177 ∷ 178 ∷ 179 ∷ 180 ∷ 181 ∷ 182 ∷ 183 ∷ 184 ∷ 185 ∷ 186 ∷ 187 ∷ 188 ∷ 189 ∷ 190 ∷ 191 ∷ 192 ∷ 193 ∷ 194 ∷ 195 ∷ 196 ∷ 197 ∷ 198 ∷ 199 ∷ 200 ∷ 201 ∷ 202 ∷ 203 ∷ 204 ∷ 205 ∷ 206 ∷ 207 …`
+      `a_rather_long_name_of_a_buffer_x11` = `177 ∷ 178 ∷ 179 ∷ 180 ∷ 181 ∷ 182 ∷ 183 ∷ 184…[+245 bytes]
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-xq5zdib0/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.538s, Critical Path: 0.45s
+INFO: 7 processes: 2 internal, 5 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

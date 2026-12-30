@@ -1,0 +1,114 @@
+INFO: Invocation ID: a4727214-079b-417a-baa1-daefc90c83e2
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-zhmsogmt/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-zhmsogmt/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: module `RattleGenerated.Prelude` has no `lt` that can be named from here
+ --> build/agent-planted/run-zhmsogmt/ratelimit/proofs/Answers.antt:8:78
+  |
+8 |     Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, lt
+  |                                                                              ^^
+
+error: `slide` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-zhmsogmt/ratelimit/src/lib.rt:392:1
+    |
+392 | fn slide(st: State, n: usize, w: u64, now: u64) -> (State, u64)
+    | ^
+    given loop-x : slide-loop-x → Type κ
+      -- slide-loop-x is { this-call : ThisCall; args : { st : State-Value; n : ℕ; w : ℕ; now : ℕ; }; st : State-Value; n : ℕ; w : ℕ; now : ℕ; log : vec-Vec-Value ℕ alloc-Global-Value; tat : ℕ; failures : ℕ; until : ℕ; last : ℕ; t : ℕ; inside : vec-Vec-Value ℕ alloc-Global-Value; next : vec-Vec-Value ℕ alloc-Global-Value; next-initial : vec-Vec-Value ℕ alloc-Global-Value; x-iterator : slice-iter-Iter-Value ℕ; x-iterator-initial : slice-iter-Iter-Value ℕ; target : Target; }
+      this-call : ThisCall
+      args : { st : State-Value; n : ℕ; w : ℕ; now : ℕ; }
+      requires : ⟦1 ≤ n; 1 ≤ w; now ≤ 2 ^ 61⟧ where n = args.n, w = args.w, now = args.now
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { st-invariant : State-invariant-as-written args.st; st-log-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 64)) (λ item. NoFact) args.st.log; st-tat : args.st.tat < (2 ^ 64); st-failures : args.st.failures < (2 ^ 64); st-until : args.st.until < (2 ^ 64); st-last : args.st.last < (2 ^ 64); n : args.n < (address_space target); w : args.w < (2 ^ 64); now : args.now < (2 ^ 64); }
+      as_slice : { result : slice-RefSlice-Value ℕ; ensures : { value : ⟦result.now ≡ self.now⟧ where self = { now = args.st.log; }, result = as_slice.result; }; range-length : (2 * (length as_slice.result.now)) < (address_space target); range-items : EachItem ℕ (λ item. item < (2 ^ 64)) as_slice.result.now; }
+      newest : { result : ℕ; ensures : { value : ⟦result ≡ specs.head_or log.now⟧ where log = as_slice.result, result = newest.result; }; range : newest.result < (2 ^ 64); }
+      later-t : { result : ℕ; ensures : { value : ⟦result ≡ max a b⟧ where a = args.now, b = newest.result, result = later-t.result; }; range : later-t.result < (2 ^ 64); }
+      as_slice-2 : { result : slice-RefSlice-Value ℕ; ensures : { value : ⟦result.now ≡ self.now⟧ where self = { now = args.st.log; }, result = as_slice-2.result; }; range-length; range-items; }
+      live-inside : { result : vec-Vec-Value ℕ alloc-Global-Value; ensures : { value : ⟦result ≡ specs.live w t log.now⟧ where log = as_slice-2.result, w = args.w, t = later-t.result, result = live-inside.result; }; range-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 64)) (λ item. NoFact) live-inside.result; }
+      len : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = { now = live-inside.result; }, result = len.result; }; range : len.result < (address_space target); }
+      if-len-n : { is : len.result < args.n; }
+      new-next : { result : vec-Vec-Value ℕ alloc-Global-Value; ensures : { value : ⟦result ≡ []⟧ where result = new-next.result; }; range-facts; }
+      borrow-push : { new : vec-Vec-Value ℕ alloc-Global-Value; }
+      push : { result : ⊤; ensures : { value : ⟦self.new ≡ self.old ++ [ value ]⟧ where self = { old = new-next.result; new = borrow-push.new; }, value = later-t.result; }; }
+      ranges-returned-next : { next-facts : vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 64)) (λ item. NoFact) borrow-push.new; }
+      as_slice-then-len-n : { result : slice-RefSlice-Value ℕ; ensures : { value : ⟦result.now ≡ self.now⟧ where self = { now = live-inside.result; }, result = as_slice-then-len-n.result; }; range-length; range-items; }
+      into_iter : { result : slice-iter-Iter-Value ℕ; ensures : { value : ⟦into_iter_gives self result⟧ where self = as_slice-then-len-n.result, result = into_iter.result; }; }
+      loop-x : { next : vec-Vec-Value ℕ alloc-Global-Value; x-iterator : slice-iter-Iter-Value ℕ; is-finite : ((slice-iter-impl-Iterator-for-Iter-a-T-members ℕ).remaining.at_most loop-x.x-iterator) < endless; invariant : slide.loop-x { this-call = this-call; args = args; st = { log = args.st.log; tat = args.st.tat; failures = args.st.failures; until = args.st.until; last = args.st.last; }; n = args.n; w = args.w; now = args.now; log = args.st.log; tat = args.st.tat; failures = args.st.failures; until = args.st.until; last = args.st.last; t = later-t.result; inside = live-inside.result; next = loop-x.next; x-iterator = loop-x.x-iterator; next-initial = borrow-push.new; x-iterator-initial = into_iter.result; target = target; }; }
+      ranges-loop-x : { next-facts; }
+      borrow-next : { new : slice-iter-Iter-Value ℕ; }
+      next : { result : option-Option-Value (RefValue ℕ); ensures : { value : ⟦next_gives self.old result self.new⟧ where self = { old = loop-x.x-iterator; new = borrow-next.new; }, result = next.result; }; range-variants : { Some : (this-field-0 : RefValue ℕ) → (next.result ≡ option-Option-make-Some (RefValue ℕ) this-field-0) → this-field-0.now < (2 ^ 64); }; }
+      in-Some : { field-0 : RefValue ℕ; is : next.result ≡ option-Option-make-Some (RefValue ℕ) in-Some.field-0; }
+      ranges-x : { x : in-Some.field-0.now < (2 ^ 64); }
+      borrow-push-then-len-n : { new : vec-Vec-Value ℕ alloc-Global-Value; }
+      push-then-len-n : { result : ⊤; ensures : { value : ⟦self.new ≡ self.old ++ [ value ]⟧ where self = { old = loop-x.next; new = borrow-push-then-len-n.new; }, value = in-Some.field-0.now; }; }
+      ranges-returned-next-2 : { next-facts; }
+      -- no longer known: in-Some, ranges-x, borrow-push-then-len-n, push-then-len-n, ranges-returned-next-2
+      in-None : { is : next.result ≡ option-Option-make-None (RefValue ℕ); }
+      drop-x-iterator : ⟦dropped self⟧ where self = borrow-next.new
+      -- no longer known: if-len-n, new-next, borrow-push, push, ranges-returned-next, as_slice-then-len-n, into_iter, loop-x, ranges-loop-x, borrow-next, next, in-None, drop-x-iterator
+      if-len-n : { is : args.n ≤ len.result; }
+      as_slice-else-len-n : { result : slice-RefSlice-Value ℕ; ensures : { value : ⟦result.now ≡ self.now⟧ where self = { now = args.st.log; }, result = as_slice-else-len-n.result; }; range-length; range-items; }
+      element-oldest : { result : ℕ; ensures : { value : ⟦result ≡ specs.at i log.now⟧ where log = as_slice-else-len-n.result, i = args.n - 1, result = element-oldest.result; }; range : element-oldest.result < (2 ^ 64); }
+    goal prove, line 414 : slide-claim-0 args { log = args.st.log; tat = args.st.tat; failures = args.st.failures; until = args.st.until; last = args.st.last; } args.n args.w args.now args.st.log args.st.tat args.st.failures args.st.until args.st.last later-t.result live-inside.result element-oldest.result
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ratelimit.crate.needs use slide-prove-goal
+      pub slide-prove {𝓁} : slide-prove-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      slide-prove known = grind_qf
+
+error: `find` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-zhmsogmt/ratelimit/src/lib.rt:624:1
+    |
+624 | fn find(entries: &[Entry], key: &Key) -> Option<usize>
+    | ^
+    given loop-i : find-loop-i → Type κ
+    given loop-i-measure : find-loop-i-measure → ℕ
+      -- find-loop-i is { this-call : ThisCall; args : { entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; }; entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; i : ℕ; i-initial : ℕ; target : Target; }
+      -- find-loop-i-measure is { args : { entries : List Entry-Value; key : Key-Value; }; entries : List Entry-Value; key : Key-Value; i : ℕ; }
+      this-call : ThisCall
+      args : { entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; }
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { entries-length : (length args.entries.now) < (address_space target); entries-items-key-kind : EachItem Entry-Value (λ item. item.key.kind < (2 ^ 64)) args.entries.now; entries-items-key-a : EachItem Entry-Value (λ item. item.key.a < (2 ^ 64)) args.entries.now; entries-items-key-b : EachItem Entry-Value (λ item. item.key.b < (2 ^ 64)) args.entries.now; entries-items-key-c : EachItem Entry-Value (λ item. item.key.c < (2 ^ 64)) args.entries.now; entries-items-state-invariant : EachItem Entry-Value (λ item. State-invariant-as-written item.state) args.entries.now; entries-items-state-log-facts : EachItem Entry-Value (λ item. vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 64)) (λ item. NoFact) item.state.log) args.entries.now; entries-items-state-tat : EachItem Entry-Value (λ item. item.state.tat < (2 ^ 64)) args.entries.now; entries-items-state-failures : EachItem Entry-Value (λ item. item.state.failures < (2 ^ 64)) args.entries.now; entries-items-state-until : EachItem Entry-Value (λ item. item.state.until < (2 ^ 64)) args.entries.now; entries-items-state-last : EachItem Entry-Value (λ item. item.state.last < (2 ^ 64)) args.entries.now; key-kind : args.key.now.kind < (2 ^ 64); key-a : args.key.now.a < (2 ^ 64); key-b : args.key.now.b < (2 ^ 64); key-c : args.key.now.c < (2 ^ 64); }
+      loop-i : { i : ℕ; invariant : find.loop-i { this-call = this-call; args = args; entries = args.entries; key = args.key; i = loop-i.i; i-initial = 0; target = target; }; }
+      ranges-loop-i : { i : loop-i.i < (address_space target); }
+      len : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.entries, result = len.result; }; range : len.result < (address_space target); }
+      loop-i-test : { is : loop-i.i < len.result; }
+      element-entries : { value : Entry-Value; is : get_elem? args.entries.now loop-i.i ≡ Some element-entries.value; }
+      ranges-entries-key : { value-kind : element-entries.value.key.kind < (2 ^ 64); value-a : element-entries.value.key.a < (2 ^ 64); value-b : element-entries.value.key.b < (2 ^ 64); value-c : element-entries.value.key.c < (2 ^ 64); }
+      same_key : { result : Bool; ensures : { value : ⟦result ≡ specs.same_key x.now y.now⟧ where x = { now = element-entries.value.key; }, y = args.key, result = same_key.result; }; }
+      if-same_key : { is : same_key.result ≡ true; }
+      -- no longer known: if-same_key
+      if-same_key : { is : same_key.result ≡ false; }
+      i : { result : ℕ; is : i.result ≡ loop-i.i + 1; range : i.result < (address_space target); }
+    goal loop-i-preserved, line 630 : find.loop-i { this-call = this-call; args = args; entries = args.entries; key = args.key; i = i.result; i-initial = 0; target = target; }
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ratelimit.crate.needs use find-loop-i-preserved-goal
+      pub find-loop-i-preserved {𝓁} : find-loop-i-preserved-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      find-loop-i-preserved known = grind_qf
+
+found 3 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.143s, Critical Path: 2.05s
+INFO: 4 processes: 4 action cache hit, 1 disk cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,26 @@
+INFO: Invocation ID: de87e780-c9c1-43af-bc0d-e337a62a4624
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-vc_o1w2w/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-vc_o1w2w/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+  --> build/agent-planted/run-vc_o1w2w/ratelimit/proofs/Trace.antt:17:19
+   |
+17 | bad s t n h i j = grind (h, i, j)
+   |                   ^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `n ≤ 3`, at `n` = `4`, `s` = `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…`
+      `t` = `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb…`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-vc_o1w2w/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.111s, Critical Path: 1.04s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

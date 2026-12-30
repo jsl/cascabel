@@ -1,0 +1,25 @@
+INFO: Invocation ID: 3af93209-31d9-4c65-8529-ef7220e8c35c
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit (1 packages loaded, 10 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-uav_7grn/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-uav_7grn/ratelimit/cascabel_ratelimit.theorem ... (remaining 122 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `State`
+  --> build/agent-planted/run-uav_7grn/ratelimit/proofs/V.antt:12:33
+   |
+12 |   b-poly State x k = poly State x k
+   |                                 ^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-uav_7grn/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.150s, Critical Path: 1.98s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

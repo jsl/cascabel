@@ -1,0 +1,60 @@
+INFO: Invocation ID: eb67a0fd-c2fb-4f34-bd27-7971da318564
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-zhmsogmt/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-zhmsogmt/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: this clause follows the signature of `slide-prove` but does not define it (a clause is `slide-prove` applied to patterns, in prefix or operator form)
+  --> build/agent-planted/run-zhmsogmt/ratelimit/proofs/Answers.antt:24:1
+   |
+24 | find-loop-i-preserved known =
+   | ^^^^^^^^^^^^^^^^^^^^^
+
+error: `find` has goals that its tactic doesn't prove
+   --> build/agent-planted/run-zhmsogmt/ratelimit/src/lib.rt:624:1
+    |
+624 | fn find(entries: &[Entry], key: &Key) -> Option<usize>
+    | ^
+    given loop-i : find-loop-i → Type κ
+    given loop-i-measure : find-loop-i-measure → ℕ
+      -- find-loop-i is { this-call : ThisCall; args : { entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; }; entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; i : ℕ; i-initial : ℕ; target : Target; }
+      -- find-loop-i-measure is { args : { entries : List Entry-Value; key : Key-Value; }; entries : List Entry-Value; key : Key-Value; i : ℕ; }
+      this-call : ThisCall
+      args : { entries : slice-RefSlice-Value Entry-Value; key : RefValue Key-Value; }
+      target : Target
+      target-width : address_space target ≡ 2 ^ usize_bits
+      wide_words : { pointer_size : target.pointer_size ≡ bits64; address_space : address_space target ≡ 2 ^ 64; }
+      ranges : { entries-length : (length args.entries.now) < (address_space target); entries-items-key-kind : EachItem Entry-Value (λ item. item.key.kind < (2 ^ 64)) args.entries.now; entries-items-key-a : EachItem Entry-Value (λ item. item.key.a < (2 ^ 64)) args.entries.now; entries-items-key-b : EachItem Entry-Value (λ item. item.key.b < (2 ^ 64)) args.entries.now; entries-items-key-c : EachItem Entry-Value (λ item. item.key.c < (2 ^ 64)) args.entries.now; entries-items-state-invariant : EachItem Entry-Value (λ item. State-invariant-as-written item.state) args.entries.now; entries-items-state-log-facts : EachItem Entry-Value (λ item. vec-Vec-facts ℕ alloc-Global-Value target (λ item. item < (2 ^ 64)) (λ item. NoFact) item.state.log) args.entries.now; entries-items-state-tat : EachItem Entry-Value (λ item. item.state.tat < (2 ^ 64)) args.entries.now; entries-items-state-failures : EachItem Entry-Value (λ item. item.state.failures < (2 ^ 64)) args.entries.now; entries-items-state-until : EachItem Entry-Value (λ item. item.state.until < (2 ^ 64)) args.entries.now; entries-items-state-last : EachItem Entry-Value (λ item. item.state.last < (2 ^ 64)) args.entries.now; key-kind : args.key.now.kind < (2 ^ 64); key-a : args.key.now.a < (2 ^ 64); key-b : args.key.now.b < (2 ^ 64); key-c : args.key.now.c < (2 ^ 64); }
+      loop-i : { i : ℕ; invariant : find.loop-i { this-call = this-call; args = args; entries = args.entries; key = args.key; i = loop-i.i; i-initial = 0; target = target; }; }
+      ranges-loop-i : { i : loop-i.i < (address_space target); }
+      len : { result : ℕ; ensures : { value : ⟦result ≡ length self.now⟧ where self = args.entries, result = len.result; }; range : len.result < (address_space target); }
+      loop-i-test : { is : loop-i.i < len.result; }
+      element-entries : { value : Entry-Value; is : get_elem? args.entries.now loop-i.i ≡ Some element-entries.value; }
+      ranges-entries-key : { value-kind : element-entries.value.key.kind < (2 ^ 64); value-a : element-entries.value.key.a < (2 ^ 64); value-b : element-entries.value.key.b < (2 ^ 64); value-c : element-entries.value.key.c < (2 ^ 64); }
+      same_key : { result : Bool; ensures : { value : ⟦result ≡ specs.same_key x.now y.now⟧ where x = { now = element-entries.value.key; }, y = args.key, result = same_key.result; }; }
+      if-same_key : { is : same_key.result ≡ true; }
+      -- no longer known: if-same_key
+      if-same_key : { is : same_key.result ≡ false; }
+      i : { result : ℕ; is : i.result ≡ loop-i.i + 1; range : i.result < (address_space target); }
+    goal loop-i-preserved, line 630 : find.loop-i { this-call = this-call; args = args; entries = args.entries; key = args.key; i = i.result; i-initial = 0; target = target; }
+    if a goal is false, fix the code, its contract or an invariant
+    otherwise answer each goal in proofs/, like this:
+      from RattleGenerated.Prelude use ThisTarget
+      mod proofs ⦃this_target : ThisTarget⦄ where
+      from Rattle.cascabel_ratelimit.crate.needs use find-loop-i-preserved-goal
+      pub find-loop-i-preserved {𝓁} : find-loop-i-preserved-goal {𝓁}
+      -- A tactic sees inside an `unfoldable` spec only with the line `unfolding NAME` here.
+      find-loop-i-preserved known = grind_qf
+
+found 2 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-zhmsogmt/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.972s, Critical Path: 1.89s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

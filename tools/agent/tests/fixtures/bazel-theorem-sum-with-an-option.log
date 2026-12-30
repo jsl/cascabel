@@ -1,0 +1,24 @@
+INFO: Invocation ID: 19f4836f-8686-483f-839b-51e0c6bb92ff
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-53p4tjas/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-53p4tjas/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `Option Key ⊎ ℕ`
+   --> build/agent-planted/run-53p4tjas/ratelimit/proofs/Trace.antt:247:23
+    |
+247 | l-sum-use e k = l-sum e k
+    |                       ^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-53p4tjas/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.145s, Critical Path: 1.08s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

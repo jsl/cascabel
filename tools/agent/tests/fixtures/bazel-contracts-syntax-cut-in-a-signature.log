@@ -1,0 +1,24 @@
+INFO: Invocation ID: d0bd9705-bf3d-4e3e-aca5-45c8e58e9053
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-kv47dyiz/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `same` is declared but not defined: a definition follows its signature (a name that is to have a type and no definition is an axiom, `axiom same : …`)
+ --> build/agent-planted/run-kv47dyiz/ratelimit/lemmas/Sums.antt:6:5
+  |
+6 | pub same : (a : ℕ) → a ≤ 3 → a ≤
+  |     ^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.517s, Critical Path: 0.45s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,30 @@
+INFO: Invocation ID: da14208a-3036-4b29-91c0-7069890df731
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext (1 packages loaded, 16 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-3zutoj99/richtext/BUILD.bazel:6:15: Checking the theorem of //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_richtext --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-3zutoj99/richtext/cascabel_richtext.theorem ... (remaining 122 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: computed as far as they go, the two indices differ only where one has `50 ∷ 62 ∷ (known.args.child ++ 60 ∷ 47 ∷ 104 ∷ 50 ∷ 62 ∷ [])`
+  --> build/agent-planted/run-3zutoj99/richtext/proofs/Answers.antt:74:8
+   |
+74 |       (IsRich.h2 known.args.child (grind (known.headings.ensures.value, known.if-not-headings.is))
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      (the constructor's) and the other has `49 ∷ 62 ∷ (known.args.child ++ 60 ∷ 47 ∷ 104 ∷ 49 ∷ 62 ∷ [])` (the expected type's)
+      this `Rattle.cascabel_richtext.specs.h2` lands at index `element_bytes (tag_bytes H2) [] known.args.child` (position 1) but the expected type `IsRich known.args.policy.now (60 ∷ 104 ∷ 49 ∷ 62 ∷ (known.args.child ++ 60 ∷ 47 ∷ 104 ∷ 49 ∷ 62 ∷ []))`
+      has `60 ∷ 104 ∷ 49 ∷ 62 ∷ (known.args.child ++ 60 ∷ 47 ∷ 104 ∷ 49 ∷ 62 ∷ [])` there
+      long terms are shown computed, as a hole's goal is
+      (to paste this, add: from Rattle.cascabel_core.specs use element_bytes, tag_bytes; from Rattle.cascabel_core.types use H2)
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-3zutoj99/richtext:cascabel_richtext failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.343s, Critical Path: 2.24s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

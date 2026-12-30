@@ -1,0 +1,24 @@
+INFO: Invocation ID: 3abc8ebc-73d1-4d7b-b3c2-7d16051945e8
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-kv47dyiz/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: this line starts at column 1, at or left of the enclosing block's column 1, but the `(` opened at 6:12 is still open; indent it past column 1 (only the matching closing bracket may stand at column 1)
+ --> build/agent-planted/run-kv47dyiz/ratelimit/lemmas/Sums.antt:7:1
+  |
+7 | same a h = h
+  | ^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-kv47dyiz/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.523s, Critical Path: 0.46s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

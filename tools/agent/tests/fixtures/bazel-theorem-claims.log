@@ -1,0 +1,110 @@
+INFO: Invocation ID: 32e9e370-2627-41fa-844c-689d5b0c8353
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: as printed, the two types first differ where one has `second_number` (expected), at the start, and the other has `first_number` (found)
+   --> build/probe/ratelimit/proofs/Trace.antt:220:50
+    |
+220 | t01-long-equation first_number second_number h = h
+    |                                                  ^
+      computed as far as they go, the two types differ only where one has `second_number + second_number + second_number + second_number + second_number + second_number + seco…[1437 bytes]…econd_number + second_number + second_number + second_number`
+      (expected) and the other has `first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_numb…[1097 bytes]… +
+        first_number + first_number + first_number + first_number`
+      (found)
+      `omega` may prove what is wanted; `omega h` also reads a term `h`
+      expected type `second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number
+        + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number +
+        second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + seco…[415 bytes]…ond_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number + second_number +
+        second_number + second_number + second_number ≡ second_number`
+      but this has type `first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number +
+        first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number +
+        first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + …[315 bytes]…first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number + first_number +
+        first_number + first_number + first_number ≡ second_number`
+
+error: as printed, the two types differ only where one has `second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_num…[1642 bytes]…∷ second_number ∷ second_number ∷ second_number ∷ []`
+   --> build/probe/ratelimit/proofs/Trace.antt:223:59
+    |
+223 | t02-long-invariant n w first_number second_number h inv = inv
+    |                                                           ^^^
+      (expected), right after `SwInv n w (`, and the other has `first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷
+        …[1302 bytes]…er ∷ first_number ∷ first_number ∷ first_number ∷ []`
+      (found)
+      computed as far as they go, the two types first differ where one has `second_number` (expected) and the other has `first_number` (found)
+      expected type `SwInv n w (second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷
+        second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷
+        second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_…[616 bytes]…er ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷ second_number ∷
+        second_number ∷ second_number ∷ second_number ∷ []) h`
+      but this has type `SwInv n w (first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷
+        first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷
+        first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first…[516 bytes]…r ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷ first_number ∷
+        first_number ∷ first_number ∷ first_number ∷ first_number ∷ []) h`
+
+error: expected type `a ≡ b`, but this has type `a ≤ b` — an equation is to be proved here, and this proves none: a path library's `refl` proves `a ≡ a`, and its chain of `≡⟨ ⟩` ends in `∎`
+   --> build/probe/ratelimit/proofs/Trace.antt:226:29
+    |
+226 | t03-weaker-relation a b h = h
+    |                             ^
+
+error: expected type `a ≢ b`, but this has type `a < b`
+   --> build/probe/ratelimit/proofs/Trace.antt:229:33
+    |
+229 | t09-less-for-a-negation a b h = h
+    |                                 ^
+      computed as far as they go, the two types are `Path ℕ a b → ⊥` (expected) and `suc a ≤ b` (found)
+      a function is wanted here: an argument may stand at the wrong place; if this is a clause's whole body, name the function's argument left of the `=`
+
+error: expected type `a < b`, but this has type `a ≡ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:232:31
+    |
+232 | t04-equation-for-less a b h = h
+    |                               ^
+      computed as far as they go, the two types are `suc a ≤ b` (expected) and `a ≡ b` (found)
+      this proves an equation, and none is wanted here: `omega` may prove what is wanted; `omega h` also reads a term `h`
+
+error: expected type `(u : ℕ) → head_or L ≤ u → live w u L ≡ live w u h`, but this has type `(u : ℕ) → head_or h ≤ u → live w u L ≡ live w u h`
+   --> build/probe/ratelimit/proofs/Trace.antt:235:33
+    |
+235 | t05-both-quantified n w L h f = f
+    |                                 ^
+      `head_or L` computes no further: `head_or` matches on `L`
+
+error: computed as far as they go, the two types differ only where one has `7` (expected) and the other has `(head_or h)` (found)
+   --> build/probe/ratelimit/proofs/Trace.antt:238:41
+    |
+238 | t06-named-and-spelled-out n w L h inv = inv
+    |                                         ^^^
+      expected type `desc h ≡ true × head_or L ≡ 7 × ((u : ℕ) → head_or h ≤ u → live w u L ≡ live w u h) × windowed n w h ≡ true`, but this has type `SwInv n w L h`
+      `desc h` computes no further: `desc` matches on `h`; `head_or L` computes no further: `head_or` matches on `L`
+
+error: expected type `a ≡ None`, but this has type `a ≡ Some 1`
+   --> build/probe/ratelimit/proofs/Trace.antt:241:33
+    |
+241 | t07-another-constructor a b h = h
+    |                                 ^
+
+error: expected type `Seen (Some b)`, but this has type `Seen (Some a)`
+   --> build/probe/ratelimit/proofs/Trace.antt:247:40
+    |
+247 | t08-constructor-at-an-argument a b s = s
+    |                                        ^
+
+error: computed as far as they go, the two types are `b ≤ c × 0 ≤ c` (expected) and `a ≤ c × 0 ≤ c` (found): expected type `AtMost b c`, but this has type `Within a b c`
+   --> build/probe/ratelimit/proofs/Trace.antt:256:43
+    |
+256 | t10-one-named-claim-for-another a b c h = h
+    |                                           ^
+
+found 10 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.189s, Critical Path: 1.09s
+INFO: 4 processes: 4 action cache hit, 1 disk cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

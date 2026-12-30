@@ -28,6 +28,7 @@ import tempfile
 import time
 
 from . import buildtable as bt
+from . import claims
 from . import contracts as ct
 from . import diag
 from . import hostpaths as hp
@@ -360,25 +361,170 @@ def bazel_build(mroot, target, checkout, timeout=1800):
     return r
 
 
-_PROOF_FAILS = re.compile(r"found no proof|the goal does not follow|has goals that proofs/ doesn't answer")
+# What stands under these folders of a crate is taken for its proofs. Rattle's rules let them and specs/ hold only .antt files, and no package
+PROOF_FOLDERS = ("proofs", "lemmas")
+# Goals of a function; those of a static or a constant, whose value must keep the invariants of its type
+_UNANSWERED = re.compile(r"^`` has goals that proofs/ doesn't answer|^these invariants of its values aren't proved")
+# In the words of an error, its quoted terms left out: a tactic found no proof
+# (Not "`omega` can't prove `FIELD`", Rattle's words at a goal with named fields: they leave out whether `omega` met a bound.)
+_NO_PROOF = re.compile(r"found no proof|finds no proof|does not follow|A deeper search would find nothing|the equations do not join")
+# a proof of one thing stands where another is stated, where a sentence can begin
+_ANOTHER = re.compile((r"(?:^|[—:;] )(?:expected type ``,? but this has type ``"
+                       r"|this `` lands at index `` \(position \d+\) but the expected type (?:``, which is )?``,? has `` there)").replace(" ", r"\s+"), re.M)
+# any word of a mismatch, wherever it stands
+_MISMATCH = re.compile(r"this has type|lands at index")
+# `rw` or `simp` leaves an equation whose sides differ. Of anything else that it leaves, the proof is still to be given
+_LEFT = re.compile("has no last argument, so what it leaves must be a path whose two ends are equal, and `([^`]*)` is none".replace(" ", r"\s+"))
+_EQUATION = re.compile(r"[^→×⊎↔≡]* ≡ [^→×⊎↔≡]*")
+# the checker did not decide it; a tactic stopped at a bound, if only in its last attempt; an argument is missing or too many
+_UNDECIDED = re.compile(r"may hold|[Ii]t stopped|[Nn]ot every way was tried|Not all was computed|this refusal may go"
+                        r"|by (?:its|their) signatures? alone|got past this refusal|internal error|In its own words: `` stopped|and the goal `` is not one"
+                        r"|a bound of its own|one of these bounds|past its bounds|stopped at its own limit|given up after|ran too long or too deep"
+                        r"|was not multiplied out|did not find out|did not look at every field|the search (?:met|spent) the call's|still to try|had fitted|fitted, and the first"
+                        r"|broken? off|than was tried|was left out: looking at it took"
+                        r"|no value for it can make the two sides agree|the two types are identical|…\[\+\d+ bytes\]"
+                        r"|this is a function: an argument may be missing|a function is wanted here: an argument may stand at the wrong place"
+                        r"|explicit arguments? more than|this hole needs")
+# The types of a mismatch as the error prints them, and what it says that they compute to
+_TYPES = re.compile(r"(?:expected type|this has type) `([^`]*)`".replace(" ", r"\s+"))
+_COMPUTED = re.compile(r"(?:the two types are|\(expected\) and|expected type `[^`]*`, which is) `([^`]*)`".replace(" ", r"\s+"))
+# The names of the types of plain values that Rattle puts in scope in every clause (its Prelude), and String. No claim is one of these: an
+# argument is missing, too many or misplaced. claims.py finds none of them in a crate either; this is a second guard, and need not be complete
+_VALUES = "ℕ|ℤ|Bool|String|List|Option|Result|Poll"
+# The sentence of `grind` with values that break the goal. It ends the search, and only the values, and advice, stand behind it
+_VALUES_SHOWN = re.compile(r"`grind(?:_qf)?`: the goal does not follow")
+# A term as an error quotes it; one that was cut (at 300 bytes or more) can end inside a text, with no closing quote
+_TERM = re.compile(r'`(?:[^`"]|"(?:\\.|[^"\\`])*")*("(?:\\.|[^"\\`])*…)?`')
 
 
-def failed_proofs(r, target, prefix):
-    """The proofs that the checker refused in `target` itself: the function of each open goal, or
-    `FILE: LINE` of a proof in proofs/ (the names of "refused_by"). Empty when the build failed in
-    any other way: an error of another target or step, code that does not compile, a full disk,
-    a time limit. Those say nothing about the contract."""
-    if r["exit"] != 1:
+def _folder(path, package):
+    """The folder of `package` itself (src, specs, proofs, ...) under which `path` stands, as the compiler names it from the
+    module's root. None if it stands in no folder of the package, or is not written the shortest way."""
+    parts, at = path.split("/"), package.split("/") if package else []
+    return parts[len(at)] if parts[:len(at)] == at and len(parts) > len(at) + 1 and not {"", ".", ".."} & set(parts) else None
+
+
+def _is_value_type(term):
+    """Whether `term` is a type of plain values of Rattle's own: ℕ, ℤ, Bool, String, a List, an Option, a Result or
+    a Poll of anything, one of these through a module's name, or a function, pair or sum of these alone."""
+    term = re.sub(r"[^\s`(){}⦃⦄,:]+", lambda name: name[0].split(".")[-1], term)   # `P.ℕ` in a file that imports the module of ℕ as P
+    top = claims.flat(term)
+    signs = [m.start() for m in re.finditer("[→×⊎]", top)]
+    if signs:   # each side of a sign, outside all brackets
+        sides = [term[a + 1:b] for a, b in zip([-1, *signs], [*signs, len(term)])]
+        return all(_is_value_type(x) for x in sides)
+    if "\0" in top and not top.strip("\0 \n"):   # brackets around it, with a name in front if it is an argument: `(n : ℕ)`
+        return all(_is_value_type(re.sub(r"^[^(){}:]* : ", "", term[m.start() + 1:m.end() - 1])) for m in re.finditer("\0+", top))
+    return bool(re.fullmatch(rf"\s*(?:{_VALUES})\s*", term)
+                or re.match(r"\s*(?:List|Option|Result|Poll)\s", top) and not re.search("[↔≡≢≤≥<>]", top))
+
+
+def _readable(text):
+    """The part of `text` in which it is certain where each quoted term ends: up to a term with a text in it that holds a
+    backquote. Such a text can also look like a term that was cut, so then the part ends before the first of those."""
+    at, cut = 0, None
+    while (start := text.find("`", at)) >= 0:
+        term = _TERM.match(text, start)
+        if not term or term[1] and len(term[0].encode()) < 290:
+            return text[:start if cut is None else cut]
+        if term[1] and cut is None:
+            cut = start
+        at = term.end()
+    return text
+
+
+def _says_refused(text, tactic=False, crates=None, path=None):
+    """Whether an error's own words say that the checker refused a proof; with `tactic`, that a tactic found its goal unproved,
+    in an error that speaks of no mismatch. That the error stands where such words can count has to be known already.
+    A mismatch of two types counts only if a claim or a type that a crate defines is concerned on both sides, as far as
+    `crates` (a `claims.Crates`) finds in the sources, read from the file at `path` where the error stands; anything else can be a
+    misplaced argument. Where the words do not decide, the answer is no."""
+    text = re.split(r"That\s+run's\s+refusal:", text)[0]   # quoted from a trial run
+    if _VALUES_SHOWN.search(_readable(text)):   # then the end that was cut off holds nothing that takes it back
+        text = re.sub(r"…\[\+\d+ bytes\]\s*$", "", text)
+    sure = _readable(text)
+    lines = re.sub(r"`[^`]*`", "``", sure)
+    words = " ".join(lines.split())
+    if tactic:
+        says = _NO_PROOF.search(words) and not _MISMATCH.search(words)
+    else:
+        left = _LEFT.search(sure)
+        term = left and " ".join(left[1].split())
+        another = _ANOTHER.search(lines)
+        if another and not _concerns_claims(sure, lines, crates or claims.Crates(), path):
+            return False
+        says = _NO_PROOF.search(words) or another or term and _EQUATION.fullmatch(claims.flat(term)) and not re.search(r"(?<!\w)\?", term)
+    return bool(says and not _UNDECIDED.search(words) and not _UNDECIDED.search(" ".join(text[len(sure):].split())))
+
+
+def _concerns_claims(text, words, crates, path):
+    """Whether each type of the mismatch in `text`, and each that it says one computes to, is a claim or has a crate's own type in
+    it (`claims.Crates.concerns`). `words` is `text` without its quoted terms."""
+    printed, computed = _TYPES.findall(text), _COMPUTED.findall(text)
+    return (not any(_is_value_type(x) for x in printed + computed)
+            and all(crates.concerns(x, path, words) for x in printed)
+            and all(crates.concerns(x, path, words, computed=True) for x in computed))
+
+
+def syntax_error(r, target):
+    """The first error of a failed build that says that a file under proofs/, lemmas/ or specs/ of the target's crate cannot be read,
+    or None. The unchanged copy was read, so the planted edit is the cause."""
+    package = target[2:].split(":")[0]
+    for text in re.split(r"^(?=error[:\[])", r["output"], flags=re.M)[1:]:
+        at = re.match(r".*\n *--> ([^:\n]+):\d+:\d+\n", text)
+        if at and _folder(at[1], package) in (*PROOF_FOLDERS, "specs") and diag.is_syntax_error(re.split(r"^found \d+ errors?$", text, flags=re.M)[0]):
+            return text.split("\n", 1)[0].removeprefix("error: ")
+    return None
+
+
+def failed_proofs(r, target, prefix, edited=None, crates=None):
+    """The proofs that the checker refused in `target` itself, by the names of "refused_by": the function of each open goal,
+    `FILE: LINE` of a function with goals that proofs/ doesn't answer or of a static whose value is not proved to keep an
+    invariant, or `FILE: LINE` of a refused line in proofs/, lemmas/ or specs/. `edited` is the file that the planted bug
+    changed, from the module's root and written the shortest way; `crates` reads the sources of the changed copy and of the crates below it.
+    Empty when the build failed in any other way: an error of another target or step, code that does not compile, a full disk, a
+    killed or cut check, a time limit. Those say nothing about the contract. Empty also when a file under proofs/, lemmas/ or
+    specs/ of the crate has a syntax error, whatever else failed: the goals beside it can be open only because the broken text no
+    longer answers them.
+
+    Only whole reports of the target's own proof steps are read: from Bazel's line that the step ended with 1 to the
+    compiler's `found N errors`. In them, position decides proof against code, and wording decides refused against not refused:
+
+    - The compiler's own message about open goals counts, wherever it points.
+    - An error in a file under the crate's proofs/ or lemmas/ counts if it says, on the `error:` line or below the source,
+      that a proof was refused (`_says_refused`).
+    - An error in a file under the crate's specs/ counts if that file is not `edited` and a tactic says there that it found its
+      goal unproved. Crates prove theorems in specs/ too, and the bug can change what those rest on. A mismatch does not count
+      there: it can as well be ordinary code that no longer type-checks. Without `edited`, nothing in specs/ counts.
+    - Nothing else counts, whatever it says. A refused proof is an ill-typed term like any other, and neither its words nor the
+      names of its types tell it from ill-typed code, such as a bug can add to the file that it changes.
+
+    So a theorem that is refused in the very specs/ file that the bug changes is missed, which fails the check. All that is
+    refused under proofs/ and lemmas/ counts, also a definition there that proves nothing, and so does data that a tactic was
+    to give in a specs/ file that the bug left alone. tools/agent/README.md lists what is not counted, and what is counted by
+    definition."""
+    if r["exit"] != 1 or syntax_error(r, target):
         return []
+    package = target[2:].split(":")[0]
     found = []
-    for d in diag.parse_rattle(r["output"]):
-        if d["severity"] != "error" or d.get("target") != target or d.get("step") not in ("contracts", "theorem"):
-            continue
-        if d.get("goals"):
-            found.append(d["function"])
-        elif _PROOF_FAILS.search(d["message"]):
-            at = re.search(re.escape(d["message"]) + r"\n\s*--> (\S+?):\d+.*\n.*\n\s*\d+ \| (.*)", r["output"])
-            found.append(f"{at.group(1).removeprefix(prefix)}: {at.group(2).strip()}" if at else d["message"])
+    for report in re.finditer(r"^ERROR: .* the (?:contracts|theorem) of " + re.escape(target) + r" failed: \(Exit 1\).*\n"
+                              r"((?:(?!ERROR: ).*\n)*?)found \d+ errors?$", r["output"], re.M):
+        for text in re.split(r"^(?=error[:\[])", report[1], flags=re.M):
+            for d in diag.parse_rattle(text):
+                if d["severity"] != "error":   # a warning can stand before or after it
+                    continue
+                if d.get("goals"):
+                    found.append(d["function"])
+                    continue
+                at = re.match(r".*\n *--> ([^:\n]+):\d+:\d+\n.*\n *\d+ \| (.*)\n.*\n((?: .*\n)*)", text)
+                if not at:
+                    continue
+                own = "\n".join([d["message"], *(x.strip() for x in at[3].split("\n"))])
+                folder = _folder(at[1], package)
+                if (_UNANSWERED.search(re.sub(r"`[^`]*`", "``", d["message"]))
+                        or folder in PROOF_FOLDERS and _says_refused(own, crates=crates, path=at[1])
+                        or folder == "specs" and edited and at[1] != edited and _says_refused(own, tactic=True)):
+                    found.append(f"{at[1].removeprefix(prefix)}: {at[2].strip()}")
     return found
 
 
@@ -424,9 +570,10 @@ def run_planted(s, root, directory, out, checkout):
             open(p, "w", encoding="utf-8").write(text.replace(bug["old"], bug["new"]))
             r = bazel_build(mroot, target, checkout)
             ds = diag.parse_rattle(r["output"], mroot)
-            goals = [f"{d.get('function')}: goal {g['name']}, line {g['line']}" for d in ds for g in d.get("goals", [])]
-            first = goals[0] if goals else next((d["message"] for d in ds), "")
-            proofs = failed_proofs(r, target, prefix)
+            goals = [f"{d.get('function')}: goal {diag.goal_at(g)}" for d in ds for g in d.get("goals", [])]
+            first = syntax_error(r, target) or (goals[0] if goals else next((d["message"] for d in ds), ""))
+            edited = os.path.normpath(os.path.join(pkg, bug["file"]))
+            proofs = failed_proofs(r, target, prefix, edited, claims.Crates(mroot, target))
             named = bug.get("refused_by", proofs[0] if proofs else None) in proofs
             status = "accepted" if r["built"] else "refused" if named else "invalid"
             results.append({"name": bug["name"], "status": status, "refused_by": proofs,
@@ -535,7 +682,7 @@ def next_actions(report) -> list:
         if c["verdict"] == "fails":
             if c["open_goals"]:
                 for fn, gs in c["open_goals"].items():
-                    names = ", ".join(f"{g['name']} (line {g['line']})" for g in gs)
+                    names = ", ".join(g["name"] + (f" (line {g['line']})" if g["line"] else "") for g in gs)
                     false = [g["name"] for g in gs if g.get("counterexample")]
                     d = next((d for d in v["diagnostics"] if d.get("function") == fn), {})
                     add("false-goal" if false else "open-goals", f"function {fn} has {len(gs)} open goal(s): {names}"
@@ -728,7 +875,8 @@ def render_md(report) -> str:
         for d in report["diagnostics"][:40]:
             out.append(f"- [{d['phase']}/{d['kind']}] {diag.place(d)}: {d['message']}" + (f" -- {d['hint']}" if d.get("hint") else ""))
             for gl in d.get("goals", []) or []:
-                out.append(f"  - goal `{gl['name']}` line {gl['line']}: {gl['statement'][:200]}")
+                line = f" line {gl['line']}" if gl["line"] else ""
+                out.append(f"  - goal `{gl['name']}`{line}: {gl['statement'][:200]}")
     out += ["", "## Next actions", ""] + ([f"{i}. {a['text']}" for i, a in enumerate(report["next_actions"], 1)] or ["None."])
     return "\n".join(out) + "\n"
 

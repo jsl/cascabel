@@ -1,0 +1,25 @@
+INFO: Invocation ID: 0cee4ab7-d968-4f01-b371-d682bea1865d
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `x ≡ ?0`, but this has type `x ≡ x`
+   --> build/probe/ratelimit/proofs/Trace.antt:221:37
+    |
+221 | s01-open-side = constant-of _ (λ x. refl)
+    |                                     ^^^^
+      `_` (`?0`, introduced at 221:29) must be one term over the variables in scope there, and `x` is not among them, so no value for it can make the two sides agree; if a term without `x` is meant, write the term for that `_`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.141s, Critical Path: 1.07s
+INFO: 7 processes: 1 action cache hit, 4 disk cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

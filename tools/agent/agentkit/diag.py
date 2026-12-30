@@ -18,7 +18,7 @@ import re
 _HEAD = re.compile(r"^(error|warning)(?:\[(?P<code>[^\]]+)\])?: (?P<msg>.*)$")
 _LOC = re.compile(r"^\s*-->\s*(?P<file>[^:\s][^:]*):(?P<line>\d+):(?P<col>\d+)\s*$")
 _NOTE_AT = re.compile(r"^note: (?P<msg>.*?)(?: at (?P<file>[^:\s][^:]*):(?P<line>\d+):(?P<col>\d+))?\s*$")
-_GOAL = re.compile(r"^\s{2,}goal (?P<name>[^\s,]+), line (?P<line>\d+) : (?P<stmt>.*)$")
+_GOAL = re.compile(r"^\s{2,}goal (?P<name>[^\s,]+)(?:, line (?P<line>\d+))? : (?P<stmt>.*)$")
 _FN_GOALS = re.compile(r"^`(?P<fn>[^`]+)` has goals that its tactic doesn't prove")
 _BAZEL_STEP = re.compile(
     r"^ERROR: (?P<file>[^:]+):(?P<line>\d+):(?P<col>\d+): (?P<what>Checking|Compiling|Building|Linking|Typing)"
@@ -66,6 +66,10 @@ def kind_of(message: str) -> str:
     return "error"
 
 
+def goal_at(goal: dict) -> str:
+    return goal["name"] + (f", line {goal['line']}" if goal["line"] else "")
+
+
 def _strip_root(path: str, root: str | None) -> str:
     if root and path.startswith(root.rstrip("/") + "/"):
         return path[len(root.rstrip("/")) + 1:]
@@ -84,14 +88,15 @@ def parse_rattle(text: str, root: str | None = None, tool: str = "rattle") -> li
     gives the location; `note:` lines and `did you mean` become the hint; for an
     "has goals that its tactic doesn't prove" error every `goal NAME, line N : STATEMENT`
     line becomes an entry of `goals` (with the checker's first advice line and whether it
-    printed values that break the goal)."""
+    printed values that break the goal). A derived function's statements have no place: its goals
+    are printed without `, line N`, and their `line` is None."""
     out = []
     cur = None
     step = None
     target = None
     last_goal = None
-    for raw in text.splitlines():
-        line = raw.rstrip("\n")
+    # Not splitlines(), which also splits at a U+2028 or a form feed: a source line that is shown can hold one, with any words after it
+    for line in text.split("\n"):
         bm = _BAZEL_STEP.match(line)
         if bm:
             step, target = bm.group("step"), bm.group("target")
@@ -138,7 +143,7 @@ def parse_rattle(text: str, root: str | None = None, tool: str = "rattle") -> li
             continue
         gm = _GOAL.match(line)
         if gm and "goals" in cur:
-            last_goal = {"name": gm.group("name"), "line": int(gm.group("line")), "statement": gm.group("stmt"),
+            last_goal = {"name": gm.group("name"), "line": gm.group("line") and int(gm.group("line")), "statement": gm.group("stmt"),
                          "advice": None, "counterexample": False}
             cur["goals"].append(last_goal)
             continue
@@ -238,6 +243,56 @@ def _holds(path: str, number: int, quoted: str | None) -> bool:
         return True
     words = quoted.split()
     return lines[number - 1].split() in (words, words[1:] if words[:1] == ["/"] else words)   # `/`: a span of several lines
+
+
+# ----------------------------------------------------------------------------- syntax errors in .antt files
+
+# The words with which a sentence of the checker's reader begins (its lexer, its layout, its grammar, then its operators), quoted
+# terms left out. The compiler prints no kind of error, so this is a list, read off the checker's source at the pinned revision.
+_SYNTAX = re.compile(r"(?:^|— )(?:" + "|".join((
+    # one thing is wanted and another stands there; of a mismatch it says "expected type" or "expected a type"
+    r"expected (?!type\b|a type\b)",
+    # layout
+    r"this line(?:, at column| starts at column| is indented under the header| was read as a continuation| begins at a block that)",
+    # characters, comments, names, numerals and texts
+    r"[a-z][a-z -]* \(?U\+[0-9A-F]{4,6}\)?: |U\+[0-9A-F]{4,6} is not a character|unterminated block comment|unexpected character",
+    r"`` (?:right after |begins a comment;|is one token, which opens )|a dot (?:is part of a qualified name|with a brace right after it)",
+    r"an escape `` with no name|a `` with no `` before it|`` is a whole name, or a whole part|(?:``|a space) cannot stand in an escaped name|`` is no name, escaped or not",
+    r"no name begins with ``|a name (?:such as `` is|with `` in it|with a mark|with the mark)|`` is no operator's name|`` reads as a qualified name",
+    r"`` is read as a numeral|in a numeral each|a numeral's prefix|a numeral after a numeral|the numeral `` is too large for",
+    r"this text has no closing quote|`` takes (?:two|one to six) hexadecimal digits|this is no Unicode scalar value|no such escape;",
+    # brackets
+    r"(?:this|the) ``(?: at \S+)? is (?:not|never) closed|this [^.:;]* closes nothing|the antt text that begins here never ends|`` is a name; ",
+    r"in this place `` is a cofibration|[^.:;]* are separated by ``, not |a tuple has at least two components|several names go in parentheses",
+    # declarations
+    r"[^.:;]* cannot continue the (?:declaration|statement) here|this is neither a signature `` nor a definition|a signature declares a plain name",
+    r"no declaration begins with|a (?:constructor|field) declares no level parameters|an axiom has no body|`` is written once|the marks are written in the order",
+    r"`` stands in front of a |only a definition has a body|the `` line stands on a line of its own|`` takes only names|`` cannot appear in a `` block",
+    r"a `` (?:block has at least one declaration|line stands at the top of|line in a block cannot)|this block (?:is empty|takes no)|to open a block again",
+    r"a block (?:has|begins)|the file's own line takes|a file has one line for its parameters|the parameters of a whole module|a module is applied as in",
+    r"to give a module another name|`` is for a record value|this list has no field to open|the list of a `` line takes no braces|a bare `` cannot stand",
+    r"`` makes that module's parameters|in a record, `` stands directly under|a group follows its path|`` cannot follow ``: |in a file's header ``",
+    r"`` (?:already opens the syntax|cannot name syntax|is reserved here: it opens the syntax)",
+    # expressions
+    r"`` is a reserved word|`` begins an import here|a hole cannot stand|an (?:implicit|instance) binder `` can only begin|[^.:;]* here needs parentheses",
+    r"`` binds one name|in a statement of a `` block|this `` block has no statement|the last statement of a `` block|this `` (?:is not needed|has no statement)",
+    r"`` cannot (?:follow a `` block|continue a Π telescope)|a projection is written right after|a binder's dot is followed|this is a record TYPE",
+    r"outside a `` line, `` stands only|`` takes its cap before",
+    # operators
+    r"an operand is missing|this cannot continue the expression|no operator matches here|the expression on the left binds looser",
+    r"[^.:;]* begins an application of [^.:;]* here, which must be|[^.:;]* is a name part of |this section (?:of|needs)|`` \(level \d+\) begins an operand",
+    r"a Σ (?:binder|type) `` |a dependent pair type `` extends|non-associative operators|operators of one precedence level",
+    r"an argument in braces or in `` follows|a restriction `` follows",
+    # a signature whose definition was cut off, and a definition whose signature is lost
+    r"`` is declared but not defined|this clause follows the signature of `` but does not define it|a definition needs its signature first",
+)) + ")", re.M)
+
+
+def is_syntax_error(diagnostic: str) -> bool:
+    """Whether an error in an .antt file, as the compiler prints it from its `error:` line on, says that the text cannot be read:
+    a broken token, line, bracket, declaration or expression, a signature whose definition is cut off, or a definition without one. No error of types is one."""
+    lines = [x.strip() for x in re.sub(r"\Aerror(?:\[[^\]]*\])?: ", "", diagnostic).split("\n") if not re.match(r"\s*(?:\d+ *)?\||\s*-->", x)]
+    return bool(_SYNTAX.search(re.sub(r"`[^`]*`", "``", "\n".join(lines))))
 
 
 # ----------------------------------------------------------------------------- antt

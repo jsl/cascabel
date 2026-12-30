@@ -1,0 +1,32 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 2 targets (2 packages loaded, 0 targets configured)
+Analyzing: 2 targets (2 packages loaded, 0 targets configured)
+
+INFO: Analyzed 2 targets (2 packages loaded, 23 targets configured).
+[13 / 17] [Prepa] Checking the theorem of //civil:cascabel_civil
+[15 / 17] Checking the theorem of //civil:cascabel_civil; 1s processwrapper-sandbox
+[15 / 17] Checking the theorem of //civil:cascabel_civil; 10s processwrapper-sandbox
+ERROR: /workspace/mod/civil/BUILD.bazel:7:15: Checking the theorem of //civil:cascabel_civil failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //civil:cascabel_civil) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_civil --output bazel-out/k8-fastbuild/bin/civil/cascabel_civil.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `known.days.result` = 1, `known.args.day` = 1, `known.args.year` = 1, `known.args.month` = 1, `(153 * (known.args.month + 9) + 2) / 5` = 306, `(153 * (known.args.month + 9) + 2) % 5` = 2, `(153 * (known.args.month + 9) + 2) / 5 + known.args.day - 1` = 306, `b.shifted_month.result` = 10, and others: 32 in all, 23 of them at 0. It read 54 hypotheses about numbers, 43 of them from the fields of hypotheses that are records, and split 2 time(s), of which this is one case. 2 of them have no atom in common with the goal, directly or through others, and are not absurd by themselves. It passed over 6 in reach that it does not read. A fact that it needs may stand in no hypothesis: hand it over in the list, `omega h`
+  --> civil/proofs/Civil.antt:24:17
+   |
+24 |                 omega (early.1, a.y.is, a.y-is, b.shifted_month.is, b.shifted_month-is, known.m.is,
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      `grind` with the same list may prove it: it also splits on the premise of a hypothesis, opens more records and compares products by their factors; `omega` takes `Rattle.cascabel_civil.specs.Calendar.days_in_month known.args.year known.args.month` for an unknown number, and does not try each value of
+        `elim (Prim.Native.Nat.compare known.args.month 2) as (λ x. std.Bool.Bool) [ Prim.Native.Nat.lt ↦ std.Bool.false | Pri…`: call `grind` with the same list, which does
+      (to paste this, add: from RattleGenerated.Prelude use ◌%◌)
+
+found 1 error
+INFO: Found 2 targets...
+Target //civil/tz:cascabel_civil_tz failed to build
+Target //civil:cascabel_civil failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 16.471s, Critical Path: 16.23s
+INFO: 8 processes: 8 action cache hit, 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+INFO: Build Event Protocol files produced successfully.

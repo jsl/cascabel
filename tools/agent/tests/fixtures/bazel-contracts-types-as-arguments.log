@@ -1,0 +1,106 @@
+INFO: Invocation ID: f6405d22-f1a9-483c-910d-49c815daf423
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 111 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Small`, but this has type `Large`
+   --> build/probe/ratelimit/specs/Lib.antt:184:15
+    |
+184 | f01_small s = s
+    |               ^
+      computed as far as they go, the two types are `(x : std.Nat.ℕ) × std.Nat.◌≤◌ (std.Nat.suc x) 3` (expected) and `(x : std.Nat.ℕ) × std.Nat.◌≤◌ (std.Nat.suc x) 4` (found)
+
+error: expected type `Slot (Fin 3)`, but this has type `Slot (Fin 4)`
+   --> build/probe/ratelimit/specs/Lib.antt:191:18
+    |
+191 | f02_slot_fin s = s
+    |                  ^
+
+error: computed as far as they go, the two types differ only where one has `3` (expected) and the other has `4` (found): expected type `Slot Small`, but this has type `Slot Large`
+   --> build/probe/ratelimit/specs/Lib.antt:194:20
+    |
+194 | f03_slot_small s = s
+    |                    ^
+
+error: expected type `Key → Fin 3`, but this has type `Key → Fin 4`
+   --> build/probe/ratelimit/specs/Lib.antt:197:13
+    |
+197 | f04_fun f = f
+    |             ^
+
+error: as printed, the two types differ only where one has `3` (expected), right after `Key → List (List ℕ × Option (List ℕ × Fin`, and the other has `4` (found)
+   --> build/probe/ratelimit/specs/Lib.antt:200:14
+    |
+200 | f05_long f = f
+    |              ^
+      expected type `Key → List (List ℕ × Option (List ℕ × Fin 3) × List (List ℕ × Bool) × Option ℕ)`
+      but this has type `Key → List (List ℕ × Option (List ℕ × Fin 4) × List (List ℕ × Bool) × Option ℕ)`
+
+error: computed as far as they go, the two types are `List ℕ` (expected) and `ℕ` (found): expected type `Rep false`, but this has type `Rep true`
+   --> build/probe/ratelimit/specs/Lib.antt:207:13
+    |
+207 | f06_rep n = n
+    |             ^
+
+error: computed as far as they go, the two types are `Slot (List ℕ)` (expected) and `Slot ℕ` (found): expected type `Slot (Rep false)`, but this has type `Slot (Rep true)`
+   --> build/probe/ratelimit/specs/Lib.antt:210:18
+    |
+210 | f07_rep_slot n = n
+    |                  ^
+
+error: computed as far as they go, the two types differ only where one has `State` (expected) and the other has `(4 ≤ 4)` (found)
+   --> build/probe/ratelimit/specs/Lib.antt:216:15
+    |
+216 | f08_judge f = f
+    |               ^
+      expected type `Judge`, but this has type `Key → List (List ℕ × Option (3 < 4) × List (List ℕ × Bool) × Option ℕ)`
+
+error: expected type `Key → State`, but this has type `(k : Key) → same_key k k ≡ same_key k k`
+   --> build/probe/ratelimit/specs/Lib.antt:222:23
+    |
+222 | f09_proof_for_state = refl_key
+    |                       ^^^^^^^^
+
+error: computed as far as they go, the two types are `Key → State` (expected) and `Key → 4 ≤ 4` (found): expected type `To State`, but this has type `To (3 < 4)`
+   --> build/probe/ratelimit/specs/Lib.antt:228:12
+    |
+228 | f10_to f = f
+    |            ^
+
+error: expected type `To (Fin 3)`, but this has type `To (Fin 4)`
+   --> build/probe/ratelimit/specs/Lib.antt:231:16
+    |
+231 | f11_to_fin f = f
+    |                ^
+
+error: expected type `List (Fin 3)`, but this has type `List (Fin 4)`
+   --> build/probe/ratelimit/specs/Lib.antt:234:17
+    |
+234 | f12_control s = s
+    |                 ^
+
+error: expected type `Key × (x : ℕ) × x < 3`, but this has type `Key × (x : ℕ) × x < 4`
+   --> build/probe/ratelimit/specs/Lib.antt:237:15
+    |
+237 | f13_below s = s
+    |               ^
+
+error: computed as far as they go, the two types are `Slot State` (expected) and `Slot (4 ≤ 4)` (found): expected type `Slot State`, but this has type `Slot (3 < 4)`
+   --> build/probe/ratelimit/specs/Lib.antt:240:24
+    |
+240 | f14_slot_of_claims s = s
+    |                        ^
+
+found 14 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.357s, Critical Path: 1.03s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

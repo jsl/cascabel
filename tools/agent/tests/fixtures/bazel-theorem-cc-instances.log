@@ -1,0 +1,33 @@
+INFO: Invocation ID: f94a44d0-4332-4460-9b36-9523515e3576
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-9u0be4tf/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-9u0be4tf/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: list the missing equation with its arguments, or rewrite by `rw` or `simp`
+   --> build/agent-planted/run-9u0be4tf/ratelimit/proofs/Trace.antt:234:14
+    |
+234 | wrap-id xs = cc (nil-right)
+    |              ^^^^^^^^^^^^^^
+      `cc`: the equations do not join `wrap xs` to `xs`, by congruence, computation and the laws of constructors; 16 equation(s) were taken: `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ [] ++ [] ++ []}`
+      `nil-right {xs = xs ++ [] ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ [] ++ []}`, `nil-right {xs = xs ++ [] ++ []}`, `nil-right {xs = xs ++ []}`. More than 16 instances of `nil-right` fitted, and the first 16 were taken. `cc` uses each equation as it stands. It looks for what a listed entry leaves open, and for no other instance of a lemma (`rw` and `simp` do). After an equation has been
+        used it computes again only where a part has been joined to a constructor's application, a numeral, a record value or, if it is applied, a λ. Where two applications of constructors have been joined it takes the constructor for injective, or the two for apart
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-9u0be4tf/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.662s, Critical Path: 1.57s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

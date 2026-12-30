@@ -1,0 +1,24 @@
+INFO: Invocation ID: be27894a-a1ba-46e1-a48c-7cf36d1e3880
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit (1 packages loaded, 10 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-vj7re8yo/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-vj7re8yo/ratelimit/cascabel_ratelimit.theorem ... (remaining 122 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `State`
+ --> build/agent-planted/run-vj7re8yo/ratelimit/proofs/V.antt:9:29
+  |
+9 |   go State x k = poly State x k
+  |                             ^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-vj7re8yo/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.125s, Critical Path: 1.05s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

@@ -1,0 +1,173 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/money:cascabel_money (1 packages loaded, 19 targets configured).
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Running the object step of //build/probe/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleObject command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle object --crate-name cascabel_money --threads 1 --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.rto --baseline --interface ... (remaining 8 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected `bool`, found `u128`
+   --> build/probe/money/src/lib.rt:198:19
+    |
+198 |     let q: bool = n / d;
+    |                   ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:63
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                               ^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:68
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                                    ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:13
+    |
+206 |     if up { q + 1 } else { q }
+    |             ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:206:17
+    |
+206 |     if up { q + 1 } else { q }
+    |                 ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:28
+    |
+206 |     if up { q + 1 } else { q }
+    |                            ^
+
+found 6 errors
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Running the bodies step of //build/probe/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleBodies command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle bodies --crate-name cascabel_money --threads 1 --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.rtb --interface ... (remaining 10 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected `bool`, found `u128`
+   --> build/probe/money/src/lib.rt:198:19
+    |
+198 |     let q: bool = n / d;
+    |                   ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:63
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                               ^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:68
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                                    ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:13
+    |
+206 |     if up { q + 1 } else { q }
+    |             ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:206:17
+    |
+206 |     if up { q + 1 } else { q }
+    |                 ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:28
+    |
+206 |     if up { q + 1 } else { q }
+    |                            ^
+
+found 6 errors
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Checking the contracts of //build/probe/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_money --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 119 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected `bool`, found `u128`
+   --> build/probe/money/src/lib.rt:198:19
+    |
+198 |     let q: bool = n / d;
+    |                   ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:63
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                               ^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:68
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                                    ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:13
+    |
+206 |     if up { q + 1 } else { q }
+    |             ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:206:17
+    |
+206 |     if up { q + 1 } else { q }
+    |                 ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:28
+    |
+206 |     if up { q + 1 } else { q }
+    |                            ^
+
+found 6 errors
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Checking the theorem of //build/probe/money:cascabel_money.tests failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/money:cascabel_money.tests) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_money --tests --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.tests.theorem --threads 12 ... (remaining 124 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected `bool`, found `u128`
+   --> build/probe/money/src/lib.rt:198:19
+    |
+198 |     let q: bool = n / d;
+    |                   ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:63
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                               ^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:204:68
+    |
+204 |         Rounding::HalfEven => r > d - r || (r == d - r && q % 2 == 1),
+    |                                                                    ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:13
+    |
+206 |     if up { q + 1 } else { q }
+    |             ^^^^^
+
+error: expected `bool`, found `i32`
+   --> build/probe/money/src/lib.rt:206:17
+    |
+206 |     if up { q + 1 } else { q }
+    |                 ^
+
+error: expected `u128`, found `bool`
+   --> build/probe/money/src/lib.rt:206:28
+    |
+206 |     if up { q + 1 } else { q }
+    |                            ^
+
+found 6 errors
+INFO: Found 1 target...
+Target //build/probe/money:cascabel_money failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.391s, Critical Path: 0.22s
+INFO: 6 processes: 5 internal, 1 linux-sandbox.
+ERROR: Build did NOT complete successfully

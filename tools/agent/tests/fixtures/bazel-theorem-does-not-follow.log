@@ -1,0 +1,48 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+[7 / 9] Checking the theorem of //ratelimit:cascabel_ratelimit; 1s processwrapper-sandbox
+ERROR: /workspace/mod/ratelimit/BUILD.bazel:7:15: Checking the theorem of //ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/ratelimit/cascabel_ratelimit.theorem --threads 12 --logic-hashes ... (remaining 117 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+  --> ratelimit/proofs/Trace.antt:38:55
+   |
+38 |     let win : windowed n w (sw_time L t ∷ h) ≡ true = grind (ok, i0, inv.3) in
+   |                                                       ^^^^^^^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `windowed n w (sw_time L t ∷ h) ≡ true`, at `windowed n w (sw_time L t ∷ h)` = `false`, `w` = `2`, `L` = `[]`, `h` = `[]`, `live w (sw_time L t) h` = `[]`, `windowed n w h` = `true`, `compare (suc (length (live w (sw_time L t) h))) n` = `gt`, `ltb (length (live w (sw_time L t) h)) n` = `false`, `n` = `0`, `t` = `0`, `head_or L` =
+        `0`, `max t (head_or L)` = `0`, and 9 more terms
+      (to paste this, add: from Prim.Native.Nat use compare, gt)
+
+error: computed as far as they go, the two types differ only where one has `11 ∷ 10 ∷ []` (expected) and the other has `12 ∷ 11 ∷ 10 ∷ []` (found)
+   --> ratelimit/proofs/Trace.antt:188:14
+    |
+188 | ex-sliding = refl
+    |              ^^^^
+      as printed, the two types differ only where one has `25 ∷ 11 ∷ 10 ∷ []` (expected), right after `sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ []) ≡`
+      and the other has `sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ [])` (found)
+      expected type `sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ []) ≡ 25 ∷ 11 ∷ 10 ∷ []`
+      but this has type `sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ []) ≡ sw_hist 2 10 (25 ∷ 12 ∷ 11 ∷ 10 ∷ [])`
+
+error: computed as far as they go, the two types differ only where one has `10 ∷ []` (expected) and the other has `11 ∷ 10 ∷ []` (found)
+   --> ratelimit/proofs/Trace.antt:192:16
+    |
+192 | ex-backwards = refl
+    |                ^^^^
+      as printed, the two types differ only where one has `11 ∷ 10 ∷ []` (expected), right after `sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ []) ≡`, and the other has `sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ [])`
+      (found)
+      expected type `sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ []) ≡ 11 ∷ 10 ∷ []`, but this has type `sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ []) ≡ sw_hist 2 10 (5 ∷ 11 ∷ 10 ∷ [])`
+
+found 3 errors
+INFO: Found 1 target...
+Target //ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.691s, Critical Path: 2.53s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+INFO: Build Event Protocol files produced successfully.

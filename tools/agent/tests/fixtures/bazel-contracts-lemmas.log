@@ -1,0 +1,24 @@
+INFO: Invocation ID: 8b3f992a-db78-4255-8933-75409e95f6c1
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the contracts of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_ratelimit --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: computed as far as they go, the two types are `Path ℕ 4 5` (expected) and `Path ℕ 4 4` (found): expected type `2 + 2 ≡ 5`, but this has type `2 + 2 ≡ 2 + 2`
+ --> build/probe/ratelimit/lemmas/Sums.antt:5:15
+  |
+5 | two-and-two = refl
+  |               ^^^^
+
+found 1 error
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.588s, Critical Path: 0.49s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

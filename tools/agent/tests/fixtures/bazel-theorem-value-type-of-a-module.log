@@ -1,0 +1,36 @@
+INFO: Invocation ID: ac1ded35-0f29-443f-bb4d-5bf98f655019
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit (1 packages loaded, 12 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-992is40k/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-992is40k/ratelimit/cascabel_ratelimit.theorem ... (remaining 126 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `Count`
+ --> build/agent-planted/run-992is40k/ratelimit/proofs/Small.antt:9:19
+  |
+9 | w-tat s k = keyed s.tat k
+  |                   ^^^^^
+
+error: expected type `Key`, but this has type `P.ℕ`
+ --> build/agent-planted/run-992is40k/ratelimit/proofs/Whole.antt:9:19
+  |
+9 | m-tat n k = keyed n k
+  |                   ^
+
+error: expected type `Key`, but this has type `P.ℕ`
+  --> build/agent-planted/run-992is40k/ratelimit/proofs/Whole.antt:12:19
+   |
+12 | q-tat n k = keyed n k
+   |                   ^
+
+found 3 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-992is40k/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.117s, Critical Path: 1.05s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

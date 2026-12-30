@@ -1,0 +1,26 @@
+INFO: Invocation ID: f71f43a3-6313-4395-9632-ac0a72e8170e
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-lu0uufk4/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-lu0uufk4/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `a < s + w`, but this has type `ℕ`
+  --> build/agent-planted/run-lu0uufk4/ratelimit/proofs/Trace.antt:51:61
+   |
+51 |     let r = cnt-live w s a rest (grind (d)) (grind (d, h1)) a in
+   |                                                             ^
+      computed as far as they go, the two types are `suc a ≤ s + w` (expected) and `ℕ` (found)
+      `omega` may prove what is wanted; `omega h` also reads a term `h`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-lu0uufk4/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.121s, Critical Path: 1.04s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

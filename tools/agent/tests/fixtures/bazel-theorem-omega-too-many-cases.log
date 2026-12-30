@@ -1,0 +1,26 @@
+INFO: Invocation ID: 3cc0792e-6603-4e48-b64d-7b691ae7a6a0
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+[7 / 9] Checking the theorem of //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit; 1s disk-cache, processwrapper-sandbox
+ERROR: /workspace/mod/build/agent-planted/run-tsm0b7gs/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-tsm0b7gs/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `x0` = 33, and 0 for every other atom. It read 0 hypotheses about numbers. A last attempt, which takes a `⊎` apart and knows a division by an unknown, stopped at a bound of its own: more than 128 case splits to make. Prove a part as a lemma of its own, or take a `⊎` apart yourself. A fact that it needs may stand in no hypothesis: hand it over in the list, `omega h`
+   --> build/agent-planted/run-tsm0b7gs/ratelimit/proofs/Trace.antt:221:138
+    |
+221 | pick-sum a x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 hx0 hx1 hx2 hx3 hx4 hx5 hx6 hx7 hx8 hx9 hx10 hx11 hx12 hx13 hx14 hx15 = omega
+    |                                                                                                                                          ^^^^^
+      `grind` with the same list may prove it: it also splits on the premise of a hypothesis, opens more records and compares products by their factors; `omega` then went on past its bounds, and gave up: for that it has 1000000 steps in a call
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-tsm0b7gs/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 2.079s, Critical Path: 2.00s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

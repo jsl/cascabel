@@ -1,0 +1,60 @@
+INFO: Invocation ID: a4f188ba-dc8c-43bc-b756-e3afdaa74f17
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `List ℕ`, but this has type `ℕ`
+   --> build/probe/ratelimit/proofs/Trace.antt:218:25
+    |
+218 | n01-number-for-list a = a
+    |                         ^
+
+error: expected type `a ≡ b`, but this has type `ℕ` — an equation is to be proved here, and this proves none: a path library's `refl` proves `a ≡ a`, and its chain of `≡⟨ ⟩` ends in `∎`
+   --> build/probe/ratelimit/proofs/Trace.antt:221:31
+    |
+221 | n02-number-for-equation a b = a
+    |                               ^
+
+error: expected type `ℕ`, but this has type `a ≡ b` — this proves an equation, and none is wanted here
+   --> build/probe/ratelimit/proofs/Trace.antt:224:33
+    |
+224 | n03-equation-for-number a b h = h
+    |                                 ^
+
+error: expected type `b ≡ a`, but this has type `(u : ℕ) → u ≡ a` — this is a function: an argument may be missing, or parentheses around a call, as in `f (g x)`
+   --> build/probe/ratelimit/proofs/Trace.antt:227:31
+    |
+227 | n04-argument-left-out a b h = h
+    |                               ^
+
+error: expected type `b ≡ true`, but this has type `Bool` — an equation is to be proved here, and this proves none: a path library's `refl` proves `a ≡ a`, and its chain of `≡⟨ ⟩` ends in `∎`
+   --> build/probe/ratelimit/proofs/Trace.antt:230:27
+    |
+230 | n07-bool-for-equation b = b
+    |                           ^
+
+error: expected type `List (a ≡ b)`, but this has type `F a b h`
+   --> build/probe/ratelimit/proofs/Trace.antt:233:24
+    |
+233 | n09-family F a b h v = v
+    |                        ^
+
+error: expected type `List (a ≡ c)`, but this has type `List (a ≡ b)`
+   --> build/probe/ratelimit/proofs/Trace.antt:236:33
+    |
+236 | n11-list-of-equations a b c h = h
+    |                                 ^
+
+found 7 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.351s, Critical Path: 1.12s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

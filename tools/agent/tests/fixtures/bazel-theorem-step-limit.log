@@ -1,0 +1,33 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/money:cascabel_money (1 packages loaded, 13 targets configured)
+
+INFO: Analyzed target //build/probe/money:cascabel_money (1 packages loaded, 19 targets configured).
+[7 / 9] Checking the theorem of //build/probe/money:cascabel_money; 1s linux-sandbox
+[7 / 9] Checking the theorem of //build/probe/money:cascabel_money; 11s linux-sandbox
+ERROR: /workspace/mod/build/probe/money/BUILD.bazel:8:15: Checking the theorem of //build/probe/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_money --output bazel-out/k8-fastbuild/bin/build/probe/money/cascabel_money.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: in the kernel's check of it (a second elaboration, cut short, found no fault: it was elaborating the text at 74:11–74:15): stopped at the step limit (50000000 steps a task, the default)
+  --> build/probe/money/proofs/Answers.antt:72:1
+   |
+72 | ex-spin : (spin 100000000 0 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ []) ≡ (spin 100000000 1 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ [])
+   | ^^^^^^^
+      of that elaboration's 1081713 steps, 96% went to comparisons (unification), 3% to elaborating terms (antt's JSON report has the figures, under `steps.phases`): the cost is in comparing two terms or types, which is where a computation that blows up shows
+      the kernel had unfolded `spin`, whose body as compiled holds a recursion
+      it stopped while comparing two types, and had gone on to compute `spin 100000000 1` and `spin 100000000 0`: the first two calls of one definition whose arguments it did not find equal and whose comparison a second run did not finish in 2500000 steps (calls with different arguments can still be equal: if these two should be, a lemma can say so without computing them; if they should not, the
+        mistake may be there); as printed, the two types differ only where one has `1` (expected), right after `… ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ [] ≡ spin 100000000`
+      and the other has `0` (that text's own): the type expected of that text is
+        `spin 100000000 0 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ [] ≡ spin 100000000 1 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ []`
+      and that text's own type is `spin 100000000 0 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ [] ≡ spin 100000000 0 ∷ 10000000000 ∷ 10000000001 ∷ 10000000002 ∷ 10000000003 ∷ 10000000004 ∷ 10000000005 ∷ 10000000006 ∷ 10000000007 ∷ 10000000008 ∷ []`
+      each as it stood when the comparison began, definitions not unfolded
+
+found 1 error
+INFO: Found 1 target...
+Target //build/probe/money:cascabel_money failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 13.467s, Critical Path: 13.07s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 linux-sandbox.
+ERROR: Build did NOT complete successfully

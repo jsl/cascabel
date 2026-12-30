@@ -59,7 +59,7 @@ A skipped step says why in `summary` (`--fast`, no BUILD.bazel, the build failed
 | `message` | The first line, verbatim |
 | `hint` | `did you mean ...`, the compiler's `note:` lines, or a fixed hint for the kind |
 | `step`, `target` | The Bazel step (`contracts`, `theorem`, ...) and target, or the build step (`interface`, `bodies`, `object`, `link`) |
-| `function`, `goals[]` | For `open-goals`: the function's theorem name (`impl-Level-new`) and each goal: `name`, `line`, `statement`, the checker's first `advice` line, and `counterexample` (true when the checker printed values for which the hypotheses hold and the goal fails: the goal is false as written) |
+| `function`, `goals[]` | For `open-goals`: the function's theorem name (`impl-Level-new`) and each goal: `name`, `line` (null in a derived function), `statement`, the checker's first `advice` line, and `counterexample` (true when the checker printed values for which the hypotheses hold and the goal fails: the goal is false as written) |
 
 Kinds: `open-goals`, `linearity`, `type-mismatch`, `contract-name`, `contract-layout`,
 `unresolved-name`, `private-field`, `no-method`, `missing-trait`, `visibility`, `dialect`,

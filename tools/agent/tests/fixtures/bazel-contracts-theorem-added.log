@@ -1,0 +1,25 @@
+INFO: Invocation ID: 25dec09d-761a-415f-ba7a-2c6624b5bc59
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-nyuyn9o5/money:cascabel_money (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-nyuyn9o5/money:cascabel_money (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-nyuyn9o5/money:cascabel_money (1 packages loaded, 19 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-nyuyn9o5/money/BUILD.bazel:8:15: Checking the contracts of //build/agent-planted/run-nyuyn9o5/money:cascabel_money failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-nyuyn9o5/money:cascabel_money) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_money --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 119 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+  --> build/agent-planted/run-nyuyn9o5/money/specs/Facts.antt:22:13
+   |
+22 | bad a b h = grind (h)
+   |             ^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `a < b`, at `a` = `0`, `b` = `0`
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-nyuyn9o5/money:cascabel_money failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.624s, Critical Path: 1.55s
+INFO: 3 processes: 4 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

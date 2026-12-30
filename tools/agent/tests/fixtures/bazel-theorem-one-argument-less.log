@@ -1,0 +1,46 @@
+INFO: Invocation ID: b111938b-4e57-457c-9fe4-5f38ee4c2b45
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-vuq2fq2o/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-vuq2fq2o/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `List ℕ`, but this has type `ℕ`
+  --> build/agent-planted/run-vuq2fq2o/ratelimit/proofs/Trace.antt:24:73
+   |
+24 |     × ((u : ℕ) → head_or h ≤ u → live w u L ≡ live w u h) × (windowed n w h ≡ true)
+   |                                                                         ^
+      this call also writes 1 explicit argument more than `windowed` takes: an argument after an extra one stands at the wrong place, so an extra one may be this argument or one before it
+
+error: expected type `List ℕ`, but this has type `ℕ`
+  --> build/agent-planted/run-vuq2fq2o/ratelimit/proofs/Trace.antt:55:76
+   |
+55 | pub windowed-count : (n w s : ℕ) (h : List ℕ) → desc h ≡ true → windowed n w h ≡ true → count_in w s h ≤ n
+   |                                                                            ^
+      this call also writes 1 explicit argument more than `windowed` takes: an argument after an extra one stands at the wrong place, so an extra one may be this argument or one before it
+
+error: expected type `List ℕ`, but this has type `ℕ`
+  --> build/agent-planted/run-vuq2fq2o/ratelimit/proofs/Trace.antt:67:52
+   |
+67 |     → (desc (sw_hist n w ts) ≡ true) × (windowed n w (sw_hist n w ts) ≡ true) × (count_in w s (sw_hist n w ts) ≤ n)
+   |                                                    ^
+      this call also writes 1 explicit argument more than `windowed` takes: an argument after an extra one stands at the wrong place, so an extra one may be this argument or one before it
+
+error: the numeral `10` is checked against `List ℕ`, which gives numerals no meaning. A numeral needs a native extension's type, or a `data` type shaped like the natural numbers: not declared with other data types in a `mutual` block, no parameters (an enclosing `mod _`'s count), level parameters, indices or path constructors, and exactly two constructors, one with no fields and one whose only field is the type itself. Otherwise write the term out: `of_nat 5` at the `ℤ` of `native.Int`, `pos 5` at that of `std.Int`
+   --> build/agent-planted/run-vuq2fq2o/ratelimit/proofs/Trace.antt:195:34
+    |
+195 | pub ex-not-windowed : windowed 2 10 (12 ∷ 11 ∷ 10 ∷ []) ≡ false
+    |                                  ^^
+      this call also writes 1 explicit argument more than `windowed` takes: an argument after an extra one stands at the wrong place, so an extra one may be this argument or one before it
+
+found 4 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-vuq2fq2o/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.586s, Critical Path: 1.51s
+INFO: 4 processes: 4 action cache hit, 2 internal, 2 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

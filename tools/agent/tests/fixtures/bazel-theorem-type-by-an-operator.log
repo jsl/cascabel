@@ -1,0 +1,25 @@
+INFO: Invocation ID: a14ea787-e8f0-4dd7-bbf1-5afe280bbc00
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit (1 packages loaded, 11 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-cydj62bx/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-cydj62bx/ratelimit/cascabel_ratelimit.theorem ... (remaining 124 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `Key`, but this has type `ℕ given 0 ≤ 1`
+ --> build/agent-planted/run-cydj62bx/ratelimit/proofs/V.antt:8:13
+  |
+8 | q1 c k = g1 c k
+  |             ^
+      `◌given◌` (of `Rattle.cascabel_ratelimit.crate.proofs.Ops`) does not unfold here: if that is in the way, use a lemma about it, or unfold `K`, if the library has a list `pub unfolding K = …` for it (this module may not unfold it by name: not marked `unfoldable`)
+
+found 1 error
+INFO: Found 1 target...
+Target //build/agent-planted/run-cydj62bx/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.343s, Critical Path: 1.24s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

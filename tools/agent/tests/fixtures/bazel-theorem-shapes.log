@@ -1,0 +1,87 @@
+INFO: Invocation ID: 973bb1c9-e126-4b90-bfa2-ddc72cc861e5
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-_efgi_w3/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/agent-planted/run-_efgi_w3/ratelimit/cascabel_ratelimit.theorem ... (remaining 120 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: this `one` lands at index `1` (position 1) but the expected type `Small 2` has `2` there
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:226:13
+    |
+226 | p01-index = Small.one
+    |             ^^^^^^^^^
+
+error: this `next` lands at index `n + 1` (position 1) but the expected type `Small (n + 2)` has `n + 2` there
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:229:23
+    |
+229 | p02-index-below n s = Small.next n s
+    |                       ^^^^^^^^^^^^^^
+
+error: `omega` can't prove `high`: n ≤ 9
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:232:29
+    |
+232 | p03-record-by-omega n a b = omega
+    |                             ^^^^^
+    possible counterexample: n = 10
+    to prove it by hand, fill the field `high`
+
+error: give a proof of that as the last argument, `rw L t` (`rw L ?` shows it as a hole's goal), or add what is missing to the list
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:235:22
+    |
+235 | p04-rw-alone a b p = rw (p)
+    |                      ^^^^^^
+      `rw` has no last argument, so what it leaves must be a path whose two ends are equal, and `b + 1 ≡ b + 2` is none
+
+error: expected type `(x : ℕ) → f x ≡ 1`, but this has type `(x : ℕ) → f x ≡ 0`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:238:20
+    |
+238 | p05-function f h = h
+    |                    ^
+
+error: expected type `Small b`, but this has type `Small a`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:241:28
+    |
+241 | p06-data-predicate a b s = s
+    |                            ^
+
+error: expected type `a ≡ b × a ≡ c`, but this has type `a ≡ b × b ≡ c`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:244:20
+    |
+244 | p07-pair a b c h = h
+    |                    ^
+
+error: expected type `Room b`, but this has type `Room a`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:247:30
+    |
+247 | p08-record-predicate a b r = r
+    |                              ^
+
+error: expected type `a ≤ b → a ≤ 2`, but this has type `a ≤ b → a ≤ 3`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:250:25
+    |
+250 | p09-implication a b h = h
+    |                         ^
+
+error: expected type `a ≤ 3 ⊎ b ≤ 2`, but this has type `a ≤ 3 ⊎ b ≤ 3`
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:253:17
+    |
+253 | p10-sum a b h = h
+    |                 ^
+
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `n ≤ 9`, at `n` = `10`; change the statement, or bring in a hypothesis that rules out the values shown
+   --> build/agent-planted/run-_efgi_w3/ratelimit/proofs/Trace.antt:256:29
+    |
+256 | p11-record-by-grind n a b = grind
+    |                             ^^^^^
+
+found 11 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-_efgi_w3/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.386s, Critical Path: 1.16s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

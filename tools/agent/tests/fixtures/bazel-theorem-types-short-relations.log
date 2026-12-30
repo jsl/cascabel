@@ -1,0 +1,46 @@
+INFO: Invocation ID: 351b0c5a-1255-449a-9fa7-a1cb1e33d2d0
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+Analyzing: target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/probe/ratelimit:cascabel_ratelimit (1 packages loaded, 9 targets configured).
+ERROR: /workspace/mod/build/probe/ratelimit/BUILD.bazel:7:15: Checking the theorem of //build/probe/ratelimit:cascabel_ratelimit failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //build/probe/ratelimit:cascabel_ratelimit) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_ratelimit --output bazel-out/k8-fastbuild/bin/build/probe/ratelimit/cascabel_ratelimit.theorem --threads 12 ... (remaining 118 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: expected type `a ≢ c`, but this has type `a ≢ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:219:25
+    |
+219 | r01-not-equal a b c h = h
+    |                         ^
+
+error: expected type `a > b`, but this has type `a ≥ b`
+   --> build/probe/ratelimit/proofs/Trace.antt:222:21
+    |
+222 | r02-greater a b h = h
+    |                     ^
+      computed as far as they go, the two types are `suc b ≤ a` (expected) and `b ≤ a` (found)
+      `omega` may prove what is wanted; `omega h` also reads a term `h`
+
+error: expected type `a > c`, but this has type `a > b` — `omega` may prove what is wanted; `omega h` also reads a term `h`
+   --> build/probe/ratelimit/proofs/Trace.antt:225:23
+    |
+225 | r03-greater a b c h = h
+    |                       ^
+
+error: expected type `a ≥ c`, but this has type `a ≥ b` — `omega` may prove what is wanted; `omega h` also reads a term `h`
+   --> build/probe/ratelimit/proofs/Trace.antt:228:24
+    |
+228 | r04-at-least a b c h = h
+    |                        ^
+
+found 4 errors
+INFO: Found 1 target...
+Target //build/probe/ratelimit:cascabel_ratelimit failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 1.517s, Critical Path: 1.42s
+INFO: 3 processes: 5 action cache hit, 2 internal, 1 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+FAILED: 

@@ -1,0 +1,97 @@
+INFO: Invocation ID: 9bcd004c-9f5b-4fe9-a062-03ecd000665a
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 7 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-0xucf88g/body/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-0xucf88g/body:cascabel_http_body failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-0xucf88g/body:cascabel_http_body) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_http_body --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:137:48
+    |
+137 | pipe_open_ok declared limit cap p hlim hopen = grind (hlim, hopen)
+    |                                                ^^^^^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `1 ≤ p.capacity`, at `p.capacity` = `0`, `cap` = `2`, `compare (suc limit) declared` = `gt`, `ltb limit declared` = `false`, `compare (suc cap) 1` = `gt`, `ltb cap 1` = `false`, `compare 1 cap` = `lt`, `ltb MAX_CAPACITY cap` = `true`, `pipe_open declared limit cap` =
+        `Ok record {declared = 0; limit = 0; capacity = 0; received = 0; consumed = 0}`
+      `declared` = `0`, `limit` = `0`, `cond (ltb MAX_CAPACITY cap) MAX_CAPACITY cap` = `0`, `clamp 1 MAX_CAPACITY cap` = `0`
+      (to paste this, add: from Prim.Native.Nat use compare, gt, lt)
+
+error: computed as far as they go, the two types differ only where one has `4` (expected) and the other has `0` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:466:19
+    |
+466 | witness_open_ok = refl
+    |                   ^^^^
+      expected type `pipe_open 10 10 4 ≡ Ok w_pipe0`, but this has type `pipe_open 10 10 4 ≡ pipe_open 10 10 4`
+
+error: computed as far as they go, the two types differ only where one has `4096` (expected) and the other has `0` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:510:29
+    |
+510 | witness_route_budget_open = refl
+    |                             ^^^^
+      as printed, the two types differ only where one has `Ok record {declared = 900; limit = 900; capacity = 4096; received = 0; consumed = 0}`
+      (expected), right after `pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096 ≡`, and the other has `pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096` (found)
+      expected type `pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096 ≡ Ok record {declared = 900; limit = 900; capacity = 4096; received = 0; consumed = 0}`
+      but this has type `pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096 ≡ pipe_open 900 (buffered_limit_spec 1000 1100 200) 4096`
+
+error: computed as far as they go, the two types differ only where one has `4096` (expected) and the other has `0` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:520:40
+    |
+520 | witness_route_budget_full_head_empty = refl
+    |                                        ^^^^
+      as printed, the two types differ only where one has `Ok record {declared = 0; limit = 0; capacity = 4096; received = 0; consumed = 0}`
+      (expected), right after `pipe_open 0 (buffered_limit_spec 1000 200 200) 4096 ≡`, and the other has `pipe_open 0 (buffered_limit_spec 1000 200 200) 4096` (found)
+      expected type `pipe_open 0 (buffered_limit_spec 1000 200 200) 4096 ≡ Ok record {declared = 0; limit = 0; capacity = 4096; received = 0; consumed = 0}`
+      but this has type `pipe_open 0 (buffered_limit_spec 1000 200 200) 4096 ≡ pipe_open 0 (buffered_limit_spec 1000 200 200) 4096`
+
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:655:18
+    |
+655 |                 (grind (hbok, hroute, hfits, hokp, hres, h),
+    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `1 ≤ l.pipe.capacity`, at `l.pipe.capacity` = `0`, `route` = `1`, `max_req` = `3`, `cap` = `2`, `compare (suc max_req) head_len` = `gt`, `ltb max_req head_len` = `false`, `compare 1125899906842625 head_len` = `gt`, `ltb CEILING head_len` = `false`, `ltb max_req head_len || ltb CEILING head_len` = `false`, `compare max_req head_len` =
+        `gt`, `leb max_req head_len` = `false`, `max_req - head_len` = `3`, and 20 more terms
+      (to paste this, add: from Prim.Native.Nat use compare, gt)
+
+error: change the statement, or bring in a hypothesis that rules out the values shown — `grind`: the goal does not follow.
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:830:22
+    |
+830 |                     (grind (hbok, hroute, hfits, hokp, hres))
+    |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      The hypotheses hold, and the goal fails, where it asks for `1 ≤ clamp 1 MAX_CAPACITY a.cap`, at `clamp 1 MAX_CAPACITY a.cap` = `0`, `a.cap` = `2`, `compare (suc a.cap) 1` = `gt`, `ltb a.cap 1` = `false`, `compare 1 a.cap` = `lt`, `ltb MAX_CAPACITY a.cap` = `true`, `cond (ltb MAX_CAPACITY a.cap) MAX_CAPACITY a.cap` = `0`, `a.route` = `1`, `a.max_req` = `3`, `compare (suc a.max_req) a.head_len`
+        = `gt`, `ltb a.max_req a.head_len` = `false`, `compare 1125899906842625 a.head_len` = `gt`, and 17 more terms
+      (to paste this, add: from Prim.Native.Nat use compare, gt, lt)
+
+error: as printed, the two types differ only where one has `Ok (tt {0}), w_budget320` (expected), right after `… Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 0}) (`
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:882:27
+    |
+882 | witness_lease_completed = refl
+    |                           ^^^^
+      and the other has `Err Error.Truncated, record {cap = 320; in_flight = 0}` (found)
+      computed as far as they go, the two types differ only where one has `Ok record {}, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Err Error.Truncated, record {cap = 320; in_flight = 0}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 0}) (Ok (tt {0}), w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 0}) (Err Error.Truncated, record {cap = 320; in_flight = 0})`
+      both types are shown computed, as a hole's goal is
+
+error: as printed, the two types differ only where one has `Ok (tt {0}), w_budget320` (expected), right after `… Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 160}) (`
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:936:49
+    |
+936 | witness_lease_aggregate_recovery_after_cancel = refl
+    |                                                 ^^^^
+      and the other has `Err Error.Truncated, record {cap = 320; in_flight = 160}` (found)
+      computed as far as they go, the two types differ only where one has `Ok record {}, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Err Error.Truncated, record {cap = 320; in_flight = 160}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 160}) (Ok (tt {0}), w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, record {cap = 320; in_flight = 160}) (Err Error.Truncated, record {cap = 320; in_flight = 160})`
+      both types are shown computed, as a hole's goal is
+
+found 8 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-0xucf88g/body:cascabel_http_body failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.575s, Critical Path: 0.50s
+INFO: 7 processes: 2 internal, 5 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

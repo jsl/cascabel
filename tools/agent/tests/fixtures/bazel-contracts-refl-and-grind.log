@@ -1,0 +1,79 @@
+INFO: Invocation ID: 33e4d8bb-ad9f-4045-89c0-ab8ac90e1359
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 0 targets configured)
+Analyzing: target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //build/agent-planted/run-0xucf88g/body:cascabel_http_body (1 packages loaded, 7 targets configured).
+ERROR: /workspace/mod/build/agent-planted/run-0xucf88g/body/BUILD.bazel:7:15: Checking the contracts of //build/agent-planted/run-0xucf88g/body:cascabel_http_body failed: (Exit 1): rattle failed: error executing RattleContracts command (from _library rule target //build/agent-planted/run-0xucf88g/body:cascabel_http_body) bazel-out/k8-fastbuild/bin/external/rattle+/rattle contracts --crate-name cascabel_http_body --library-crates core,os,access,global,alloc,heap,std --output ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: as printed, the two types first differ where one has `Ok` (expected), right after `… {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (`, and the other has `Err` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:882:27
+    |
+882 | witness_lease_completed = refl
+    |                           ^^^^
+      computed as far as they go, the two types differ only where one has `Ok record {}, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Err Error.Truncated, record {cap = 320; in_flight = 0}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Ok (tt {0}), w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Err Error.Truncated, w_budget320)`
+      both types are shown computed, as a hole's goal is
+
+error: as printed, the two types first differ where one has `Err` (expected), right after `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Ok (tt {0}), w_budget320) (`, and the other has `Ok` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:893:27
+    |
+893 | witness_lease_truncated = refl
+    |                           ^^^^
+      computed as far as they go, the two types differ only where one has `Err Error.Truncated, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Ok record {}, record {cap = 320; in_flight = 0}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Ok (tt {0}), w_budget320) (Err Error.Truncated, w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Ok (tt {0}), w_budget320) (Ok (tt {0}), w_budget320)`
+      both types are shown computed, as a hole's goal is
+
+error: as printed, the two types first differ where one has `Ok` (expected), right after `… {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (`, and the other has `Err` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:904:40
+    |
+904 | witness_lease_cancelled_backpressure = refl
+    |                                        ^^^^
+      computed as far as they go, the two types differ only where one has `Ok record {}, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Err Error.Truncated, record {cap = 320; in_flight = 0}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Ok (tt {0}), w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Err Error.Truncated, w_budget320)`
+      both types are shown computed, as a hole's goal is
+
+error: computed as far as they go, the two types differ only where one has `AggregateExceeded` (expected) and the other has `LeaseError.TooLarge` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:919:40
+    |
+919 | witness_lease_aggregate_exceeded_503 = refl
+    |                                        ^^^^
+      as printed, the two types differ only where one has `(Err AggregateExceeded, w_budget_sat)` (expected), right after `lease_admit w_budget_sat 256 256 160 0 16 ≡`
+      and the other has `lease_admit w_budget_sat 256 256 160 0 16` (found)
+      expected type `lease_admit w_budget_sat 256 256 160 0 16 ≡ (Err AggregateExceeded, w_budget_sat)`
+      but this has type `lease_admit w_budget_sat 256 256 160 0 16 ≡ lease_admit w_budget_sat 256 256 160 0 16`
+      (to paste this, add: from Rattle.cascabel_http_body.types use AggregateExceeded)
+
+error: as printed, the two types first differ where one has `Ok` (expected), right after `… {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (`, and the other has `Err` (found)
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:936:49
+    |
+936 | witness_lease_aggregate_recovery_after_cancel = refl
+    |                                                 ^^^^
+      computed as far as they go, the two types differ only where one has `Ok record {}, record {cap = 320; in_flight = 0}`
+      (expected) and the other has `Err Error.Truncated, record {cap = 320; in_flight = 0}` (found)
+      expected type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Ok (tt {0}), w_budget320)`
+      but this has type `◌≡◌ {A = Result ⊤ Error × BudgetSt} (Err Error.Truncated, w_budget320) (Err Error.Truncated, w_budget320)`
+      both types are shown computed, as a hole's goal is
+
+error: `grind`: the goal does not follow. The hypotheses hold, and the goal fails, where it asks for `w_budget320.cap ≤ CEILING`; change the statement, or bring in a hypothesis that makes it hold
+   --> build/agent-planted/run-0xucf88g/body/specs/Theorems.antt:960:65
+    |
+960 |     trace_multi_request_conservation w_budget320 w_trace_three (grind (witness_trace_zero_leak)) refl
+    |                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+found 6 errors
+INFO: Found 1 target...
+Target //build/agent-planted/run-0xucf88g/body:cascabel_http_body failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 0.612s, Critical Path: 0.54s
+INFO: 7 processes: 2 internal, 5 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully

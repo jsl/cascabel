@@ -1,0 +1,31 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+Analyzing: target //crypto:cascabel_crypto (1 packages loaded, 0 targets configured)
+Analyzing: target //crypto:cascabel_crypto (1 packages loaded, 0 targets configured)
+
+INFO: Analyzed target //crypto:cascabel_crypto (1 packages loaded, 19 targets configured).
+[7 / 9] Checking the theorem of //crypto:cascabel_crypto; 1s processwrapper-sandbox
+ERROR: /workspace/mod/crypto/BUILD.bazel:8:15: Checking the theorem of //crypto:cascabel_crypto failed: (Exit 1): rattle failed: error executing RattleTheorem command (from _library rule target //crypto:cascabel_crypto) bazel-out/k8-fastbuild/bin/external/rattle+/rattle theorem --crate-name cascabel_crypto --output bazel-out/k8-fastbuild/bin/crypto/cascabel_crypto.theorem --threads 12 --logic-hashes ... (remaining 115 arguments skipped)
+
+Use --sandbox_debug to see verbose messages from the sandbox and retain the sandbox build root for debugging
+error: as printed, the two types differ only where one has `(known.args.counter + known.loop-b.b)` (expected), right after `known.block-ks.result ≡ block known.args.key.now`
+   --> crypto/proofs/Answers.antt:260:93
+    |
+260 |     let bv : blk ≡ block known.args.key.now (known.args.counter + b) known.args.nonce.now = known.block-ks.ensures.value in
+    |                                                                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      and the other has `known.args.counter` (found)
+      what the two types compute to is not shown, because neither could be computed (expected: computing it took more than 200000 steps; found: computing it took more than 200000 steps)
+      expected type `known.block-ks.result ≡ block known.args.key.now (known.args.counter + known.loop-b.b) known.args.nonce.now`
+      but this has type `known.block-ks.result ≡ block known.args.key.now known.args.counter known.args.nonce.now`
+      compared part by part, the two types first differ where one has `known.args.counter + known.loop-b.b` (expected) and the other has `known.args.counter` (found)
+
+found 1 error
+INFO: Found 1 target...
+Target //crypto:cascabel_crypto failed to build
+Use --verbose_failures to see the command lines of failed build steps.
+INFO: Elapsed time: 9.383s, Critical Path: 9.29s
+INFO: 8 processes: 2 internal, 6 processwrapper-sandbox.
+ERROR: Build did NOT complete successfully
+FAILED: 
+INFO: Build Event Protocol files produced successfully.
