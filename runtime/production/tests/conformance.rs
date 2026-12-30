@@ -357,6 +357,10 @@ struct LiveApp {
     slow_started: AtomicBool,
     slow_release: AtomicBool,
     hits: AtomicUsize,
+    commit_release: AtomicBool,
+    commit_runs: AtomicUsize,
+    commit_writes: AtomicUsize,
+    commit_done: AtomicUsize,
     journal: String,
 }
 
@@ -366,7 +370,10 @@ fn slow_handler(_: &Cx, app: &LiveApp) -> Result<Response, Error> {
     Ok(Response::new(200).body(b"slow-done".to_vec()))
 }
 
-fn commit_handler(cx: &Cx, app: &mut LiveApp) -> Result<Response, Error> {
+/// The first commit writes the journal and then stays in the handler until the test releases it,
+/// so its client always gets the deadline's 504, however long the disk takes.
+fn commit_handler(cx: &Cx, app: &LiveApp) -> Result<Response, Error> {
+    app.commit_runs.fetch_add(1, Ordering::SeqCst);
     if cx.header("Idempotency-Key") != Some("k1") {
         return Ok(Response::new(400));
     }
@@ -379,7 +386,9 @@ fn commit_handler(cx: &Cx, app: &mut LiveApp) -> Result<Response, Error> {
     f.write_all(&cx.request().body).unwrap();
     f.sync_all().unwrap();
     std::fs::rename(&tmp, &app.journal).unwrap();
-    thread::sleep(Duration::from_millis(280));
+    app.commit_writes.fetch_add(1, Ordering::SeqCst);
+    let _ = wait_until(|| app.commit_release.load(Ordering::SeqCst), 10_000);
+    app.commit_done.fetch_add(1, Ordering::SeqCst);
     Ok(Response::new(201).body(cx.request().body.clone()))
 }
 
@@ -402,7 +411,7 @@ fn test_live_loopback_and_drain(r: &mut Runner, scratch: &str) {
     cfg.max_stream_subscribers = 2;
     cfg.handshake_timeout_ms = 500;
     cfg.read_timeout_ms = 1500;
-    cfg.handler_timeout_ms = 180;
+    cfg.handler_timeout_ms = 1000;
     cfg.drain_grace_ms = 1500;
     let plan = ProductionPlan::validate(cfg).unwrap();
 
@@ -417,6 +426,10 @@ fn test_live_loopback_and_drain(r: &mut Runner, scratch: &str) {
         slow_started: AtomicBool::new(false),
         slow_release: AtomicBool::new(false),
         hits: AtomicUsize::new(0),
+        commit_release: AtomicBool::new(false),
+        commit_runs: AtomicUsize::new(0),
+        commit_writes: AtomicUsize::new(0),
+        commit_done: AtomicUsize::new(0),
         journal: journal.clone(),
     });
     let state_ref = state.clone();
@@ -432,16 +445,7 @@ fn test_live_loopback_and_drain(r: &mut Runner, scratch: &str) {
             Ok(Response::new(200).body(cx.request().body.clone()))
         })
         .public_post("/hold", |cx, app| slow_handler(cx, app))
-        .public_post("/commit", |cx, app| {
-            // Mutate durable journal safely through interior file protocol.
-            let mut inner = LiveApp {
-                slow_started: AtomicBool::new(false),
-                slow_release: AtomicBool::new(false),
-                hits: AtomicUsize::new(0),
-                journal: app.journal.clone(),
-            };
-            commit_handler(cx, &mut inner)
-        })
+        .public_post("/commit", |cx, app| commit_handler(cx, app))
         .build()
         .unwrap();
 
@@ -550,13 +554,29 @@ fn test_live_loopback_and_drain(r: &mut Runner, scratch: &str) {
     );
 
     // 5. Running write timeout (504) & idempotent replay safety (Guarantees #4 & #5)
+    let commit_start = Instant::now();
     let (st, _, _) = http_post(port, "/commit", &[("Idempotency-Key", "k1")], b"alpha");
+    let commit_ms = commit_start.elapsed().as_millis() as u64;
     r.check("slow commit timed out client side -> 504", st == 504);
-    thread::sleep(Duration::from_millis(160));
+    // The handler is held, so the status alone would accept any deadline: check the time as well.
+    println!("  504 after {} ms (handler_timeout_ms is 1000)", commit_ms);
+    r.check("504 comes at handler_timeout_ms", (1000..1100).contains(&commit_ms));
+    // The one worker is busy until the timed-out handler returns. A request sent before that waits
+    // in the queue and can reach its own deadline, so wait for the handler, not for a time.
+    state.commit_release.store(true, Ordering::SeqCst);
+    r.check(
+        "timed-out commit still finishes",
+        wait_until(|| state.commit_done.load(Ordering::SeqCst) == 1, 10_000),
+    );
     let (st, _, body) = http_post(port, "/commit", &[("Idempotency-Key", "k1")], b"alpha");
     r.check("idempotent replay returns 200 alpha", st == 200 && body == b"alpha");
     let (st, _, _) = http_post(port, "/commit", &[("Idempotency-Key", "k1")], b"beta");
     r.check("conflicting idempotent body returns 409", st == 409);
+    r.check(
+        "three commit requests: three handler runs, one write",
+        state.commit_runs.load(Ordering::SeqCst) == 3
+            && state.commit_writes.load(Ordering::SeqCst) == 1,
+    );
 
     // 6. Graceful drain: /readyz flips 503 immediately while in-flight finishes, exits < drain_grace_ms
     state.slow_started.store(false, Ordering::SeqCst);
