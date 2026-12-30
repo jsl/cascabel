@@ -28,6 +28,13 @@ hex-take (x ∷ rest) ys =
     let k : 2 * length (x ∷ rest) ≡ suc (suc (2 * length rest)) = omega in
     grind (r, k)
 
+pub hex-drop : (xs ys : List ℕ) → drop (2 * length xs) (hex (xs ++ ys)) ≡ hex ys
+hex-drop [] ys = refl
+hex-drop (x ∷ rest) ys =
+    let r = hex-drop rest ys in
+    let k : 2 * length (x ∷ rest) ≡ suc (suc (2 * length rest)) = omega in
+    grind (r, k)
+
 -- A prefix of hex is the hex of a prefix (for any `m`, also past the end).
 pub hex-take-split : (xs : List ℕ) (m : ℕ) → take (2 * m) (hex xs) ≡ hex (take m xs)
 hex-take-split [] m = grind

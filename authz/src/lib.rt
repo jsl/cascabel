@@ -348,6 +348,7 @@ pub const TAG_LEN: usize = 32;
 pub fn seal(key: &Hmac, payload: &[u8]) -> Vec<u8>
     ensures size { length result ≡ 2 * (length payload.now + 32) }
     ensures prefix { take (2 * length payload.now) result ≡ specs.hex payload.now }
+    ensures tag { drop (2 * length payload.now) result ≡ specs.hex (specs.hmac_tag_states key.now.inner key.now.outer payload.now) }
 {
     let tag = key.tag(payload);
     let mut all: Vec<u8> = Vec::new();
@@ -644,6 +645,7 @@ pub fn issue_session(key: &Hmac, nonce: &[u8], principal: u64, account: u64, rol
     requires { length nonce.now ≡ 16 }
     ensures size { length result ≡ 148 }
     ensures prefix { take 84 result ≡ specs.hex (specs.session_bytes nonce.now principal account role expires) }
+    ensures tag { drop 84 result ≡ specs.hex (specs.hmac_tag_states key.now.inner key.now.outer (specs.session_bytes nonce.now principal account role expires)) }
 {
     let payload = session_payload(nonce, principal, account, role, expires);
     seal(key, payload.as_slice())
