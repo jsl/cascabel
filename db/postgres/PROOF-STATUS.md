@@ -42,10 +42,34 @@ statement builders end without a panic. Tested only (`tests/row_change.rs`): the
 catalog check of the table in the shell, that the shell folds `still_exact` over all changes and rolls
 back, and the outcomes. Trusted: the catalog and the number of rows that PostgreSQL reports.
 
-## Session reset between two uses (2026-12-28)
+## Session reset between two uses (2026-12-30)
 
-Nothing is proved. `pool_policy::session_reset_disposition` has no contract. Tested only: the decision over
-all its inputs; wrong, missing or late confirmations of parts of the reset, not of every combination, with a
+**Proved** is the decision, for every input (`bazel build //db/postgres:db_postgres_wire`, Rattle `3237c149`,
+0 axioms, 0 holes):
+
+- `pool_policy::session_reset_disposition` is `Reuse` exactly when the shell reports that every command of the reset
+  was confirmed, that the session's own settings and current user were reported as at opening, that the connection
+  has not failed, and status `'I'`. It is `Discard` exactly when at least one of these is missing.
+- `pool_policy::clean_session` gives a `CleanSession` in exactly the first case. The verified build refuses a
+  `CleanSession` that holds any other values, also inside this crate.
+
+The four inputs are what `PgConn::clear_session` reports. Nothing proves that a report is true, that the reset was
+sent, or that a session is clean: that part is tested or trusted, below.
+
+**Enforced by types:** each entry of the pool's idle list holds a `CleanSession`, or is marked as never leased. The one
+place that uses the mark is a session that finished opening after its caller's deadline. The type does not stop an
+edit of `pool.rs` that sets the mark for a used session, that calls `clean_session` with constants instead of a
+report, or that keeps the evidence of an earlier reset. The self-check refuses these when they take the place of the reset, with a fake server that counts
+the resets ("one reset for each return"); the first two are in `planted-selfcheck.json`, the third was tried by hand.
+Nor does the proof stop code inside the wire crate that makes a `CleanSession` of the four good constants. A
+`CleanSession` does not say which session it is for; `pool.rs` keeps the two together. The workers of `db_runtime`'s
+`Db` have their own pool: they go through the same decision (`Connection::reset_session`) but get no evidence.
+
+**Refused by the proof** (`planted.json`, `tools/agent/check db/postgres --planted`): a decision that accepts an
+unconfirmed reset, a decision that does not need the settings, and a `clean_session` that gives a `CleanSession`
+where the decision is `Discard`.
+
+**Tested only:** wrong, missing or late confirmations of parts of the reset, not of every combination, with a
 fake server (`tests/pool_checks.rs`); that the limit of a reset does not stay on a session that then sits idle
 for longer, and that the pool's lock is free during a reset (the same file); and the state that a trigger or a view leaves
 in a session, live (`tests/session_reset.rs`). Not tested: that `Wire::bounded` gives the socket its ordinary
@@ -204,6 +228,7 @@ passes with them.
 | Plaintext to a remote host can only be switched on by `dangerously_plaintext()` | `PgConfig` private fields | `forge_config.rs` |
 | A migration applies only a plan that `preview` computed (the SQL cannot be edited between) | `PgPlan` private fields | none (no demo yet) |
 | TLS roots come only from PEM the caller gives; `cascabel_tls::connect` always verifies | `PgTlsRoots` private config; no verifier switch exists | none |
+| A used session waits in `PgPool` for its next use only with the evidence of a confirmed reset (its limits: "Session reset between two uses") | `CleanSession` private fields; only `clean_session` makes one | `forge_clean_session.rs` |
 | `PgTlsRoots` is the only TLS layer: an application cannot configure one that skips verification. The plain build has no TLS layer at all | `PgTls`/`PgStream` are `pub(crate)`; `with_tls` takes a `PgTlsRoots` and exists only in the TLS build (`lib_tls.rs`; `build-tls.sh` refuses module lists that differ from `lib.rs`) | `foreign_tls_layer.rs` |
 | No code path in `db_postgres` runs a plan's probes or statements after a refused drift check or backup verification | `run_plan` needs a `BackupVerified`; only `verify_backup` (which consumes the `NoDrift` that only `drift_verdict` makes) creates one; private fields | `forge_backup_verified.rs` |
 
@@ -212,7 +237,7 @@ The last two rows constrain how code is put together, not what it does. Someone 
 step without the evidence, and ignoring a refusing verdict; they do not rule out deleting
 that structure.
 
-Run: `tools/agent/check db/postgres --fast` (step `broken`: 7 of 7 refused with the expected
+Run: `tools/agent/check db/postgres --fast` (step `broken`: 8 of 8 refused with the expected
 error), also part of `db/postgres/check-with-rattle.sh`.
 
 ## Tested
@@ -418,8 +443,8 @@ defence-in-depth refusal above.
 
 ## Drafted (written, never checked)
 
-- No prover `planted.json` (verified-build mutants) exists yet: the planted bugs above are
-  refused by the self-checks, not by the verified build.
+- The prover's `planted.json` has 3 entries, all about the reset decision ("Session reset between
+  two uses"); the planted bugs above are refused by the self-checks, not by the verified build.
 - The Rust-dialect shell (`db_postgres`, both builds) has no verified build; its
   `#[total]` markers, where present, are unchecked.
 - The TLS sealing rests on `lib_tls.rs` declaring the same modules as `lib.rs`. `build-tls.sh`
@@ -440,7 +465,7 @@ defence-in-depth refusal above.
 
 1. Contracts that state the translation table (`translate`) and the frame grammar
    (`split`/`decode_*`) against specs, then the planted bugs above as verified-build mutants
-   (a prover `planted.json`).
+   (more entries in `planted.json`).
 2. A peer-certificate accessor in `tls/ffi` and `tls/rust` (not this folder), then
    `SCRAM-SHA-256-PLUS` with `tls-server-end-point`.
 

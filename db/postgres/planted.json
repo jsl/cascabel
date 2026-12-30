@@ -1,0 +1,5 @@
+[
+  {"name": "accept an unconfirmed reset", "file": "src/pool_policy.rt", "old": "    if commands_confirmed && settings_confirmed && !broken && wire_status == STATUS_IDLE {", "new": "    if settings_confirmed && !broken && wire_status == STATUS_IDLE {", "refused_by": "pool_policy-session_reset_disposition"},
+  {"name": "reset without restoring settings", "file": "src/pool_policy.rt", "old": "    if commands_confirmed && settings_confirmed && !broken && wire_status == STATUS_IDLE {", "new": "    if commands_confirmed && !broken && wire_status == STATUS_IDLE {", "refused_by": "pool_policy-session_reset_disposition"},
+  {"name": "evidence of a clean session without the decision", "file": "src/pool_policy.rt", "old": "        _ => None,\n    }\n}\n\n/// Disposition after attempting `COMMIT`.", "new": "        _ => Some(CleanSession { commands_confirmed, settings_confirmed, wire_status, broken }),\n    }\n}\n\n/// Disposition after attempting `COMMIT`.", "refused_by": "pool_policy-clean_session"}
+]

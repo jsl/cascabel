@@ -11,7 +11,9 @@
 //!   session still inside a transaction or not at `ReadyForQuery` `'I'`; returns `Reuse` if and
 //!   only if all seven cleanliness and eligibility guards hold.
 //! - `session_reset_disposition`: whether a session may serve its next user after the reset between two
-//!   uses. No contract yet (tested only, `tests/pool_checks.rs`).
+//!   uses: `Reuse` iff the shell reports all of it confirmed, otherwise `Discard`.
+//! - `clean_session`: the same decision as evidence. `CleanSession` is what `PgPool` needs to put a used
+//!   session on its idle list, and only this function makes one.
 //! - `commit_error_disposition`: returns `Reuse` iff `COMMIT` completed with no error, valid
 //!   `COMMIT` command tag, healthy wire, and `ReadyForQuery` `'I'`; any error or ambiguity ALWAYS
 //!   yields `Discard` (never `Reuse`, never `RollbackThenRecheck`, zero auto-retry).
@@ -115,6 +117,10 @@ pub fn reuse_disposition(
 ///   exactly their own command tag and an idle `ReadyForQuery`.
 /// - `settings_confirmed`: every setting made when the session was opened was made again, and the server
 ///   reported the same values, and the same current user, as then.
+/// - `wire_status` and `broken`: the last `ReadyForQuery` status, and whether the connection has failed.
+///
+/// All four are what the shell reports (`PgConn::clear_session`). The contract is about the decision only:
+/// it does not prove that a report is true, or that `DISCARD ALL` clears what PostgreSQL documents.
 #[total]
 pub fn session_reset_disposition(
     commands_confirmed: bool,
@@ -122,11 +128,64 @@ pub fn session_reset_disposition(
     wire_status: u8,
     broken: bool,
 ) -> ReuseAction
+    ensures reuse {
+        result ≡ types.pool_policy-ReuseAction.Reuse ↔
+            (commands_confirmed ≡ true) × (settings_confirmed ≡ true)
+            × (broken ≡ false) × (wire_status ≡ 73)
+    }
+    ensures discard {
+        result ≡ types.pool_policy-ReuseAction.Discard ↔
+            (commands_confirmed ≡ false) ⊎ (settings_confirmed ≡ false)
+            ⊎ (broken ≡ true) ⊎ (specs.is_idle_status wire_status ≡ false)
+    }
 {
     if commands_confirmed && settings_confirmed && !broken && wire_status == STATUS_IDLE {
         ReuseAction::Reuse
     } else {
         ReuseAction::Discard
+    }
+}
+
+/// Evidence that `session_reset_disposition` allowed the next use of a session. The fields are private and
+/// `clean_session` is the only function that makes one, so nothing outside this crate can
+/// (`broken/forge_clean_session.rs`); the ghost field makes the verified build refuse one made in this crate
+/// with any other values. Neither `Clone` nor `Copy`: one call gives one value. It does not name the
+/// session that was reset, or show that the report was a real one; both are up to the shell.
+#[derive(Drop)]
+pub struct CleanSession {
+    commands_confirmed: bool,
+    settings_confirmed: bool,
+    wire_status: u8,
+    broken: bool,
+    ghost checked: {
+        (commands_confirmed ≡ true) × (settings_confirmed ≡ true)
+        × (broken ≡ false) × (wire_status ≡ 73)
+    },
+}
+
+/// The decision of `session_reset_disposition`, with the evidence: `Some` for `Reuse`, `None` for `Discard`.
+/// The inputs are the same reports of the shell, and are not proved true here either.
+#[total]
+pub fn clean_session(
+    commands_confirmed: bool,
+    settings_confirmed: bool,
+    wire_status: u8,
+    broken: bool,
+) -> Option<CleanSession>
+    ensures refused {
+        result ≡ None ↔
+            (commands_confirmed ≡ false) ⊎ (settings_confirmed ≡ false)
+            ⊎ (broken ≡ true) ⊎ (specs.is_idle_status wire_status ≡ false)
+    }
+    ensures evidence {
+        (c : types.pool_policy-CleanSession) → result ≡ Some c →
+            (c.commands_confirmed ≡ commands_confirmed) × (c.settings_confirmed ≡ settings_confirmed)
+            × (c.broken ≡ broken) × (c.wire_status ≡ wire_status)
+    }
+{
+    match session_reset_disposition(commands_confirmed, settings_confirmed, wire_status, broken) {
+        ReuseAction::Reuse => Some(CleanSession { commands_confirmed, settings_confirmed, wire_status, broken }),
+        _ => None,
     }
 }
 

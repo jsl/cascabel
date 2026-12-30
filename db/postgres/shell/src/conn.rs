@@ -36,7 +36,7 @@ use db_postgres_wire::pgddl::{
     SCHEMA_PRESENT_SQL,
 };
 use db_postgres_wire::pool_policy::{
-    self, CommitOutcome, CommitPhase, CommitReply, ReuseAction,
+    self, CleanSession, CommitOutcome, CommitPhase, CommitReply, ReuseAction,
 };
 use db_postgres_wire::sql::{select_text, translate};
 use db_postgres_wire::value::{param_type, OID_INT8, OID_TEXT};
@@ -585,9 +585,9 @@ impl PgConn {
     /// that removes it. Other state stays too: USAGE.md, "What the reset leaves", which is not complete.
     ///
     /// One write and one round trip, within `RESET_TIMEOUT` and before `by`. The server must confirm each part
-    /// (`pool_policy::session_reset_disposition`). Otherwise the connection is closed, so no pool can
-    /// use it again.
-    pub(crate) fn clear_session(&mut self, by: Option<std::time::Instant>) -> Result<(), DbError> {
+    /// (`pool_policy::clean_session`, whose evidence is the answer). Otherwise the connection is closed, so
+    /// no pool can use it again.
+    pub(crate) fn clear_session(&mut self, by: Option<std::time::Instant>) -> Result<CleanSession, DbError> {
         let commands: &[&str] =
             if self.tx.is_some() || self.wire.status != b'I' { &[ROLLBACK, DISCARD_ALL] } else { &[DISCARD_ALL] };
         self.tx = None;
@@ -598,14 +598,14 @@ impl PgConn {
                 Ok((confirmed, outs)) => (confirmed, same_settings(&self.reported, &outs)),
                 Err(_) => (false, false),
             };
-        match pool_policy::session_reset_disposition(
+        match pool_policy::clean_session(
             commands_confirmed,
             settings_confirmed,
             self.wire.status,
             self.wire.is_broken(),
         ) {
-            ReuseAction::Reuse => Ok(()),
-            _ => {
+            Some(clean) => Ok(clean),
+            None => {
                 self.tainted = true;
                 self.wire.close();
                 Err(DbError::Io("the session could not be reset for its next use; closed".to_string()))
@@ -979,7 +979,7 @@ impl Connection for PgConn {
     }
 
     fn reset_session(&mut self) -> Result<(), DbError> {
-        self.clear_session(None)
+        self.clear_session(None).map(|_| ())
     }
 }
 
