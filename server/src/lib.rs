@@ -29,6 +29,7 @@ pub mod content;
 pub mod cx;
 pub mod error;
 pub mod client_ip;
+mod closing;
 pub mod csrf;
 pub mod flashes;
 pub mod gate;

@@ -402,6 +402,10 @@ impl TlsStream {
 
     /// Sends close_notify and shuts the socket for writing.
     pub fn close(mut self) -> Result<(), TlsError> {
+        self.end()
+    }
+
+    fn end(&mut self) -> Result<(), TlsError> {
         self.closed = true;
         self.phase = pure::phase_on_close(self.phase);
         ffi::session_close(&mut self.wire.session);
@@ -502,6 +506,15 @@ impl Transport for TlsStream {
 
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.wire.tcp.set_write_timeout(timeout)
+    }
+
+    /// close_notify, then the end of the TCP stream. The server discards the client's later
+    /// records without decrypting them.
+    fn end_reply(&mut self) -> Option<&TcpStream> {
+        match self.end() {
+            Ok(()) => Some(&self.wire.tcp),
+            Err(_) => None,
+        }
     }
 }
 

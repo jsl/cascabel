@@ -139,13 +139,19 @@ close_notify), not linear. A linear "must close" type would have to be declared 
 around the socket. We did not do that.
 
 **The server change** is minimal ([server/src/server.rs](../server/src/server.rs)). A `Transport`
-trait (`Read + Write` and the two timeouts) is implemented for `TcpStream`.
+trait (`Read + Write`, the two timeouts and `end_reply`) is implemented for `TcpStream`.
 `serve_with(listener, router, state, wrap)` runs `wrap` on each accepted socket on that
 connection's thread. Plain `serve` continues to run the Linux `epoll` reactor (`crate::reactor`).
 `handle_connection`, `ws::run` and `sse::run` are now generic over `Transport`. WebSockets and
 SSE over TLS therefore type-check, but are **not tested** yet. `serve_https` also calls
 `router.enable_tls_hsts()`, so HTTPS responses emit `Strict-Transport-Security: max-age=63072000; includeSubDomains`
 by default unless `SecureBuilder::dangerously_disable_hsts()` was chosen.
+
+After a reply the server calls `Transport::end_reply`. `TlsStream` sends close_notify, shuts down
+the socket for writing and lends the socket. The server reads and discards the client's later
+records, without decrypting them, within the limits in
+[server/USAGE.md](../server/USAGE.md#how-a-connection-ends). A `Transport` without its own
+`end_reply` is dropped at once.
 
 ## Proved, tested, trusted
 
@@ -228,6 +234,8 @@ unrelated CA):
   - A 4 MiB body matches its sha256.
   - 40 concurrent clients all succeed, and 8 concurrent 4 MiB bodies all arrive intact.
   - POST then GET shows the new note.
+  - Added on 2026-12-29: a client that still sends gets its reply whole, and close_notify
+    ends it (`server/scripts/close_after_reply.py --tls`, 14 checks).
   - The `cascabel_tls` client: verified TLS 1.3 with a 200, 4,194,311 body bytes, a wrong
     hostname refused (`error 21`), and an untrusted CA refused (`error 20`).
 - **Regressions:**
