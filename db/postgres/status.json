@@ -5,7 +5,8 @@
   "db_postgres"
  ],
  "proved": [
-  "db_postgres_wire: bazel build //db/postgres:db_postgres_wire passed on 2026-12-19, run by the author on the tree that adds drift_verdict, verify_backup and backup_counts_text (every function total: termination, no overflow, in-bounds indexing, callee requires; the ensures of push_u32, push_u16, push_all, push_cstr, ssl_answer, split, be64, pg_name_ok). Recorded by hand: check-with-rattle.sh does not run Bazel, so this line is not rewritten by a run."
+  "db_postgres_wire: bazel build //db/postgres:db_postgres_wire passed on 2026-12-19, run by the author on the tree that adds drift_verdict, verify_backup and backup_counts_text (every function total: termination, no overflow, in-bounds indexing, callee requires; the ensures of push_u32, push_u16, push_all, push_cstr, ssl_answer, split, be64, pg_name_ok). Recorded by hand: check-with-rattle.sh does not run Bazel, so this line is not rewritten by a run.",
+  "db_postgres_wire: pool_policy::session_reset_disposition is Reuse exactly when the shell reports a confirmed reset with the session's settings restored, otherwise Discard; pool_policy::clean_session gives a CleanSession in exactly that case (bazel build //db/postgres:db_postgres_wire, 2026-12-30; planted.json: 3 of 3 refused by the proof). That the shell's report is true is tested, not proved."
  ],
  "open": [
   "db_postgres_wire: the translation table, frame grammar, DDL texts and evolve SQL have no contract (tested only)",
@@ -21,10 +22,10 @@
   "offline_checks": 1752,
   "live_suites_ran": true,
   "tls_checks": 18,
-  "must_not_compile": 7,
-  "planted_bugs_refused_by_self_check": 73,
+  "must_not_compile": 8,
+  "planted_bugs_refused_by_self_check": 74,
   "planted_bugs_skipped": 0,
-  "planted_bugs_total": 73
+  "planted_bugs_total": 74
  },
  "axioms": [],
  "unproved_modules": [],
@@ -39,8 +40,9 @@
   "TLS (TLS build only): SSLRequest, no downgrade, verified roots and server name (fake servers doing real handshakes; the recorded run had no live PostgreSQL with TLS)",
   "evolve executor on identity columns: refusals, probes, drift and backup verdicts (pure, offline), the one-row backup count text, Integrity at the call site, rebuild SQL keeping ids and the sequence position (offline texts and live)"
  ],
- "tested_run": "2026-12-29: one check-with-rattle.sh run; live suites ran; TLS check ran (18 checks); planted bugs: 73 refused, 0 skipped, of 73",
+ "tested_run": "2026-12-29: one check-with-rattle.sh run; live suites ran; TLS check ran (18 checks). On 2026-12-30, in runs of their own: tools/agent/check --fast (must_not_compile: 8 demos); scripts/planted.sh with the live server and the TLS build (planted bugs: 74 refused, 0 skipped, of 74)",
  "enforced_by_types": [
+  "db_postgres: the idle list of PgPool takes a used session only with a CleanSession, which only pool_policy::clean_session makes (broken/forge_clean_session.rs); a session that no lease has had is marked as such by the shell; what this does not stop: PROOF-STATUS.md, \"Session reset between two uses\"",
   "db_postgres: the TLS seam (PgTls, PgStream) is crate-private: the plain build has no TLS layer, the TLS build only PgTlsRoots (broken/foreign_tls_layer.rs)",
   "evolve: the plan's probes and statements run only through run_plan, which needs a BackupVerified; only verify_backup (which needs the drift verdict's NoDrift) makes one (broken/forge_backup_verified.rs)",
   "no interface takes SQL text; SCRAM verifier and PgConfig cannot be forged; the password is not printable (broken/*.rs)"

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use db_postgres_wire::pool_policy::{
     acquire_disposition, commit_error_disposition, commit_outcome_requires_reconciliation,
     commit_outcome_reuse, is_idle_clean, post_open_disposition, reuse_disposition, AcquireAction,
-    CommitOutcome, PostOpenAction, ReuseAction,
+    CleanSession, CommitOutcome, PostOpenAction, ReuseAction,
 };
 use db_query::{Connection, DbError, OpenMode, TxMode};
 use db_schema::Value;
@@ -196,9 +196,19 @@ impl PgPoolMetrics {
     }
 }
 
+/// Why a session may wait for its next use. A lease does not keep it, so a session that was handed out
+/// needs a new reset to come back.
+enum Ready {
+    /// Opened too late for the caller that asked for it: no lease has had it, so there is nothing to reset.
+    NeverLeased,
+    /// Its last use was followed by a reset that the server confirmed.
+    Reset(CleanSession),
+}
+
 struct IdleConn {
     conn: PgConn,
     idle_since: Instant,
+    ready: Ready,
 }
 
 struct SubPoolState {
@@ -345,9 +355,11 @@ impl PoolInner {
             conn.mode() == sub.mode,
             sub.max_idle > Duration::ZERO,
         );
-        if pre != ReuseAction::Discard {
-            let _ = conn.clear_session(reset_by);
-        }
+        let ready = if pre != ReuseAction::Discard {
+            conn.clear_session(reset_by).ok().map(Ready::Reset)
+        } else {
+            None
+        };
         let discard = {
             let mut state = lock_unpoisoned(&sub.state);
             state.active -= 1;
@@ -360,14 +372,17 @@ impl PoolInner {
                 conn.mode() == sub.mode,
                 sub.max_idle > Duration::ZERO,
             );
-            if action == ReuseAction::Reuse {
-                state.idle.push(IdleConn { conn, idle_since: Instant::now() });
-                sub.cv.notify_one();
-                None
-            } else {
-                state.discards = state.discards.saturating_add(1);
-                sub.cv.notify_one();
-                Some(conn)
+            match ready {
+                Some(ready) if action == ReuseAction::Reuse => {
+                    state.idle.push(IdleConn { conn, idle_since: Instant::now(), ready });
+                    sub.cv.notify_one();
+                    None
+                }
+                _ => {
+                    state.discards = state.discards.saturating_add(1);
+                    sub.cv.notify_one();
+                    Some(conn)
+                }
             }
         };
         // Send Terminate outside the mutex.
@@ -530,7 +545,7 @@ fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<
 
 enum Slot {
     Reused(PgConn),
-    ValidateIdle(PgConn),
+    ValidateIdle(PgConn, Ready),
     NeedOpen,
 }
 
@@ -715,7 +730,7 @@ impl PgPool {
                     // Prefer the most recently used clean, non-expired idle session.
                     // When opt-in checkout validation has hit its probe cap, stop inspecting
                     // idle sessions to prevent unbounded probe storms and fall through to OpenNew.
-                    let mut found: Option<PgConn> = None;
+                    let mut found: Option<(PgConn, Ready)> = None;
                     if !(validate && probes_done >= max_probes) {
                         while let Some(entry) = state.idle.pop() {
                             let fresh = sub.max_idle > Duration::ZERO
@@ -730,7 +745,7 @@ impl PgPool {
                                 fresh,
                             ) == ReuseAction::Reuse
                             {
-                                found = Some(entry.conn);
+                                found = Some((entry.conn, entry.ready));
                                 break;
                             }
                             state.discards = state.discards.saturating_add(1);
@@ -750,7 +765,7 @@ impl PgPool {
                         sub.max_waiters as u64,
                     ) {
                         AcquireAction::ReturnClosed => {
-                            if let Some(conn) = found {
+                            if let Some((conn, _)) = found {
                                 to_drop.push(conn);
                             }
                             finish_wait(&mut state, &mut wait_started, now);
@@ -758,8 +773,8 @@ impl PgPool {
                             break Err(DbError::Closed);
                         }
                         AcquireAction::ReturnTimeout => {
-                            if let Some(conn) = found {
-                                state.idle.push(IdleConn { conn, idle_since: now });
+                            if let Some((conn, ready)) = found {
+                                state.idle.push(IdleConn { conn, idle_since: now, ready });
                             }
                             finish_wait(&mut state, &mut wait_started, now);
                             state.timeouts_queue = state.timeouts_queue.saturating_add(1);
@@ -769,11 +784,11 @@ impl PgPool {
                             break Err(DbError::Timeout);
                         }
                         AcquireAction::TakeIdle => {
-                            let conn = found.expect("TakeIdle requires a clean idle connection");
+                            let (conn, ready) = found.expect("TakeIdle requires a clean idle connection");
                             finish_wait(&mut state, &mut wait_started, now);
                             state.active += 1;
                             if validate {
-                                break Ok(Slot::ValidateIdle(conn));
+                                break Ok(Slot::ValidateIdle(conn, ready));
                             } else {
                                 state.reuses = state.reuses.saturating_add(1);
                                 state.wake_idle_hit = state.wake_idle_hit.saturating_add(1);
@@ -838,7 +853,7 @@ impl PgPool {
                 Slot::Reused(conn) => {
                     return Ok((PgLease { inner, mode, conn: Some(conn), reset_by: None }, false));
                 }
-                Slot::ValidateIdle(mut conn) => {
+                Slot::ValidateIdle(mut conn, ready) => {
                     let mut retry = false;
                     let outcome: Result<Option<PgConn>, DbError> = {
                         let sub = inner.sub(mode);
@@ -871,7 +886,7 @@ impl PgPool {
                                         state.wait_timeouts = state.wait_timeouts.saturating_add(1);
                                         state.wake_timed_out = state.wake_timed_out.saturating_add(1);
                                         if sub.max_idle > Duration::ZERO && conn.is_idle_clean() {
-                                            state.idle.push(IdleConn { conn, idle_since: now });
+                                            state.idle.push(IdleConn { conn, idle_since: now, ready });
                                         } else {
                                             state.discards = state.discards.saturating_add(1);
                                             to_drop = Some(conn);
@@ -915,7 +930,7 @@ impl PgPool {
                                             && sub.max_idle > Duration::ZERO
                                             && conn.is_idle_clean()
                                         {
-                                            state.idle.push(IdleConn { conn, idle_since: now });
+                                            state.idle.push(IdleConn { conn, idle_since: now, ready });
                                         } else {
                                             state.discards = state.discards.saturating_add(1);
                                             to_drop = Some(conn);
@@ -1002,7 +1017,7 @@ impl PgPool {
                                             state.wait_timeouts = state.wait_timeouts.saturating_add(1);
                                             state.wake_timed_out = state.wake_timed_out.saturating_add(1);
                                             if conn_idle_clean && sub.max_idle > Duration::ZERO {
-                                                state.idle.push(IdleConn { conn, idle_since: Instant::now() });
+                                                state.idle.push(IdleConn { conn, idle_since: Instant::now(), ready: Ready::NeverLeased });
                                             } else {
                                                 state.discards = state.discards.saturating_add(1);
                                                 to_drop = Some(conn);

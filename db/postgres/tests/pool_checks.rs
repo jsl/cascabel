@@ -19,7 +19,7 @@ use db_postgres::{
 use db_postgres_wire::frame::{self, Auth, Split};
 use db_postgres_wire::pool_policy::{
     acquire_disposition, apply_counter_step, commit_error_disposition, is_idle_clean,
-    post_open_disposition, protocol_error_taints, reuse_disposition, session_reset_disposition, waiter_enter, waiter_leave,
+    post_open_disposition, protocol_error_taints, reuse_disposition, clean_session, session_reset_disposition, waiter_enter, waiter_leave,
     AcquireAction, CounterStep, PoolCounters, PostOpenAction, ReuseAction, STATUS_IDLE,
 };
 use db_postgres_wire::scram::client_first;
@@ -1033,6 +1033,9 @@ fn session_reset_checks(c: &mut Checks) {
             let want = if commands && settings && !broken && status == b'I' { ReuseAction::Reuse } else { ReuseAction::Discard };
             if session_reset_disposition(commands, settings, status, broken) != want {
                 c.fail(format!("session_reset_disposition({}, {}, {}, {})", commands, settings, status, broken));
+            }
+            if clean_session(commands, settings, status, broken).is_some() != (want == ReuseAction::Reuse) {
+                c.fail(format!("clean_session({}, {}, {}, {})", commands, settings, status, broken));
             }
         }
     }
