@@ -11,6 +11,7 @@
 //!                                    ws_raw.js, ws_live.js, and load_test.js
 //!   server_check --serve-boom PORT   supervisor fault-isolation test (requires supervise feature):
 //!                                    GET /ok -> 200, GET /boom -> panics in handler
+//!   server_check --closing KIND      one entry point for scripts/close_after_reply.py
 //!   server_check --channels          prints the demo's channel keys (NAME.HASH)
 //!   server_check --duplicate-proc    registers save_lap twice: must panic
 //!   server_check --duplicate-chan    registers two channels named laps: must panic
@@ -18,6 +19,7 @@
 use cascabel::tests_calls::{demo_router_with, duplicate_channel, duplicate_procedure, hub_threads, Laps};
 use cascabel::{Cx, Error, Response, Router};
 
+mod closing;
 mod duplex;
 mod http_pool;
 mod membership;
@@ -28,6 +30,7 @@ fn main() {
         Some(mode) => mode.clone(),
         None => String::new(),
     };
+    if mode == "--closing" { closing::run(args.get(2).map(|kind| kind.as_str()).unwrap_or("")); return; }
     if mode == "--http-pool" { http_pool::run(); return; }
     if mode == "--membership" { membership::run(); return; }
     if mode == "--duplex" { duplex::run(false); return; }

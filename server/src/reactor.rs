@@ -4,7 +4,8 @@
 //! - Non-blocking `TcpListener` accepts ready sockets until `WouldBlock`.
 //! - HTTP request heads/bodies are read non-blockingly (`ReadingHead` -> `ReadingBody`),
 //!   dispatched through `Router::handle_linear` with a linear `ReplyToken`, and written
-//!   non-blockingly (`WritingClose`).
+//!   non-blockingly (`WritingClose`). Then the write side is shut down and the connection is
+//!   read on until the client closes (`ReadOn`, limits in `crate::closing`).
 //! - SSE and WebSocket connections stay registered on the same `epoll` instance; `Hub`
 //!   wakes the reactor via an `eventfd` whenever `publish_all` delivers an event.
 
@@ -22,6 +23,7 @@ use cascabel_ws::{
     CLOSE_NORMAL, CLOSE_POLICY, CLOSE_PROTOCOL, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT,
 };
 
+use crate::closing::{ReadOn, Step};
 use crate::error::Error;
 use crate::http::{self, ParsedHead, Request, Response};
 use crate::pure;
@@ -59,6 +61,8 @@ const WS_CLOSE_TIMEOUT_MS: u64 = 1000;
 const SUB_OUT_CAP: usize = 64 * 1024;
 const WS_READ_TURNS: usize = 8;
 const STREAM_FLUSH_TURNS: usize = 4;
+/// Reads of 4 KiB from one connection that is read on, before the others get their turn.
+const READ_ON_TURNS: usize = 16;
 
 fn sys_ok(answer: isize) -> std::io::Result<u32> {
     if answer < 0 {
@@ -233,6 +237,8 @@ enum Phase {
     Ws(WsConn),
     Duplex(crate::duplex::Peer),
     DuplexDrain { deadline: Instant, remaining: usize },
+    /// The reply is written and the write side is shut down.
+    ReadOn(ReadOn),
 }
 
 struct Conn {
@@ -248,7 +254,7 @@ impl Conn {
     fn wanted_interest(&self) -> u32 {
         match &self.phase {
             Phase::Duplex(peer) => if peer.writing() { EPOLLOUT } else if peer.busy() || peer.deferring_guard() { EPOLLRDHUP } else { EPOLLIN },
-            Phase::ReadingHead { .. } | Phase::DuplexDrain { .. } => EPOLLIN,
+            Phase::ReadingHead { .. } | Phase::DuplexDrain { .. } | Phase::ReadOn(_) => EPOLLIN,
             Phase::ReadingBody { continue_out, continue_pos, .. } => {
                 if *continue_pos < continue_out.len() {
                     EPOLLIN | EPOLLOUT
@@ -403,6 +409,16 @@ fn drain_ws_sub(w: &mut WsConn, now: Instant) {
     }
 }
 
+/// Everything is written: shuts down the write side and reads on, so that a late byte from the
+/// client cannot reset the connection before it has the reply. `true`: close at once.
+fn start_read_on(conn: &mut Conn, now: Instant) -> bool {
+    if conn.stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return true;
+    }
+    conn.phase = Phase::ReadOn(ReadOn::new(now));
+    false
+}
+
 /// Drives one connection forward; returns `true` when the connection must be closed.
 fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now: Instant) -> bool {
     if (ev_bits & EPOLLERR) != 0 {
@@ -417,7 +433,7 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                     return true;
                 }
             }
-            Phase::Duplex(_) | Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
+            Phase::Duplex(_) | Phase::DuplexDrain { .. } | Phase::WritingClose { .. } | Phase::ReadOn(_) => {}
             Phase::Sse(s) => {
                 if (ev_bits & EPOLLHUP) != 0 {
                     return true;
@@ -492,9 +508,29 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                 return false;
             }
             Phase::WritingClose { out, pos, .. } => match flush_buf(&mut conn.stream, out, pos) {
-                FlushStatus::Drained | FlushStatus::Closed => return true,
+                FlushStatus::Closed => return true,
                 FlushStatus::Blocked => return false,
+                FlushStatus::Drained => {
+                    if start_read_on(conn, now) {
+                        return true;
+                    }
+                }
             },
+            Phase::ReadOn(limits) => {
+                let mut turns = 0usize;
+                while turns < READ_ON_TURNS {
+                    turns += 1;
+                    if limits.left(now).is_none() {
+                        return true;
+                    }
+                    match limits.step(&conn.stream) {
+                        Step::Read => {}
+                        Step::Blocked => return false,
+                        Step::Closed => return true,
+                    }
+                }
+                return false;
+            }
             Phase::Sse(s) => {
                 drain_sse_sub(s, now);
                 if s.pos < s.out.len() {
@@ -503,7 +539,10 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                         FlushStatus::Drained => {
                             s.stalled_since = None;
                             if s.close_after_drain {
-                                return true;
+                                if start_read_on(conn, now) {
+                                    return true;
+                                }
+                                continue;
                             }
                             // Loop up to STREAM_FLUSH_TURNS times; yield via wake_fd beyond that
                             // so a fast noisy stream cannot starve other streams on the reactor.
@@ -524,7 +563,9 @@ fn drive_conn<S>(conn: &mut Conn, ev_bits: u32, app: &App<S>, conn_id: u64, now:
                         }
                     }
                 } else if s.close_after_drain {
-                    return true;
+                    if start_read_on(conn, now) {
+                        return true;
+                    }
                 } else {
                     return false;
                 }
@@ -861,6 +902,7 @@ fn tick_conn(conn: &mut Conn, now: Instant) -> bool {
         | Phase::ReadingBody { deadline, .. }
         | Phase::DuplexDrain { deadline, .. }
         | Phase::WritingClose { deadline, .. } => now >= *deadline,
+        Phase::ReadOn(limits) => limits.left(now).is_none(),
         Phase::Sse(s) => {
             if let Some(stalled) = s.stalled_since {
                 if now.duration_since(stalled) >= s.write_timeout {
@@ -987,7 +1029,9 @@ pub fn serve_until<S: Send + Sync + 'static>(
 
 /// Like `serve_until`, returning `Ok(true)` if all connections drained cleanly
 /// within `WS_CLOSE_TIMEOUT_MS`, or `Ok(false)` if the drain deadline expired
-/// with connections still open (explicit unclean drain).
+/// with connections still open (explicit unclean drain). A connection whose reply was
+/// written in full and that is only read on until the client closes counts as drained;
+/// it is closed after 0.1 s without input, and at the deadline.
 pub fn serve_until_report<S: Send + Sync + 'static>(
     listener: TcpListener, router: Router<S>, state: S, stop: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<bool> {
@@ -1095,15 +1139,26 @@ fn run_until_inner<S>(
                             w.input.clear();
                             w.out.extend_from_slice(&server_frame(OP_CLOSE, &close_payload(CLOSE_GOING_AWAY)));
                         }
-                        w.state = WsState::CloseAfterDrain;
+                        // From here on like a reply that ends the connection.
+                        let out = std::mem::take(&mut w.out);
+                        let pos = w.pos;
+                        conn.phase = Phase::WritingClose {
+                            out,
+                            pos,
+                            deadline: now + Duration::from_millis(WS_CLOSE_TIMEOUT_MS),
+                        };
                         if drive_conn(conn, 0, app, id, now) {
                             discard.push(id);
                         } else {
                             update_interest(ep_u32, id, conn);
                         }
                     }
-                    Phase::DuplexDrain { .. } | Phase::WritingClose { .. } => {}
+                    Phase::DuplexDrain { .. } | Phase::WritingClose { .. } | Phase::ReadOn(_) => {}
                     _ => discard.push(id),
+                }
+                // Also for a connection that has just begun, above.
+                if let Phase::ReadOn(limits) = &mut conn.phase {
+                    limits.stop(now);
                 }
             }
             for id in discard { close_conn(ep_u32, &mut conns, id); }
@@ -1111,10 +1166,16 @@ fn run_until_inner<S>(
         if let Some(end) = deadline {
             if conns.is_empty() { return Ok(true); }
             if now >= end {
+                // A connection that is only read on has its whole reply: nothing was cut off.
+                let unfinished = conns.values().filter(|conn| !matches!(&conn.phase, Phase::ReadOn(_))).count();
+                if unfinished == 0 {
+                    conns.clear();
+                    return Ok(true);
+                }
                 eprintln!(
                     "reactor drain: timed out after {}ms with {} connection(s) remaining; forcing close (unclean drain)",
                     WS_CLOSE_TIMEOUT_MS,
-                    conns.len()
+                    unfinished
                 );
                 conns.clear();
                 return Ok(false);
@@ -1229,6 +1290,11 @@ fn run_until_inner<S>(
             last_tick = now;
             let mut to_close: Vec<u64> = Vec::new();
             for (&id, conn) in conns.iter_mut() {
+                if deadline.is_some() {
+                    if let Phase::ReadOn(limits) = &mut conn.phase {
+                        limits.stop(now);
+                    }
+                }
                 if tick_conn(conn, now) {
                     to_close.push(id);
                 } else if drive_conn(conn, 0, app, id, now) {

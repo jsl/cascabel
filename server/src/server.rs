@@ -7,11 +7,12 @@ mod pool;
 pub use pool::{serve_http_until, serve_http_until_report, HttpPoolShutdown};
 
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::Duration;
 
+use crate::closing;
 use crate::error::Error;
 use crate::http::{self, Method, Request, Response};
 use crate::pure;
@@ -140,6 +141,17 @@ pub fn serve_supervised<S: Send + Sync + 'static>(
 pub trait Transport: Read + Write {
     fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+
+    /// Called once, after a reply that ends the connection was written in full. Sends what ends
+    /// the stream (TLS: close_notify), shuts down the socket for writing and lends the socket.
+    /// The server then reads and discards what the client still sends, within limits, before it
+    /// closes: a reset for unread bytes could destroy the reply (RFC 9112 section 9.6).
+    ///
+    /// `None`, the default, means that the transport cannot do this or that it failed. The
+    /// server then drops the connection at once.
+    fn end_reply(&mut self) -> Option<&TcpStream> {
+        None
+    }
 }
 
 impl Transport for TcpStream {
@@ -149,6 +161,13 @@ impl Transport for TcpStream {
 
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         TcpStream::set_write_timeout(self, timeout)
+    }
+
+    fn end_reply(&mut self) -> Option<&TcpStream> {
+        match self.shutdown(Shutdown::Write) {
+            Ok(()) => Some(self),
+            Err(_) => None,
+        }
     }
 }
 
@@ -165,6 +184,7 @@ pub fn format_request_log(request: &Request) -> String {
 
 /// Serves on a listener that the caller bound, passing each accepted socket through `wrap` on
 /// the connection's own thread first (a TLS handshake, say). `None` drops the connection.
+/// After the reply the thread reads on until the client closes: `Transport::end_reply`.
 pub fn serve_with<S, T, F>(listener: TcpListener, router: Router<S>, state: S, wrap: F) -> std::io::Result<()>
 where
     S: Send + Sync + 'static,
@@ -184,16 +204,22 @@ where
         let app = app.clone();
         let wrap = wrap.clone();
         thread::spawn(move || {
-            if let Some(connection) = (*wrap)(stream) {
-                handle_connection(connection, &app, Some(peer.ip()), true);
+            if let Some(mut connection) = (*wrap)(stream) {
+                if handle_connection(&mut connection, &app, Some(peer.ip()), true) {
+                    if let Some(socket) = connection.end_reply() {
+                        closing::read_on(socket);
+                    }
+                }
             }
         });
     }
 }
 
-fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<std::net::IpAddr>, allow_stream: bool) {
+/// Answers one request. `true` when everything was written, so that the connection should be
+/// closed in stages (`Transport::end_reply`); `false` when it is to be dropped.
+fn handle_connection<S, T: Transport>(stream: &mut T, app: &App<S>, peer: Option<std::net::IpAddr>, allow_stream: bool) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECONDS)));
-    let (response, head_only, line) = match read_request(&mut stream, app.router.body_limit()) {
+    let (response, head_only, line) = match read_request(stream, app.router.body_limit()) {
         Ok(mut request) => {
             request.peer = peer;
             let head_only = request.method == Method::Head;
@@ -211,24 +237,25 @@ fn handle_connection<S, T: Transport>(mut stream: T, app: &App<S>, peer: Option<
         // HEAD gets the head alone (the router never upgrades a HEAD).
         if head_only {
             let _ = stream.set_write_timeout(Some(Duration::from_secs(READ_TIMEOUT_SECONDS)));
-            let _ = stream.write_all(&response.stream_head());
-            let _ = stream.flush();
-            return;
+            return stream.write_all(&response.stream_head()).is_ok() && stream.flush().is_ok();
         }
         let websocket = match &response.stream {
             Some(events) => events.websocket.is_some(),
             None => false,
         };
         if websocket {
-            let ending = crate::ws::run(&mut stream, &response);
+            let ending = crate::ws::run(stream, &response);
             eprintln!("{} websocket ended: {:?}", line, ending);
-        } else {
-            crate::sse::run(&mut stream, &response);
+            return matches!(ending, crate::ws::Ending::Closed(_));
         }
-        return;
+        crate::sse::run(stream, &response);
+        // Not when a write failed: the subscription is then still open.
+        return match &response.stream {
+            Some(events) => events.subscription.as_ref().map(|sub| sub.is_finished()).unwrap_or(true),
+            None => false,
+        };
     }
-    let _ = stream.write_all(&response.to_bytes(head_only));
-    let _ = stream.flush();
+    stream.write_all(&response.to_bytes(head_only)).is_ok() && stream.flush().is_ok()
 }
 
 /// Reads one request: the head up to `MAX_HEAD_BYTES`, then exactly

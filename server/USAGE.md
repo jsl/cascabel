@@ -580,6 +580,36 @@ the registered route pattern template (for example `Some("/items/{id}")`),
 without raw path segments, query text, or identifiers. It returns `None` for
 hand-built `Cx` values and is never populated for unmatched paths (`404`/`405`).
 
+### How a connection ends
+
+Every HTTP reply ends its connection. After the last byte the server shuts
+down its write side, so the client sees the end of the reply at once. It then
+reads and discards what the client still sends, and closes when the client
+closes. It does not close at once, because the kernel answers bytes for a
+closed socket with a reset, and a reset can destroy a reply that the client
+has not read, such as the `413` for a large upload (RFC 9112 section 9.6).
+Requests behind such a reply are discarded, never run.
+
+The limits are constants in `server/src/closing.rs`: 10 seconds in all and 2
+seconds without input, and after a stop 1 second in all and 0.1 seconds
+without input. There is no limit of bytes. Beyond the limits the server
+closes, and a client that still sends can lose the reply as described.
+
+- It holds for `serve`, `serve_with`, `serve_https`, both HTTP pools and the
+  ends of event streams. In the reactor a stop also sends the WebSocket close
+  `1001` this way, but drops open server-sent event streams at once.
+- It does not change a duplex session, a close that a WebSocket client asked
+  for in the reactor, or the runtime dispatch listener.
+- A client that has its reply but neither closes nor sends holds its connection
+  for 2 more seconds: on a pool a worker, on `serve_with` a thread. With 4
+  workers, 200 such clients keep a pool busy for 100 seconds, and other clients
+  wait. A proxy in front that closes after the reply avoids this.
+- Your own `Transport` keeps the old behaviour, closing at once, until it
+  implements `Transport::end_reply`.
+
+`python3 server/scripts/close_after_reply.py "$OUT/server_check"` tests this
+on Linux.
+
 ### Bounded HTTP workers
 
 For plain HTTP handlers that wait on storage, call
@@ -588,7 +618,8 @@ Choose 1–64 workers and pass an initially false `AtomicBool`. Each worker
 serves one request at a time. The dispatcher waits for capacity before
 accepting, leaving excess connections in the kernel backlog. A slow
 client can occupy a slot. Reading a request and writing the final response
-each have a ten-second socket budget, including partial progress. Bound
+each have a ten-second socket budget, including partial progress. Then the
+worker reads on until the client closes ("How a connection ends"). Bound
 database and other callback waits separately. A state write lock can
 still serialize handlers across all workers.
 
@@ -599,7 +630,8 @@ connections in the backlog may be reset. A lost reply can be ambiguous.
 The flag cannot interrupt a running callback. Because `serve_http_until`
 has no grace parameter or read-wake descriptor, an idle or partially-read
 socket can hold shutdown open until the 10-second `READ_TIMEOUT_SECONDS`
-budget expires (answering `408 Request Timeout`).
+budget expires (answering `408 Request Timeout`). A socket that has its reply
+is read on for at most one more second, or 0.1 seconds without input.
 
 For bounded shutdown with an explicit drain verdict, call the additive
 `cascabel::server::serve_http_until_report(listener, router, state, workers, &stop, grace)`
@@ -612,14 +644,16 @@ in-flight handlers up to `grace` to finish, cancels writes when `grace`
 expires, and avoids blocking past `grace` on unfinished handler threads
 (detached workers clean up their sockets and exit autonomously once their
 handlers return). `drained` is `true` iff `unfinished_at_deadline == 0`
-and `cancelled_idle == 0`. For `grace == Duration::ZERO`, a quiet server
+and `cancelled_idle == 0`. A socket that has its whole reply and is only read
+on counts in `active_at_stop`, not in `unfinished_at_deadline`; it is closed
+after 0.1 seconds without input, after one second or when `grace` expires. For `grace == Duration::ZERO`, a quiet server
 returns `drained: true` while a server with idle or active sockets returns
 `drained: false` and rebinds immediately.
 
 Note on stop-time non-200 classification across servers:
 - `serve_http_until`: idle/half-sent socket at stop waits ~10 s and sends `408 Request Timeout`.
 - `serve_http_until_report`: idle/half-sent socket at stop wakes immediately and closes with EOF (`cancelled_idle >= 1`, `drained == false`).
-- `reactor::serve_until_report`: idle/half-sent HTTP read closes immediately with EOF (`drained == true`); fixed 1 s WebSocket close grace.
+- `reactor::serve_until_report`: idle/half-sent HTTP read closes immediately with EOF (`drained == true`); fixed 1 s grace for WebSocket closes, and for sockets that have their reply and are only read on (`drained == true`).
 - `runtime/dispatch::listener::serve` / `serve_bounded`: calls `dispatch.close()` immediately on stop while already-accepted connection threads may still be reading requests; those threads receive `503 Service Unavailable` from `Dispatch::submit` when `q.closing` is already true.
 
 Use this listener for ordinary HTTP only, with TLS terminated separately

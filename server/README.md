@@ -15,12 +15,14 @@ This README covers what the `cascabel` lane added for DESIGN-SERVER-CALLS.md (§
 | `src/http.rs` | **Changed:** `Response.stream: Option<Arc<EventStream>>`, `Response::stream_head()`, `Response::static_bytes_cached`, `Response::cache_control`. Reason phrases added for 409 and 503. |
 | `src/cx.rs` | `Cx::event_cursor()`, which is `"0.0"` on a hand-built `Cx`. The router sets it under the handler's lock for `Page`, `Read`, `Write`, `post_pub`, both procedure kinds and the events handshake. |
 | `src/server.rs` | `serve` delegates to `crate::reactor::run`; `start` selects `serve_supervised` when `CASCABEL_SUPERVISE=1` (under `--feature cascabel/supervise`, linked with `--image`). |
-| `src/reactor.rs` | Non-blocking Linux `epoll` reactor (`ReadingHead` -> `ReadingBody` -> `WritingClose` / `Sse` / `Ws`), `eventfd` wakeup from `Hub`, linear `ReplyToken` request dispatch, zero thread-per-connection or thread-per-subscriber. |
+| `src/reactor.rs` | Non-blocking Linux `epoll` reactor (`ReadingHead` -> `ReadingBody` -> `WritingClose` -> `ReadOn` / `Sse` / `Ws`), `eventfd` wakeup from `Hub`, linear `ReplyToken` request dispatch, zero thread-per-connection or thread-per-subscriber. |
+| `src/closing.rs` | The end of a connection: the limits within which the reactor, `serve_with` and the HTTP pools read on after a reply. |
 | `src/tests_calls.rs` | The new checks (137) and the demo app (`demo_router`) used by the live test. |
-| `check/main.rs` | The `server_check` binary: `--self-check`, `--hub-threads`, `--serve PORT [HB_MS] [MAX_SUBS]`, `--serve-boom PORT`, `--duplicate-proc`, `--duplicate-chan`. |
+| `check/main.rs` | The `server_check` binary: `--self-check`, `--hub-threads`, `--serve PORT [HB_MS] [MAX_SUBS]`, `--serve-boom PORT`, `--closing KIND`, `--duplicate-proc`, `--duplicate-chan`. |
 | `check-with-rattle.sh` | This lane's real-Rattle check. Its last line is `server check: all passed`. |
 | `scripts/build-supervised.sh` | Builds `server_boom` (`--feature cascabel/supervise`) via `imports` + `cc` + `link --unproved --image`. |
 | `scripts/load_test.js` | HTTP throughput (32 concurrent, 6,400 reqs), 100-subscriber WebSocket fan-out (`Threads=1`), and `--serve-boom` fault-isolation test. |
+| `scripts/close_after_reply.py` | Clients that still send while the reply arrives, on every entry point (`server_check --closing KIND`), and over TLS. |
 | `scripts/live-with-rattle.sh` | The live test: curl `-N`, Node `sse_client.js`, and `runtime_against_server.js`. |
 | `scripts/smoke-with-rattle.sh` | **Changed:** it accepts `HELLO=path` to skip the root `build.sh` (see "Integration" below). |
 | `stub/client_expr/` | (Removed at integration, with the `CLIENT_EXPR=stub` option: the script always builds the real `client_expr`.) |

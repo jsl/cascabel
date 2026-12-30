@@ -1,6 +1,7 @@
 //! Blocking, one-request HTTP. Keep excess connections in the kernel backlog
 //! until a worker has returned its slot. Never queue a second job for a worker.
 use super::{handle_connection, App, Transport};
+use crate::closing::{ReadOn, Step};
 use crate::router::Router;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -34,7 +35,8 @@ pub struct HttpPoolShutdown {
     pub drained: bool,
     /// Number of accepted sockets held by workers when shutdown began.
     pub active_at_stop: usize,
-    /// Number of accepted sockets still active when `grace` expired.
+    /// Number of accepted sockets still active when `grace` expired. A socket whose reply was
+    /// written in full and that is only read on until the client closes is not one of them.
     pub unfinished_at_deadline: usize,
     /// Number of idle or partially-read sockets cancelled on shutdown.
     pub cancelled_idle: usize,
@@ -154,6 +156,8 @@ struct PoolControl {
     stopping: AtomicBool,
     cancel_writes: AtomicBool,
     active_count: AtomicUsize,
+    // Sockets whose reply is written and that are read on. Not in `active_count`.
+    reading_on: AtomicUsize,
     cancelled_idle: AtomicUsize,
     done_lock: Mutex<()>,
     done_cv: Condvar,
@@ -167,6 +171,7 @@ impl PoolControl {
             stopping: AtomicBool::new(false),
             cancel_writes: AtomicBool::new(false),
             active_count: AtomicUsize::new(0),
+            reading_on: AtomicUsize::new(0),
             cancelled_idle: AtomicUsize::new(0),
             done_lock: Mutex::new(()),
             done_cv: Condvar::new(),
@@ -191,9 +196,28 @@ impl PoolControl {
         }
     }
 
-    fn wait_active_zero(&self, deadline: Instant) {
+    // The reply is written: the socket moves from `active_count` to `reading_on`. Under the lock,
+    // so `held` counts it once.
+    fn replied(&self) {
+        let _guard = self.done_lock.lock().unwrap();
+        self.reading_on.fetch_add(1, Ordering::AcqRel);
+        self.active_count.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    fn finish_reading_on(&self) {
+        let _guard = self.done_lock.lock().unwrap();
+        self.reading_on.fetch_sub(1, Ordering::AcqRel);
+        self.done_cv.notify_all();
+    }
+
+    fn held(&self) -> usize {
+        let _guard = self.done_lock.lock().unwrap();
+        self.active_count.load(Ordering::Acquire) + self.reading_on.load(Ordering::Acquire)
+    }
+
+    fn wait_none_held(&self, deadline: Instant) {
         let mut guard = self.done_lock.lock().unwrap();
-        while self.active_count.load(Ordering::Acquire) > 0 {
+        while self.active_count.load(Ordering::Acquire) + self.reading_on.load(Ordering::Acquire) > 0 {
             let now = Instant::now();
             if now >= deadline {
                 break;
@@ -206,11 +230,59 @@ impl PoolControl {
 
 struct ActiveGuard {
     control: Arc<PoolControl>,
+    replied: bool,
 }
 
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
-        self.control.finish_one();
+        if self.replied {
+            self.control.finish_reading_on();
+        } else {
+            self.control.finish_one();
+        }
+    }
+}
+
+// Reads on from a socket whose write side is shut down, until the client closes or a limit of
+// `closing` ends it. The end of the grace ends it at once.
+fn read_on(socket: &TcpStream, control: &PoolControl) {
+    if socket.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut limits = ReadOn::new(Instant::now());
+    let mut stopping = false;
+    let mut epfd: Option<OwnedFd> = None;
+    loop {
+        if control.cancel_writes.load(Ordering::Acquire) {
+            return;
+        }
+        let now = Instant::now();
+        if !stopping && control.stopping.load(Ordering::Acquire) {
+            stopping = true;
+            limits.stop(now);
+            // `stop_fd` stays readable: wait for the end of the grace instead.
+            epfd = None;
+        }
+        let left = match limits.left(now) {
+            Some(left) => left,
+            None => return,
+        };
+        match limits.step(socket) {
+            Step::Closed => return,
+            Step::Read => continue,
+            Step::Blocked => {}
+        }
+        if epfd.is_none() {
+            let wake = if stopping { &control.cancel_fd } else { &control.stop_fd };
+            epfd = watch_pair(socket.as_raw_fd() as u32, EPOLLIN, wake.as_raw_fd() as u32).ok();
+        }
+        let waited = match &epfd {
+            Some(ep) => wait_socket_or_wake(ep, left).is_ok(),
+            None => false,
+        };
+        if !waited {
+            return;
+        }
     }
 }
 
@@ -255,6 +327,9 @@ impl Transport for Connection {
     }
     fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.socket.set_write_timeout(timeout)
+    }
+    fn end_reply(&mut self) -> Option<&TcpStream> {
+        self.socket.end_reply()
     }
 }
 
@@ -313,6 +388,8 @@ fn dispatch(
 /// Serve plain HTTP with 1–64 blocking workers. Stop admission on observing
 /// the flag, drop the listener, then join all admitted work. Applications
 /// must bound their handlers. Streaming and duplex responses receive 501.
+/// After its reply a worker reads on until the client closes, for at most 10 s in all and
+/// 2 s without input; after the stop for at most 1 s in all and 0.1 s without input.
 pub fn serve_http_until<S: Send + Sync + 'static>(
     listener: TcpListener,
     router: Router<S>,
@@ -333,6 +410,7 @@ pub fn serve_http_until<S: Send + Sync + 'static>(
         router,
         state: RwLock::new(state),
     });
+    let control = PoolControl::new()?;
     let (available, idle) = sync_channel(workers);
     let mut handles = Vec::new();
     let mut jobs = Vec::new();
@@ -341,17 +419,22 @@ pub fn serve_http_until<S: Send + Sync + 'static>(
         let (submit, next) = sync_channel::<Job>(1);
         let ready = available.clone();
         let app = app.clone();
+        let worker_control = control.clone();
         let worker = std::thread::Builder::new().spawn(move || {
             while ready.send(index).is_ok() {
                 let Ok((socket, peer)) = next.recv() else {
                     break;
                 };
-                let conn = Connection {
+                let mut conn = Connection {
                     socket,
                     reading: Instant::now(),
                     writing: None,
                 };
-                handle_connection(conn, &app, Some(peer.ip()), false);
+                if handle_connection(&mut conn, &app, Some(peer.ip()), false) {
+                    if let Some(socket) = conn.end_reply() {
+                        read_on(socket, &worker_control);
+                    }
+                }
             }
         });
         match worker {
@@ -369,6 +452,7 @@ pub fn serve_http_until<S: Send + Sync + 'static>(
     if result.is_ok() {
         result = dispatch(listener, stop, idle, &jobs);
     }
+    control.signal_stop();
     drop(jobs);
     for handle in handles {
         if handle.join().is_err() {
@@ -532,6 +616,9 @@ impl Transport for BoundedConnection {
     fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
         Ok(())
     }
+    fn end_reply(&mut self) -> Option<&TcpStream> {
+        self.socket.end_reply()
+    }
 }
 
 fn dispatch_bounded(
@@ -600,6 +687,9 @@ fn dispatch_bounded(
 /// while work is still running, writes are cancelled, unfinished workers are
 /// detached to clean up autonomously once their handlers return, and the
 /// returned [`HttpPoolShutdown`] reports `drained: false` with the exact count.
+/// A worker that has written its reply and reads on until the client closes keeps its
+/// slot but has finished: after `stop` it goes on for at most 1 s, 0.1 s without input,
+/// never beyond `grace`.
 pub fn serve_http_until_report<S: Send + Sync + 'static>(
     listener: TcpListener,
     router: Router<S>,
@@ -643,8 +733,10 @@ pub fn serve_http_until_report<S: Send + Sync + 'static>(
                 let Ok((socket, peer)) = next.recv() else {
                     break;
                 };
-                let _active = ActiveGuard {
+                // Dropped after `conn`: a socket counts until it is closed.
+                let mut active = ActiveGuard {
                     control: worker_control.clone(),
+                    replied: false,
                 };
                 if worker_control.stopping.load(Ordering::Acquire) {
                     worker_control
@@ -660,8 +752,14 @@ pub fn serve_http_until_report<S: Send + Sync + 'static>(
                     drop(socket);
                     continue;
                 }
-                let conn = BoundedConnection::new(socket, worker_control.clone());
-                handle_connection(conn, &app, Some(peer.ip()), false);
+                let mut conn = BoundedConnection::new(socket, worker_control.clone());
+                if handle_connection(&mut conn, &app, Some(peer.ip()), false) {
+                    if let Some(socket) = conn.end_reply() {
+                        active.replied = true;
+                        worker_control.replied();
+                        read_on(socket, &worker_control);
+                    }
+                }
             }
         });
         match worker {
@@ -682,7 +780,7 @@ pub fn serve_http_until_report<S: Send + Sync + 'static>(
     let stop_started = Instant::now();
     let deadline = stop_started + grace;
     drop(jobs);
-    let active_at_stop = control.active_count.load(Ordering::Acquire);
+    let active_at_stop = control.held();
     control.signal_stop();
     if result.is_err() {
         control.signal_cancel_writes();
@@ -702,10 +800,10 @@ pub fn serve_http_until_report<S: Send + Sync + 'static>(
     if grace.is_zero() {
         control.signal_cancel_writes();
     } else {
-        control.wait_active_zero(deadline);
+        control.wait_none_held(deadline);
     }
     let unfinished_at_deadline = control.active_count.load(Ordering::Acquire);
-    if unfinished_at_deadline > 0 {
+    if control.held() > 0 {
         control.signal_cancel_writes();
     }
     let cancelled_idle = control.cancelled_idle.load(Ordering::Acquire);

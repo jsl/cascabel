@@ -150,6 +150,10 @@ json=$(curl -sS --cacert "$pki/ca.pem" "${resolve[@]}" "$base/api/notes")
 [ "$code" = 303 ] && echo "$json" | grep -q '"note 1"'
 check "POST /notes: 303, then the note is listed" $? "code $code json $json"
 
+# After its reply the server reads on, so a client that still sends gets the reply whole.
+python3 -B "$tls/../server/scripts/close_after_reply.py" --tls "$port" "$pki/ca.pem"
+check "close after reply" $? "see above"
+
 # The cascabel_tls client.
 out=$("$OUT/tls_client" "$pki/ca.pem" 127.0.0.1 "$port" localhost /hello/client)
 echo "$out" | grep -q "version 0x0304 status 200"
