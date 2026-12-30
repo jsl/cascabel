@@ -10,8 +10,9 @@ from native.Nat use
     div-add-mod, add-mul-mod_self_left, mod-lt, mod-eq_of_lt, mul-lt-mul_of_pos_right, mul-le-mul_right,
     mul-le-mul_left, mul-div-mul_right, div-mul-le_self, le-div_iff_mul-le, mul-sub, mul_comm, mul_assoc,
     pow-add, mul-pos
+from native.List use get_elem?
 from Rattle.cascabel_money.types use Money, Rounding, HalfEven, HalfUp, Down, Up
-from Rattle.cascabel_money.specs use sum, sum_minor, round
+from Rattle.cascabel_money.specs use sum, sum_minor, minors, round
 
 pub sum-append : (xs ys : List ℕ) → sum (xs ++ ys) ≡ sum xs + sum ys
 sum-append [] ys = grind
@@ -20,6 +21,26 @@ sum-append (x ∷ rest) ys = let r = sum-append rest ys in grind (r)
 pub sum_minor-append : {C : Type 0} (xs ys : List (Money C)) → sum_minor (xs ++ ys) ≡ sum_minor xs + sum_minor ys
 sum_minor-append [] ys = grind
 sum_minor-append (x ∷ rest) ys = let r = sum_minor-append rest ys in grind (r)
+
+pub minors-append : {C : Type 0} (xs ys : List (Money C)) → minors (xs ++ ys) ≡ minors xs ++ minors ys
+minors-append [] ys = refl
+minors-append (x ∷ rest) ys = let r = minors-append rest ys in grind (r)
+
+pub minors-at : {C : Type 0} (xs : List (Money C)) (i : ℕ) (p : Money C)
+    → get_elem? xs i ≡ Some p → get_elem? (minors xs) i ≡ Some p.minor
+minors-at [] i p h = absurd (grind only (h))
+minors-at (x ∷ rest) zero p h = grind (h)
+minors-at (x ∷ rest) (suc i) p h = minors-at rest i p h
+
+-- Pushing a part with the right sign keeps every part's sign right.
+pub signs-push : {C : Type 0} (neg : Bool) (xs : List (Money C)) (x : Money C)
+    → ((i : ℕ) (p : Money C) → get_elem? xs i ≡ Some p → p.neg ≡ (neg && ltb 0 p.minor))
+    → x.neg ≡ (neg && ltb 0 x.minor)
+    → (i : ℕ) (p : Money C) → get_elem? (xs ++ [ x ]) i ≡ Some p → p.neg ≡ (neg && ltb 0 p.minor)
+signs-push neg [] x each hx zero p h = grind (h, hx)
+signs-push neg [] x each hx (suc i) p h = absurd (grind only (h))
+signs-push neg (y ∷ rest) x each hx zero p h = each 0 p h
+signs-push neg (y ∷ rest) x each hx (suc i) p h = signs-push neg rest x (λ j. each (suc j)) hx i p h
 
 -- ---- Division is monotone in the numerator
 

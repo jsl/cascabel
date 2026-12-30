@@ -207,6 +207,8 @@ column with different sets).
 | Comparison is by value, whatever the scales | proved |
 | `parse(format(d)) = d` | proved (`canonical_round_trip`, specs/RoundTrip.antt) |
 | Allocation parts add up to the whole | proved (`allocate_minor`, `Money::allocate`) |
+| Each allocated part is less than one minor unit away from its exact share | proved (`allocate_minor`, `Money::allocate`; by which build: PROOF-STATUS.md) |
+| Every part of `Money::allocate` that is not zero carries the amount's sign, and a zero part is not negative | proved (by which build: PROOF-STATUS.md) |
 | Tax line: gross = net + tax | proved |
 | `AnyMoney`: same-currency add/sub exact; different currencies always `CurrencyMismatch` (add, sub, equals, less_than) | proved |
 | `AnyMoney`: minor-unit round trip and text round trip at the currency's exponent | proved (`minor_round_trip`, `text_round_trip`) |
@@ -215,7 +217,6 @@ column with different sets).
 | `Money::<C>::from_any(m.to_any())` always succeeds | tested (not provable here: see PROOF-STATUS.md, Open) |
 | `CurrencySet`, `AnyMoneyField` (columns, rows, forms, JSON), `Totals` | tested |
 | Results equal Python's `decimal` | tested: randomized sweep, 0 mismatches |
-| Each allocated part is within one minor unit of its exact share | tested |
 | describe(), the db column and the form parsing | tested |
 | The currency table matches ISO 4217 | trusted (transcribed) |
 

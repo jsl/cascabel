@@ -215,7 +215,7 @@ fn cascabel_verify_money_passes_preflight_without_claiming_proof() {
         .get("shed/money")
         .expect("money lock checked");
     assert_eq!(money_lock.items, 122);
-    assert_eq!(money_lock.specs, 26);
+    assert_eq!(money_lock.specs, 29);
     assert_eq!(money_lock.types, 8);
 }
 

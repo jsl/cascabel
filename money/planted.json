@@ -3,6 +3,8 @@
   {"name": "half-up sends ties down", "file": "src/lib.rt", "old": "Rounding::HalfUp => r >= d - r", "new": "Rounding::HalfUp => r > d - r"},
   {"name": "add keeps the wrong sign when the second operand is larger", "file": "src/decimal.rt", "old": "make(other.neg, b - a, s)", "new": "make(self.neg, b - a, s)"},
   {"name": "allocate floors each share alone (loses the remainder)", "file": "src/allocate.rt", "old": "let upto = share(total, so_far, whole);", "new": "let upto = given + share(total, r as u128, whole);"},
+  {"name": "allocate gives the whole amount to the first part", "file": "src/allocate.rt", "old": "let upto = share(total, so_far, whole);", "new": "let upto = total;"},
+  {"name": "Money::allocate drops the sign of every part", "file": "src/amount.rt", "old": "match money(self.neg, m, self.exponent)", "new": "match money(false, m, self.exponent)"},
   {"name": "less_than reverses the order of two negatives", "file": "src/decimal.rt", "old": "if other.neg { b < a } else { true }", "new": "if other.neg { a < b } else { true }"},
   {"name": "format drops the last digit after the point", "file": "src/text.rt", "old": "    while i > 0 {\n        i -= 1;\n        out.push(48", "new": "    while i > 1 {\n        i -= 1;\n        out.push(48"},
   {"name": "mul truncates whatever mode was asked for", "file": "src/decimal.rt", "old": "make(neg, round_div(p, pow10(s - scale), mode), scale)", "new": "make(neg, round_div(p, pow10(s - scale), Rounding::Down), scale)"},

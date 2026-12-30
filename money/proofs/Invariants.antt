@@ -12,8 +12,9 @@ from RattleGenerated.Prelude use
 from Rattle.cascabel_money.crate.given use
     text-push_fixed-given, text-push_whole-given, text-well_formed-given, text-impl-Decimal-parse-given, currency-currency-given,
     allocate-allocate_minor-given, amount-impl-Money-C-allocate-given
-from Rattle.cascabel_money.specs use fixed, strip, wf_body, digits_value, after_from, after_point, sum
-from Rattle.cascabel_money.specs use well_formed as wf_spec, sum_minor
+from Rattle.cascabel_money.specs use fixed, strip, wf_body, digits_value, after_from, after_point, sum, shares
+from Rattle.cascabel_money.specs use well_formed as wf_spec, sum_minor, minors
+from native.List use get_elem?
 
 abbrev pub text-push_fixed {𝓁} : text-push_fixed-given {𝓁, _}
 text-push_fixed = record {
@@ -54,10 +55,14 @@ allocate-allocate_minor = record {
   loop-r = λ now. (now.sum + sum now.r-iterator ≡ sum now.ratios.now) × (now.sum < 2 ^ 64);
   loop-r-2 = λ now. (now.so_far + sum now.r-iterator ≡ now.whole) × (0 < now.whole) × (now.whole < 2 ^ 64)
     × (now.given ≡ now.total * now.so_far / now.whole) × (sum now.parts ≡ now.given)
-    × (length now.parts + length now.r-iterator ≡ length now.ratios.now);
+    × (length now.parts + length now.r-iterator ≡ length now.ratios.now)
+    × (now.whole ≡ sum now.ratios.now)
+    × (now.parts ++ shares now.total now.whole now.so_far now.r-iterator ≡ shares now.total now.whole 0 now.ratios.now);
 }
 
 abbrev pub amount-impl-Money-C-allocate {𝓁} : (generics : _) → amount-impl-Money-C-allocate-given {𝓁, _} generics
 amount-impl-Money-C-allocate generics = record {
-  loop-m = λ now. sum_minor now.parts + sum now.m-iterator ≡ sum now.minors;
+  loop-m = λ now. (sum_minor now.parts + sum now.m-iterator ≡ sum now.minors)
+    × (minors now.parts ++ now.m-iterator ≡ now.minors)
+    × ((i : ℕ) (p : _) → get_elem? now.parts i ≡ Some p → p.neg ≡ (now.self.neg && ltb 0 p.minor));
 }

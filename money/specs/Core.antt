@@ -35,3 +35,15 @@ sum_neg an am bn bm =
 -- A signed magnitude as an integer.
 abbrev pub signed : Bool → ℕ → ℤ
 signed neg m = cond neg (neg_ℤ (pos m)) (pos m)
+
+-- `t` split by ratios with sum `w`, where `c` is the sum of the ratios before this list:
+-- each part is the difference of two running floors, ⌊t·(c + r)/w⌋ − ⌊t·c/w⌋. Facts.antt
+-- proves that each part is `within_one`, and `allocate_minor`'s clauses that they add up.
+abbrev pub shares : ℕ → ℕ → ℕ → List ℕ → List ℕ
+shares t w c [] = []
+shares t w c (r ∷ rest) = (t * (c + r) / w - t * c / w) ∷ shares t w (c + r) rest
+
+-- `p` is less than one unit away from the exact share t·r/w: |w·p − t·r| < w. So p is the
+-- floor or the ceiling of t·r/w, and 0 when r is 0.
+abbrev pub within_one : ℕ → ℕ → ℕ → ℕ → Type 0
+within_one t w r p = (w * p < t * r + w) × (t * r < w * p + w)
