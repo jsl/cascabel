@@ -219,7 +219,7 @@ echo "http/stream: passed"
 echo "== scoped commands (scope/command/check-with-rattle.sh)"
 OUT="$out/scope-command" "$here/scope/command/check-with-rattle.sh"
 
-echo "== scoped transactions (scope/rule: the rule, unproved build + self-check + demo; scope/check-with-rattle.sh: memory and SQLite)"
+echo "== scoped transactions (scope/rule: the rule, unproved build + self-check + demo; scope/check-with-rattle.sh: memory and SQLite, and PostgreSQL when CASCABEL_PG_HOST is set)"
 # The rule's verified build and planted bugs: tools/agent/check scope/rule --planted (and ./verify.sh).
 cp "$here/scope/rule/status.json" "$out/scope-rule.status.json"
 set +e

@@ -3,7 +3,13 @@
 # real SQLite, compiled per crate with --feature db_sqlite/sqlite (as scope/command/ and
 # examples/board do). The proved rule has its own check: tools/agent/check scope/rule --planted.
 # PLANTED=1 also plants each bug of scope/planted-selfcheck.json in a copy of scope/src (the tested shell),
-# rebuilds the self-check against it, and requires the self-check to FAIL for every one.
+# rebuilds the self-check against it, and requires the self-check to FAIL for every one, on every
+# backend that the unchanged self-check passed on in this run.
+#
+# PostgreSQL: with CASCABEL_PG_HOST, CASCABEL_PG_PORT, CASCABEL_PG_USER, CASCABEL_PG_DATABASE and
+# CASCABEL_PG_PASSWORD (or CASCABEL_PG_PASSWORD_FILE) set, as for db/postgres/check-with-rattle.sh,
+# the self-check and the planted bugs also run there, in schemas of their own that are dropped
+# after. Without CASCABEL_PG_HOST that part is skipped and the output says so.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -12,10 +18,29 @@ compiler=${RATTLE:-$checkout/build/rattle}
 lib=${RATTLE_LIBRARY:-$checkout/library}
 out=${OUT:-$root/build}/scoped
 case "$out" in /tmp/*|"$checkout"/*) exit 2;; esac
+if [ -n "${CASCABEL_PG_HOST:-}" ]; then   # the rules of db/postgres/check-with-rattle.sh, before anything is built
+    case "$CASCABEL_PG_HOST ${CASCABEL_PG_DATABASE:-}" in
+        "127.0.0.1 cascabel_disposable"|"::1 cascabel_disposable") ;;
+        *) echo "scope check: refusing this server: the PostgreSQL part needs CASCABEL_PG_HOST=127.0.0.1 and CASCABEL_PG_DATABASE=cascabel_disposable (db/postgres/USAGE.md)" >&2; exit 2 ;;
+    esac
+    if [ -z "${CASCABEL_PG_PASSWORD:-}" ] && [ -n "${CASCABEL_PG_PASSWORD_FILE:-}" ]; then
+        line=$(grep -E '^(export )?(PGLANE_PASSWORD|CASCABEL_PG_PASSWORD)=' "$CASCABEL_PG_PASSWORD_FILE" | head -1 || true)
+        [ -n "$line" ] || { echo "scope check: no password line in CASCABEL_PG_PASSWORD_FILE" >&2; exit 2; }
+        value=${line#*=}; value=${value#\"}; value=${value%\"}; value=${value#\'}; value=${value%\'}
+        export CASCABEL_PG_PASSWORD="$value"
+    fi
+fi
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/run.XXXXXXXX")
 cd "$work"
+backends="memory sqlite"
+if [ -n "${CASCABEL_PG_HOST:-}" ]; then
+    backends+=" postgres"
+    pg_prefix=cbt_scope_$$_$RANDOM   # the schemas of this run
+    # A run that ends early (a crash, a planted bug) may leave them.
+    trap '[ ! -x "$work/scoped_check" ] || "$work/scoped_check" --drop "$pg_prefix" >&2 || true' EXIT
+fi
 common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
 declare -A below=()
 objects=()
@@ -56,6 +81,8 @@ compile client_expr "$root/client/expr/src/lib.rt" core std cascabel_core
 compile cascabel_crypto "$root/crypto/src/lib.rt" core std
 compile cascabel_flash "$root/flash/src/lib.rt" core std cascabel_core cascabel_crypto
 compile cascabel_accounts "$root/accounts/src/lib.rt" core std cascabel_crypto
+compile db_postgres_wire "$root/db/postgres/src/lib.rt" core std db_schema db_query cascabel_crypto
+compile db_postgres "$root/db/postgres/shell/src/lib.rs" core std db_schema db_query cascabel_crypto db_postgres_wire
 compile cascabel_csrf "$root/server/csrf/src/lib.rt" core std cascabel_core cascabel_crypto
 compile shed_media_type "$root/media_type/src/lib.rt" core std
 compile cascabel "$root/server/src/lib.rs" core std cascabel_core cascabel_json cascabel_ws cascabel_authz cascabel_concurrency client_expr cascabel_crypto cascabel_flash cascabel_accounts cascabel_csrf shed_media_type
@@ -63,13 +90,18 @@ compile cascabel_scope_rule "$here/rule/src/lib.rt" core std db_schema db_query
 compile cascabel_scope "$here/src/lib.rs" core std cascabel_authz cascabel db_schema db_query db_runtime cascabel_scope_rule
 deps=(core std cascabel_core cascabel_authz cascabel db_schema db_query db_sqlite db_runtime cascabel_scope_rule cascabel_scope)
 base_objects=("${objects[@]}")
-compile scoped_check "$here/tests/scoped.rs" "${deps[@]}"
+# Test only: cascabel_scope itself does not depend on the PostgreSQL driver.
+check_deps=("${deps[@]}" cascabel_crypto db_postgres_wire db_postgres)
+compile scoped_check "$here/tests/scoped.rs" "${check_deps[@]}"
 "$compiler" imports "${common[@]}" --crate-name scoped_check --output imports.o "${objects[@]}"
 cc imports.o "$root/db/sqlite/c/cascabel_sqlite.c" "${LIBSQLITE3:-/usr/lib/x86_64-linux-gnu/libsqlite3.so.0}" -o scoped.image
 "$compiler" link --unproved "${common[@]}" --foreign-stack 1048576 --crate-name scoped_check \
     --output scoped_check --image scoped.image "${objects[@]}"
 chmod +x scoped_check
-./scoped_check "$work"
+./scoped_check "$work" ${pg_prefix:+"$pg_prefix"} | tee scoped_check.out
+for b in $backends; do   # each backend that was asked for ran, with checks of its own
+    grep -qE "^scoped transactions on $b: [1-9][0-9]* checks, 0 failed$" scoped_check.out || { echo "FAIL: scoped_check reports no passed checks on $b" >&2; exit 1; }
+done
 
 objects=("${base_objects[@]}")
 compile cascabel_command "$here/command/src/lib.rs" core std cascabel_authz db_schema db_query db_runtime cascabel_scope_rule
@@ -141,17 +173,40 @@ PY
 )
         objects=("${base_objects[@]}")
         compile cascabel_scope "$m/src/lib.rs" core std cascabel_authz cascabel db_schema db_query db_runtime cascabel_scope_rule
-        compile scoped_check "$here/tests/scoped.rs" "${deps[@]}"
+        compile scoped_check "$here/tests/scoped.rs" "${check_deps[@]}"
         "$compiler" imports "${common[@]}" --crate-name scoped_check --output imports.o "${objects[@]}"
         cc imports.o "$root/db/sqlite/c/cascabel_sqlite.c" "${LIBSQLITE3:-/usr/lib/x86_64-linux-gnu/libsqlite3.so.0}" -o scoped.image
         "$compiler" link --unproved "${common[@]}" --foreign-stack 1048576 --crate-name scoped_check \
             --output "$m/scoped_check" --image scoped.image "${objects[@]}"
-        if "$m/scoped_check" "$m" > "$m/run.log" 2>&1; then
+        code=0
+        "$m/scoped_check" "$m" ${pg_prefix:+"$pg_prefix"} > "$m/run.log" 2>&1 || code=$?
+        if [ "$code" = 0 ]; then
             echo "FAIL: planted bug survived the self-check: $name" >&2
             exit 1
         fi
+        # Caught means: the self-check ran to its end and failed a named check on every backend. A
+        # crash or a lost server is not that.
+        if [ "$code" != 1 ] || ! grep -qE '^scoped transactions \(.*\): FAILED ' "$m/run.log"; then
+            echo "FAIL: the self-check did not run to its end (exit $code) with the planted bug: $name" >&2
+            tail -5 "$m/run.log" >&2
+            exit 1
+        fi
         echo "planted bug refused ($(grep -c '^FAIL' "$m/run.log") failing checks): $name"
+        for b in $backends; do
+            sed -nE "s/^FAIL \[(.* )?$b\] /\1: /p" "$m/run.log" > "$m/$b.failed"
+            if [ ! -s "$m/$b.failed" ]; then
+                echo "FAIL: planted bug survived the self-check on $b: $name" >&2
+                exit 1
+            fi
+            # The suite is the same on each backend, so the same checks must fail there.
+            cmp -s "$m/memory.failed" "$m/$b.failed" || { echo "FAIL: on $b other checks fail than on memory: $name" >&2; diff "$m/memory.failed" "$m/$b.failed" >&2; exit 1; }
+            echo "  $b: $(wc -l < "$m/$b.failed") failing checks"
+        done
+        sed 's/^: //; s/ : /: /; s/^/    /; 9,$d' "$m/memory.failed"
+        more=$(($(wc -l < "$m/memory.failed") - 8))
+        [ "$more" -le 0 ] || echo "    and $more more"
     done
+    echo "planted bugs: $n of $n refused on each of: $backends"
 fi
 
 cd "$root"
