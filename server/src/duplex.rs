@@ -2088,8 +2088,9 @@ pub(crate) fn self_check_admission() -> Vec<String> {
     }
 
     // 4. Expiry: running timeout and queued timeout both close 1011; expired queued job never runs.
+    //    The timeout is also the time the worker has to start the slow job, on a busy machine too.
     {
-        let pool = Workers::new(1, 2, Duration::from_millis(80)).expect("pool");
+        let pool = Workers::new(1, 2, Duration::from_secs(2)).expect("pool");
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let entered = Arc::new(AtomicBool::new(false));
         let queued_ran = Arc::new(AtomicUsize::new(0));
@@ -2113,9 +2114,11 @@ pub(crate) fn self_check_admission() -> Vec<String> {
         let mut p_slow = mk_peer(s_slow, 4096);
         check("expiry: admit slow", admit_sync(&mut p_slow, &wake));
         p_slow.dispatch(Input::Frame(Json::Null), &wake);
-        while !entered.load(Ordering::Acquire) {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while !entered.load(Ordering::Acquire) && Instant::now() < give_up {
             std::thread::sleep(Duration::from_millis(1));
         }
+        check("expiry: slow job started", entered.load(Ordering::Acquire));
 
         let qr = queued_ran.clone();
         let s_q = Session::new(
@@ -2137,7 +2140,7 @@ pub(crate) fn self_check_admission() -> Vec<String> {
         p_q.pos = 0;
         p_q.dispatch(Input::Frame(Json::Null), &wake);
 
-        // Wait past the 80ms deadline while the running worker remains deterministically blocked.
+        // Wait past the queued job's own deadline while the running worker remains deterministically blocked.
         let wait_until = p_q.pending.as_ref().expect("queued pending").expires + Duration::from_millis(5);
         while Instant::now() < wait_until {
             std::thread::sleep(Duration::from_millis(1));
@@ -2428,8 +2431,11 @@ pub(crate) fn self_check_metrics() -> Vec<String> {
     check("bucket overflow", latency_bucket_index(250_001) == 9);
 
     // 2. Worker-mode conservation across completed, refused, cancelled, timed_out, deferred, failed.
+    // The timeout is the time the worker has to start each of the holder's two jobs, on a busy
+    // machine too; the second one is held until it is over.
     let m = DuplexMetrics::new();
-    let pool = Workers::new(1, 2, Duration::from_millis(80))
+    let pool_timeout = Duration::from_secs(2);
+    let pool = Workers::new(1, 2, pool_timeout)
         .expect("pool")
         .with_metrics(&m);
     let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
@@ -2465,9 +2471,25 @@ pub(crate) fn self_check_metrics() -> Vec<String> {
     let mut drain_buf = [0u8; 256];
     let _ = cli_h.read(&mut drain_buf);
 
-    // Hold sole worker thread (will finish AFTER 80ms timeout -> 1 timed_out).
+    // Hold sole worker thread (will finish AFTER its timeout -> 1 timed_out). A job that never
+    // starts fails the counts below instead of hanging here.
+    // The test waits for the job's own expiry, so that is compared with the configured timeout
+    // first. The pool reads its clock between `before` and `after`, however slow the machine is;
+    // the idle limit is the other bound that `dispatch` sets.
+    let before = Instant::now();
     p_hold.dispatch(Input::Frame(Json::Null), &wake);
-    while !entered.load(Ordering::Acquire) {
+    let after = Instant::now();
+    let hold_expires = p_hold.pending.as_ref().map(|p| p.expires);
+    check(
+        "held job expires within the pool timeout",
+        hold_expires.is_some_and(|at| at <= after + pool_timeout),
+    );
+    check(
+        "held job has the whole pool timeout",
+        hold_expires.is_some_and(|at| at >= (before + pool_timeout).min(p_hold.heard + p_hold.idle)),
+    );
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while !entered.load(Ordering::Acquire) && Instant::now() < give_up {
         std::thread::sleep(Duration::from_millis(1));
     }
 
@@ -2528,7 +2550,9 @@ pub(crate) fn self_check_metrics() -> Vec<String> {
 
     // Cancel queued peer and let holder exceed timeout.
     drop(p_cancel);
-    std::thread::sleep(Duration::from_millis(100));
+    while hold_expires.is_some_and(|at| Instant::now() < at) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     {
         let (lock, cv) = &*gate;
         *lock.lock().unwrap() = true;
@@ -2557,6 +2581,38 @@ pub(crate) fn self_check_metrics() -> Vec<String> {
     check("enqueue_to_start recorded", snap.enqueue_to_start.count == 2);
     check("execution recorded", snap.execution.count == 2);
     check("socket_delivery recorded", snap.socket_delivery.count == 1);
+
+    // The pool above has a long timeout, so it cannot show that a short one is kept. A second
+    // pool with metrics has 80 ms. Only the job's expiry is compared, in the same way as above,
+    // so its worker may be as late as it likes.
+    {
+        let short_timeout = Duration::from_millis(80);
+        let short_pool = Workers::new(1, 1, short_timeout)
+            .expect("short pool")
+            .with_metrics(&DuplexMetrics::new());
+        let s_short = Session::new(
+            |v| Ok(v),
+            |_| Ok(((), b"{}".to_vec())),
+            |v| Ok(v),
+            |_, _| Ok(Reply::Send(b"{}".to_vec())),
+        )
+        .on_workers(&short_pool);
+        let mut p_short = mk_peer(s_short);
+        p_short.session.admitted = true;
+        let before = Instant::now();
+        p_short.dispatch(Input::Frame(Json::Null), &wake);
+        let after = Instant::now();
+        let short_expires = p_short.pending.as_ref().map(|p| p.expires);
+        check(
+            "short pool timeout is not exceeded",
+            short_expires.is_some_and(|at| at <= after + short_timeout),
+        );
+        check(
+            "short pool timeout is given whole",
+            short_expires
+                .is_some_and(|at| at >= (before + short_timeout).min(p_short.heard + p_short.idle)),
+        );
+    }
 
     // 3. Explicit OUTCOME_FAILED recording on TryRecvError::Disconnected (no double-count on drop).
     {
@@ -2766,6 +2822,13 @@ pub(crate) fn self_check_before_first_defer() -> Vec<String> {
     let opt_admit = Arc::new(AtomicUsize::new(0));
     let obf = opt_bf.clone();
     let oad = opt_admit.clone();
+    // The guard waits here until the test has looked at the peer: a worker that finishes it
+    // sooner lets the same `drive` call go on to the admission and beyond. It waits at most
+    // 5 s, longer than the pool's own 2 s; a wait that ran out fails the check below.
+    let opt_gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let og = opt_gate.clone();
+    let gate_late = Arc::new(AtomicBool::new(false));
+    let gl = gate_late.clone();
     let pipelined = client_text_frame(b"true");
     let pipelined_len = pipelined.len();
     let s_opt = Session::new(
@@ -2779,6 +2842,12 @@ pub(crate) fn self_check_before_first_defer() -> Vec<String> {
     )
     .before_first(move || {
         obf.fetch_add(1, Ordering::SeqCst);
+        let (lock, cv) = &*og;
+        let open = lock.lock().unwrap();
+        let (_open, wait) = cv
+            .wait_timeout_while(open, Duration::from_secs(5), |open| !*open)
+            .unwrap();
+        gl.store(wait.timed_out(), Ordering::SeqCst);
         Ok(())
     })
     .on_workers(&pool)
@@ -2801,9 +2870,19 @@ pub(crate) fn self_check_before_first_defer() -> Vec<String> {
             && m.snapshot().deferred == 1
             && m.snapshot().deferred_total == 1,
     );
-    // Calling again before retry_at does not double-count deferred_total.
-    let d1 = p_opt.next_deadline();
+    // Calling again before retry_at does not double-count deferred_total. retry_at is only 2 ms
+    // away: a call that came after it may rightly set a new one, so it is made again, for at
+    // most 2 s. A deadline that changed before retry_at ends the loop and fails the check.
+    let give_up = Instant::now() + Duration::from_secs(2);
+    let mut d1 = p_opt.next_deadline();
     let _ = p_opt.drive(&mut srv_o, true, &wake);
+    while p_opt.next_deadline() != d1
+        && d1.is_some_and(|at| Instant::now() >= at)
+        && Instant::now() < give_up
+    {
+        d1 = p_opt.next_deadline();
+        let _ = p_opt.drive(&mut srv_o, true, &wake);
+    }
     check(
         "opt-in zero busy loop before retry_at",
         p_opt.next_deadline() == d1
@@ -2875,15 +2954,20 @@ pub(crate) fn self_check_before_first_defer() -> Vec<String> {
     check(
         "opt-in dispatched after capacity frees and cleared deferred",
         p_opt.pending.is_some()
+            && !gate_late.load(Ordering::SeqCst)
             && !p_opt.deferring_guard()
             && p_opt.session.guards.is_empty()
             && m.snapshot().deferred == 0,
     );
-    while p_opt.pending.is_some() {
-        let _ = p_opt.drive(&mut srv_o, false, &wake);
-        std::thread::sleep(Duration::from_millis(1));
+    {
+        let (lock, cv) = &*opt_gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
     }
-    while p_opt.pending.is_some() || !p_opt.session.admitted {
+    // Longer than the 5 s admission deadline, so a peer that is never admitted fails the check
+    // below instead of hanging here.
+    let give_up = Instant::now() + Duration::from_secs(10);
+    while (p_opt.pending.is_some() || !p_opt.session.admitted) && Instant::now() < give_up {
         let _ = p_opt.drive(&mut srv_o, false, &wake);
         std::thread::sleep(Duration::from_millis(1));
     }
