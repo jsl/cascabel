@@ -1,0 +1,16 @@
+[
+  {
+    "name": "issue_session signs under a fixed key",
+    "file": "src/lib.rt",
+    "old": "    seal(key, payload.as_slice())\n",
+    "new": "    seal(&Hmac::new(&[0]), payload.as_slice())\n",
+    "refused_by": "issue_session"
+  },
+  {
+    "name": "seal signs only the first half of the payload",
+    "file": "src/lib.rt",
+    "old": "    let tag = key.tag(payload);\n    let mut all",
+    "new": "    let tag = key.tag(payload.split_at(payload.len() / 2).0);\n    let mut all",
+    "refused_by": "seal"
+  }
+]

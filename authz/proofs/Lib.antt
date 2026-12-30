@@ -11,7 +11,7 @@ pub mod Answers
 from Rattle.core.specs.Lemmas.Auto use auto, with_lists, with_elements
 from std.List use append-nil, append_assoc
 from native.List use elements, lengths
-from Rattle.cascabel_authz.crate.proofs.Lemmas use hex-append, hex-length, hex-take, hex-take-split
+from Rattle.cascabel_authz.crate.proofs.Lemmas use hex-append, hex-length, hex-take, hex-drop, hex-take-split
 
 pub ruleset default_tactic =
-    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length, hex-take, hex-take-split)
+    (auto, with_lists, with_elements, elements, lengths, append-nil, append_assoc, hex-append, hex-length, hex-take, hex-drop, hex-take-split)

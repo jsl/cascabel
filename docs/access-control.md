@@ -363,9 +363,9 @@ means `bazel build //authz:cascabel_authz` exits 0 with no axiom and nothing unp
 
 | Guarantee | Kind | Where |
 |---|---|---|
-| `decide`/`authorize` equal the declared semantics; deny by default; no grant across accounts | **proved and checked** | `authz/`, `bazel build` exit 0; 9 planted bugs refused (`authz/PROOF-STATUS.md`) |
+| `decide`/`authorize` equal the declared semantics; deny by default; no grant across accounts | **proved and checked** | `authz/`, `bazel build` exit 0; 11 planted bugs refused (`authz/PROOF-STATUS.md`) |
 | Every `Allowed` was checked: rule grants and accounts equal (ghost invariant); it holds the checked subject and target | **proved and checked** | same |
-| `ct_eq` returns equality; hex is canonical; cookie layout; `open_session` only returns fresh, real subjects; weak stored hashes refused | **proved and checked** | same |
+| `ct_eq` returns equality; hex is canonical; cookie layout, with the specified MAC of the payload as its tag; `open_session` only returns fresh, real subjects; weak stored hashes refused | **proved and checked** | same |
 | SHA-256, HMAC-SHA-256, PBKDF2 are the standard functions; a changed token or cookie byte is refused | tested | `authz_check`: FIPS 180-4, RFC 4231, RFC 7914 vectors; 2,030 + 815 one-byte changes |
 | No unguarded router builder is public; a secure builder has no unguarded registration; a guarded handler cannot run without `Allowed`; `Tenant`/`Allowed` cannot be forged; a `Secret` cannot be formatted | type (does not compile) | `authz/broken/*.rs`, refused by `check-with-rattle.sh` with exactly one error each |
 | An undeclared rule name (or a guarded registration on `Router::public()`) stops the router build | tested | `board --self-check`, `server_check --self-check`; `PolicyDecl` problems are listed by `Access::new` |

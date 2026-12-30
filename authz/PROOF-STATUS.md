@@ -2,7 +2,7 @@
 
 `authz/src/lib.rt` is plain Rattle. All 39 of its public functions are `#[total]`, and
 each carries the contract listed below. The contracts are drafted in `authz/specs/Lib.antt`.
-Their answers are in `authz/proofs/` (four files, 214 lines, with no axioms, no postulates,
+Their answers are in `authz/proofs/` (four files, 1,041 lines, with no axioms, no postulates,
 no holes, and nothing marked unproved).
 
 ## What the checker accepted
@@ -31,8 +31,8 @@ and also exited 0 (9 actions).
 | `own_collection` | The target is in the subject's own account, with no object and no owner. |
 | `ct_eq` | `result ↔ a ≡ b`. The body has no data-dependent branch: it accumulates `((x+256−y)%256+255)/256` over the bytes. |
 | `hex_encode` / `hex_decode` | Encoding is `≡ specs.hex` with length 2n. Decoding is complete (`is_some ↔ hex_ok text`) and exact (`Some b ↔ hex b ≡ text`), refusing upper case or any non-canonical spelling. |
-| `seal` / `unseal` | Exact match against `specs.unseal_token`: checks `.` separator, verifies MAC tag via `hmac_sha256`, checks `hex_decode` payload length `<= 256`, and returns the payload. |
-| `session_payload` / `issue_session` | `≡ specs.session_bytes` (42 bytes). The cookie is 148 hex chars, and its first 84 are the payload's hex. |
+| `seal` / `unseal` | A token has length 2(n + 32); its first 2n characters are the payload's hex and the rest is the hex of `specs.hmac_tag_states` of the payload under the key's two states. `unseal` is an exact match against `specs.unseal_token`: canonical hex of at least 32 bytes whose last 32 equal the MAC recomputed over the rest, which it returns. |
+| `session_payload` / `issue_session` | `≡ specs.session_bytes` (42 bytes). The cookie is 148 hex chars. Its first 84 are the payload's hex and the other 64 are the hex of `specs.hmac_tag_states` of that payload under the key's two states, the function that `specs.open_session_spec` compares the tag with. Not stated as a theorem: that `open_session` accepts every such cookie. |
 | `open_session` | Exact match against `specs.open_session_spec` (including unsealing via `key`, checking 42-byte payload length, nonce, big-endian `read_be64` expiry `now < expires`, `0 < principal`), plus `148`-byte cookie and `16`-byte nonce. |
 | `sha256`, `Hmac::new`, `Hmac::tag`, `hmac_sha256`, `pbkdf2_sha256` | Exact functional agreement against `specs.sha256`, `specs.hmac_init`, `specs.hmac_tag`, `specs.hmac_sha256`, and `specs.pbkdf2_sha256` (using `unfoldable pub` spec definitions in `specs/Lib.antt`), plus 32-byte output length, bounds, overflow, and totality. |
 | `hash_password` / `Secret::password_hash` | Length 106 (version, iterations, salt, key, as hex). |
@@ -57,6 +57,14 @@ REFUSED  authorize records another object (0) in the evidence goal returns-then-
 
 The build refused all nine (exit 0 from the script). The run log is at
 `$CASCABEL_SCRATCH/lanes/authz/proof/mutate2.log`.
+
+Two more are in `authz/planted.json`, which `tools/agent/check authz --planted` builds. Each entry
+names the function whose goal has to fail. Last run on 2026-12-30, 2 of 2 refused:
+
+```
+issue_session signs under a fixed key         goal returns-clause-tag of issue_session
+seal signs only the first half of the payload goal returns-clause-tag of seal
+```
 
 In the Wave 4 mutation run on `lane/forms-and-survivors` (`tools/contracts/samples/mutate/authz.md`,
 40 mutants across `decide`, `grants`, `authorize`, `ct_eq`, `hex_decode`, `open_session`,
