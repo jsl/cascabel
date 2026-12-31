@@ -671,12 +671,21 @@ def proof_status(report, crate_dirs, root):
     by function, and what is proved (every contracted function without an open goal, when
     the theorem step ran)."""
     ver = next((s for s in report["steps"] if s["name"] == "verify"), None)
-    rows = {c["crate"]: c for c in (ver or {}).get("crates", [])} if ver else {}
+    rows = {c["target"]: c for c in (ver or {}).get("crates", [])}
+    # `cascabel verify` supplies a single directory and only the verify step.
+    default_dir = crate_dirs[0] if len(crate_dirs) == 1 else root
+    checked = os.path.join(root, report.get("target", default_dir))
+    checked_real = os.path.realpath(checked)
+    verified_module = os.path.realpath(vf.module_root(checked) or root)
     out = []
     for d in crate_dirs:
         build = ct.build_trust(d)
-        name = (vf.targets_of(d, vf.module_root(d) or root) or [":" + os.path.basename(d)])[0].split(":")[-1]
-        row = rows.get(name)
+        # The verified build uses the spelling of the checked folder, including aliases.
+        package = checked if os.path.realpath(d) == checked_real else d
+        module = vf.module_root(package) or root
+        target = next(iter(vf.targets_of(package, module)), None)
+        name = target.split(":")[-1] if target else os.path.basename(d)
+        row = rows.get(target) if os.path.realpath(module) == verified_module else None
         try:
             fns = ct.contracted(d)
         except Exception:

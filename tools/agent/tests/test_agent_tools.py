@@ -2375,8 +2375,9 @@ class CheckRun(unittest.TestCase):
             steps.get("verify", int)()
             if args[-1] or not vf.module_root(args[1]) or not vf.targets_of(args[1], mod):   # the real function starts no build
                 return run_verified(s, *args)
-            s.update(status="passed", summary="1 of 1 targets proved", command=["verify.sh", "//c:c"], crates=[
-                {"crate": "c", "target": "//c:c", "verdict": "proved", "failed_step": None, "blocked_by": [], "axioms": list(axioms),
+            target = f"//{os.path.relpath(args[1], mod)}:c"
+            s.update(status="passed", summary="1 of 1 targets proved", command=["verify.sh", target], crates=[
+                {"crate": "c", "target": target, "verdict": "proved", "failed_step": None, "blocked_by": [], "axioms": list(axioms),
                  "unproved_modules": [], "open_goals": {}, "log": ""}])
 
         def contracts(*args):
@@ -2419,6 +2420,40 @@ class CheckRun(unittest.TestCase):
         self.assertEqual(report["next_actions"][0]["action"], "tool-error")
         self.assertEqual(self.read(mod, "c", "status.json"), "old status")
         self.assertEqual(self.read(mod, "build", "agent-planted", "mine"), "keep\n")
+
+
+class ProofStatus(CheckRun):
+    def shared_name_crates(self, **files):
+        return self.crate(files={"c/BUILD.bazel": 'rattle_library(name = "shared")\n',
+                                 "c/src/lib.rt": "#[total]\npub fn top() -> bool { true }\n",
+                                 "c/dep/BUILD.bazel": 'rattle_library(name = "shared")\n',
+                                 "c/dep/src/lib.rt": "#[total]\npub fn child() -> bool { true }\n", **files})
+
+    def proof_for(self, mod, target, folders=("c/dep", "c"), checked="c"):
+        row = {"target": target, "crate": "shared", "verdict": "proved", "failed_step": None, "blocked_by": [],
+               "axioms": [], "unproved_modules": [], "open_goals": {}}
+        report = {"steps": [{"name": "verify", "crates": [row]}]}
+        if checked is not None:
+            report["target"] = checked
+        dirs = [os.path.join(mod, d) for d in folders]
+        return [(p["dir"], p.get("target"), p["verdict"], p["proved"]) for p in ak_check.proof_status(report, dirs, mod)]
+
+    def test_targets_with_the_same_name_at_different_package_paths(self):
+        mod = self.shared_name_crates()
+        self.assertEqual(self.proof_for(mod, "//c:shared"),
+                         [("c/dep", None, "not_run", []), ("c", "//c:shared", "proved", ["top"])])
+
+    def test_targets_with_the_same_label_in_nested_modules(self):
+        mod = self.shared_name_crates(**{"c/MODULE.bazel": "", "c/verify.sh": "", "c/dep/MODULE.bazel": "", "c/dep/verify.sh": ""})
+        module = os.path.join(mod, "c")
+        self.assertEqual(vf.targets_of(module, module), ["//:shared"])
+        self.assertEqual(self.proof_for(mod, "//:shared"),
+                         [("c/dep", None, "not_run", []), ("c", "//:shared", "proved", ["top"])])
+
+    def test_verify_supplies_the_directory_without_a_check_report_target(self):
+        mod = self.shared_name_crates(**{"c/MODULE.bazel": "", "c/verify.sh": ""})
+        self.assertEqual(self.proof_for(mod, "//:shared", folders=("c",), checked=None),
+                         [("c", "//:shared", "proved", ["top"])])
 
 
 class StatusWrite(CheckRun):

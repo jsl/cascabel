@@ -33,6 +33,8 @@ def targets_of(directory: str, root: str) -> list:
         return []
     text = re.sub(r"#[^\n]*", "", open(p, encoding="utf-8").read())
     pkg = os.path.relpath(os.path.abspath(directory), root)
+    if pkg == ".":
+        pkg = ""
     return [f"//{pkg}:{m.group(2)}" for m in _RULE.finditer(text) if m.group(1) != "rattle_test"]
 
 
