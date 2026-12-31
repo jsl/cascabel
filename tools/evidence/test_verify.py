@@ -23,7 +23,8 @@ def graph():
     targets = [{"id": 1, "label": "//a:a"}, {"id": 2, "label": "//a:a.tests"}]
     return {"targets": targets, "actions": [
         {"targetId": t["id"], "mnemonic": step,
-         "arguments": ["rattle", step[6:].lower(), "--crate-name", "a"]}
+         "arguments": ["rattle", step[6:].lower(), "--crate-name", "a"]
+                      + (["--tests"] if t["label"].endswith(".tests") else [])}
         for t in targets for step in sorted(check.STEPS)]}
 
 

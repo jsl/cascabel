@@ -66,6 +66,7 @@ def proof_steps(actions, labels):
     exceptions = {}
     deferred = set()
     configurations = {}
+    other_axioms, theorem_axioms = set(), set()
     for action in actions:
         key, step = action["targetId"], action["mnemonic"]
         label = labels[key]
@@ -77,6 +78,15 @@ def proof_steps(actions, labels):
             raise ValueError(f"mixed proof configurations for {label}")
         args = action["arguments"]
         flags = theorem_flags(args, step[6:].lower(), label)
+        # The pinned rules set --tests only for NAME.tests. With no test
+        # code that switch lets a theorem step write an empty file.
+        if args.count("--tests") != label.endswith(".tests") or any(a.startswith("--tests=") for a in args):
+            raise ValueError(f"unexpected --tests setting for {label} in {step}")
+        if step != "RattleTheorem" and flags["--unproved-module"]:
+            raise ValueError(f"unexpected --unproved-module for {label} in {step}")
+        if step != "RattleVerdict":
+            seen = theorem_axioms if step == "RattleTheorem" else other_axioms
+            seen.update((key, name) for name in flags["--axiom"])
         if step in ("RattleTheorem", "RattleVerdict"):
             for flag, values in flags.items():
                 if values:
@@ -85,6 +95,11 @@ def proof_steps(actions, labels):
             deferred.add(key)
             continue
         steps[key].add(step)
+
+    # Contracts and typing must not add axioms absent from this target's
+    # theorem. A second configuration or a foreign verdict cannot supply them.
+    for key, name in other_axioms - theorem_axioms:
+        raise ValueError(f"unexpected --axiom {name} outside the theorem of {labels[key]}")
 
     # A library's theorem awaits typing. Programs and test libraries need a
     # plain theorem even if a second, linked theorem has --then-typing.
