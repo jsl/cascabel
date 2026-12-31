@@ -13,6 +13,9 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+# Release evidence uses the same x86_64-linux compiler as the money proof workflow.
+RATTLE_VERSION = "0.1.0-preview.4"
+RATTLE_SHA256 = "92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570"
 STEPS = {"RattleContracts", "RattleTheorem", "RattleTyping"}
 _COMPILER = r"bazel-out/[A-Za-z0-9_-]+/bin/external/rattle\+/rattle"
 _STEP_CACHE = re.compile(
@@ -21,7 +24,7 @@ _STEP_CACHE = re.compile(
 )
 
 
-def theorem_flags(arguments, command="theorem"):
+def theorem_flags(arguments, command="theorem", label=None):
     # Rattle's bazel/proofs.bzl runs the compiler directly when keeping caches.
     # Otherwise Bazel supplies an empty $0 and the wrapper forwards "$@" unchanged.
     if arguments[:1] == ["/bin/bash"]:
@@ -34,12 +37,18 @@ def theorem_flags(arguments, command="theorem"):
     # The public //bazel:rattle label flag can select another executable.
     if arguments[0] != "rattle" and not re.fullmatch(_COMPILER, arguments[0]):
         raise ValueError("unexpected proof compiler")
+    # proofs.bzl takes the part of the target name before .tests, .crate, etc.
+    if label is not None and arguments[3] != label.rsplit(":", 1)[-1].partition(".")[0]:
+        raise ValueError(f"wrong crate for {label} in {command} action")
     flags = {"--axiom": set(), "--unproved-module": set()}
     for index, token in enumerate(arguments):
         name, sep, value = token.partition("=")
-        # A partial theorem, trial or MIR-only verdict cannot establish the
-        # ordinary Bazel target's proof even when its exception list is empty.
-        if name in {"--only", "--trial", "--no-callees", "--unproved", "--mir"}:
+        if name == "--crate-name" and index != 2:
+            raise ValueError(f"repeated --crate-name in {command} action")
+        if name == "--then-typing" and (sep or command != "theorem"):
+            raise ValueError(f"unexpected {token} in {command} action")
+        # A conditional IO harness can write an empty file without proving anything.
+        if name in {"--only", "--trial", "--no-callees", "--unproved", "--mir", "--if-io-tests"}:
             raise ValueError(f"unexpected {name} in {command} action")
         if name not in flags:
             continue
@@ -49,6 +58,41 @@ def theorem_flags(arguments, command="theorem"):
             raise ValueError(f"missing value for {name}")
         flags[name].add(value)
     return flags
+
+
+def proof_steps(actions, labels):
+    """Keep eligible steps separate by target ID and merge exceptions by label."""
+    steps = {key: set() for key in labels}
+    exceptions = {}
+    deferred = set()
+    configurations = {}
+    for action in actions:
+        key, step = action["targetId"], action["mnemonic"]
+        label = labels[key]
+        if step not in STEPS and step != "RattleVerdict":
+            steps[key].add(step)
+            continue
+        config = action.get("configurationId")
+        if configurations.setdefault(key, config) != config:
+            raise ValueError(f"mixed proof configurations for {label}")
+        args = action["arguments"]
+        flags = theorem_flags(args, step[6:].lower(), label)
+        if step in ("RattleTheorem", "RattleVerdict"):
+            for flag, values in flags.items():
+                if values:
+                    exceptions.setdefault(label, {}).setdefault(flag, set()).update(values)
+        if step == "RattleTheorem" and "--then-typing" in args:
+            deferred.add(key)
+            continue
+        steps[key].add(step)
+
+    # A library's theorem awaits typing. Programs and test libraries need a
+    # plain theorem even if a second, linked theorem has --then-typing.
+    for key in deferred:
+        if ("RattleTyping" in steps[key] and "RattleVerdict" not in steps[key]
+                and not labels[key].endswith(".tests")):
+            steps[key].add("RattleTheorem")
+    return steps, exceptions
 
 
 def inventory(graph, target):
@@ -65,19 +109,8 @@ def inventory(graph, target):
     if target not in labels.values():
         raise ValueError(f"missing requested library {target}")
 
-    steps = {key: set() for key in labels}
-    exceptions = {}
-    for action in graph["actions"]:
-        key = action["targetId"]
-        step = action["mnemonic"]
-        if step == "RattleLogic":
-            continue
-        label = labels[key]
-        steps[key].add(step)
-        if step == "RattleTheorem":
-            for flag, values in theorem_flags(action["arguments"]).items():
-                if values:
-                    exceptions.setdefault(label, {}).setdefault(flag, set()).update(values)
+    actions = (a for a in graph["actions"] if a["mnemonic"] != "RattleLogic")
+    steps, exceptions = proof_steps(actions, labels)
     for key, seen in steps.items():
         required = STEPS - {"RattleTyping"} if labels[key].endswith(".tests") else STEPS
         if required - seen:
@@ -87,6 +120,20 @@ def inventory(graph, target):
         "exceptions": {label: {name: sorted(values) for name, values in flags.items()}
                        for label, flags in exceptions.items()},
     }
+
+
+def check_release_compiler(compiler, revision):
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise ValueError(f"missing or non-executable Rattle compiler at {compiler}")
+    # build/rattle is ignored by Git. Check its bytes before running it.
+    with compiler.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    if digest != RATTLE_SHA256:
+        raise ValueError(f"release evidence requires Rattle {RATTLE_VERSION} x86_64-linux "
+                         f"with SHA-256 {RATTLE_SHA256}, got {digest}")
+    expected = f"rattle {RATTLE_VERSION} (commit {revision}, target x86_64-linux)\n"
+    if subprocess.check_output([compiler, "--version"]) != expected.encode():
+        raise ValueError(f"expected {expected.rstrip()} from {compiler} --version")
 
 
 def output(*args, cwd=ROOT):
@@ -101,8 +148,7 @@ def build(target):
     revision = output("git", "rev-parse", "HEAD", cwd=checkout)
     if not pin or revision != pin[1] or output("git", "status", "--porcelain", cwd=checkout):
         raise ValueError("expected a clean Rattle checkout at the MODULE.bazel pin")
-    if not (checkout / "build/rattle").is_file():
-        raise ValueError("missing Rattle compiler")
+    check_release_compiler(checkout / "build/rattle", revision)
     bazel = os.environ.get("BAZEL", "bazel")
     override = f"--override_module=rattle={checkout}"
     # A bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.

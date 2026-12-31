@@ -5,7 +5,6 @@ import hashlib
 import http.client
 import json
 import os
-from pathlib import Path
 import select
 import signal
 import subprocess
@@ -29,17 +28,6 @@ def revision():
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def executable():
-    checkout = Path(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle"))).resolve()
-    override = f"--override_module=rattle={checkout}"
-    bazel = os.environ.get("BAZEL", "bazel")
-    root = Path(check.output(bazel, "info", override, "execution_root"))
-    files = check.output(bazel, "cquery", override, "--output=files", TARGET).splitlines()
-    if len(files) != 1 or not files[0].endswith("/examples/evidence/evidence"):
-        raise ValueError("expected a single application executable")
-    return root / files[0]
 
 
 def exercise(binary):
@@ -115,8 +103,7 @@ def main():
     try:
         commit = revision()
         reviewed = json.loads(REVIEW.read_text())
-        build = release.collect(TARGET)
-        binary = executable()
+        build, binary = release.collect_executable(TARGET)
         before = digest(binary)
         manifest = subprocess.check_output([binary, "--manifest"], text=True, timeout=5).splitlines()
         observed = {"build": build, "manifest": manifest, "checks": exercise(binary)}

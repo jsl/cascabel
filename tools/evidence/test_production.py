@@ -64,14 +64,15 @@ class ProductionChecks(unittest.TestCase):
         store = dict(self.expected["store"], rattle=revision)
         with patch.dict(p.SQLITE_SOURCES, committed=Mock(read_bytes=lambda: app)), \
                 patch.object(p, "CHECK_INVENTORY") as inventory:
+            inventory.is_file.return_value = True
             inventory.read_bytes.return_value = check
             actual = p.inventory(web, store, self.expected["manifest"], verdicts)["sqlite"]
             self.assertEqual(actual["foreign"]["inventory_sha256"], hashlib.sha256(app).hexdigest())
             self.assertEqual(actual["verdicts"], verdicts)
             with self.assertRaisesRegex(ValueError, "different Rattle revisions"):
                 p.inventory(web, dict(store, rattle=p.HEADERLESS_RATTLE), self.expected["manifest"], verdicts)
-            inventory.read_bytes.side_effect = FileNotFoundError()
-            with self.assertRaises(FileNotFoundError):
+            inventory.is_file.return_value = False
+            with self.assertRaisesRegex(ValueError, r"missing reviewed check\.verdict\.axioms"):
                 p.inventory(web, store, self.expected["manifest"], verdicts)
         for target, other in ((p.SQLITE_CHECK, app), (p.SQLITE_VERDICT, check)):
             swapped = copy.deepcopy(verdicts)

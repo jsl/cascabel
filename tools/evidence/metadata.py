@@ -7,7 +7,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from check import STEPS, output, theorem_flags
+from check import STEPS, output, proof_steps
 
 KINDS = "^_(library|binary|hosted_binary|conditional_binary) rule$"
 
@@ -73,16 +73,7 @@ def sorted_flags(flags):
 def proof_actions(graph):
     """Retain individual target IDs so a second configuration cannot mask a missing step."""
     names = {t["id"]: t["label"] for t in graph["targets"]}
-    steps = {key: set() for key in names}
-    exceptions = {}
-    for action in graph["actions"]:
-        key, step = action["targetId"], action["mnemonic"]
-        steps[key].add(step)
-        if step in ("RattleTheorem", "RattleVerdict"):
-            command = step[6:].lower()
-            for flag, values in theorem_flags(action["arguments"], command).items():
-                if values:
-                    exceptions.setdefault(names[key], {}).setdefault(flag, set()).update(values)
+    steps, exceptions = proof_steps(graph["actions"], names)
     return names, steps, exceptions
 
 

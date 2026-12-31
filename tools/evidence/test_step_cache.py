@@ -25,6 +25,20 @@ class StepCacheTests(unittest.TestCase):
                     "//app:app": {"--unproved-module": {"store"}, "--axiom": {"ffi"}},
                 })
 
+    def test_each_step_must_invoke_its_command_unconditionally_for_the_right_crate(self):
+        for prefix in (WRAPPER, [COMPILER]):
+            for step in check.STEPS | {"RattleVerdict"}:
+                args = prefix + [step[6:].lower(), "--crate-name", "app"]
+                action = {"targetId": 1, "mnemonic": step, "arguments": args}
+                graph = {"targets": [{"id": 1, "label": "//pkg:app.crate"}], "actions": [action]}
+                self.assertIn(step, metadata.proof_actions(graph)[1][1])
+                for wrong in (["/bin/true"], prefix + ["build", "--crate-name", "app"],
+                              args[:-1] + ["other"], args + ["--crate-name", "other"],
+                              args + ["--if-io-tests", "t.rti"], args + ["--if-io-tests=t.rti"]):
+                    action["arguments"] = wrong
+                    with self.subTest(step=step, wrong=wrong), self.assertRaises(ValueError):
+                        metadata.proof_actions(graph)
+
     def test_direct_proofs_require_the_same_compiler_as_wrapped_proofs(self):
         for compiler in ("", "/bin/sh", "other/rattle", COMPILER.replace("rattle+", "other+"),
                          COMPILER.replace("k8-fastbuild", "../other")):
@@ -49,7 +63,8 @@ class StepCacheTests(unittest.TestCase):
 
     def test_partial_proofs_and_mir_outputs_cannot_count_as_full_actions(self):
         for prefix in (WRAPPER, [COMPILER]):
-            for command, options in (("theorem", ["--only", "first"]), ("theorem", ["--trial"]),
+            for command, options in (("theorem", ["--only", "first"]), ("theorem", ["--only=first"]),
+                                     ("theorem", ["--trial"]), ("theorem", ["--then-typing=x"]),
                                      ("theorem", ["--no-callees"]), ("verdict", ["--mir"]),
                                      ("verdict", ["--unproved"])):
                 args = prefix + [command, "--crate-name", "app", "--output", "out"] + options

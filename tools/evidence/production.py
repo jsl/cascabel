@@ -527,6 +527,7 @@ SQLITE_SOURCES = {"ffi": SQLITE/"src/ffi.rt", "bzl": SQLITE/"axioms.bzl",
 def sqlite_sources(revision):
     sources = {name: path.read_bytes() for name, path in SQLITE_SOURCES.items()}
     if revision != HEADERLESS_RATTLE:
+        require(CHECK_INVENTORY.is_file(), "missing reviewed check.verdict.axioms in db/sqlite/check")
         sources["committed_check"] = CHECK_INVENTORY.read_bytes()
     return sources
 
@@ -562,16 +563,6 @@ def bind(expected, observed, completed, before, after):
     return list(completed) + ["binding"]
 
 
-def binary_path():
-    checkout = Path(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle"))).resolve()
-    override = f"--override_module=rattle={checkout}"
-    bazel = os.environ.get("BAZEL", "bazel")
-    files = check.output(bazel, "cquery", override, "--output=files", WEB).splitlines()
-    require(len(files) == 1 and files[0].endswith("/examples/production_evidence/production_evidence"),
-            "expected one web executable")
-    return Path(check.output(bazel, "info", override, "execution_root")) / files[0]
-
-
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, choices=PORTS,
@@ -589,8 +580,7 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(scratch)
     revision = application.revision()
-    web_graph = release.collect(WEB)
-    binary = binary_path()
+    web_graph, binary = release.collect_executable(WEB)
     web_digest = DIGEST(binary)
     store_graph = release.collect(STORE)
     require((SQLITE/"vendor/sqlite3.c").is_file(),
@@ -634,4 +624,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        print(f"Production evidence unavailable: {error}", file=sys.stderr)
+        sys.exit(2)

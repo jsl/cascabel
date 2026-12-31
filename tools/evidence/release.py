@@ -111,7 +111,7 @@ def foreign_verdict(bazel, override, target, outputs):
     return {"sha256": hashlib.sha256(data).hexdigest(), "symbols": sorted(symbols)}
 
 
-def collect(target):
+def _collect(target):
     bazel, override, revision, outputs = check.build(target)
     scope = f'filter("^(//|@@?rattle.*//library/)", kind("{RULES}", deps({target})))'
     xml = check.output(bazel, "query", override, "--output=xml", "--xml:default_values", scope)
@@ -122,7 +122,28 @@ def collect(target):
     if result["proof_targets"][target]["kind"] == "_conditional_binary":
         result["foreign_verdict"] = foreign_verdict(bazel, override, target, outputs)
     result["rattle"] = revision
-    return result
+    return result, bazel, override, outputs
+
+
+def collect(target):
+    return _collect(target)[0]
+
+
+def collect_executable(target):
+    """Return the inventory and the strict executable to run from this build."""
+    result, bazel, override, outputs = _collect(target)
+    files = check.output(bazel, "cquery", override, "--output=files", target).splitlines()
+    suffix = "/" + target[2:].replace(":", "/")
+    if (result["proof_targets"][target]["kind"] != "_binary" or len(files) != 1
+            or not files[0].endswith(suffix) or ".." in Path(files[0]).parts):
+        raise ValueError(f"{target} expected a single application executable")
+    root = Path(check.output(bazel, "info", override, "execution_root"))
+    binary = (root / files[0]).resolve()
+    if outputs != [binary]:
+        raise ValueError(f"{target} executable differs between build and cquery")
+    if not binary.is_file():
+        raise ValueError(f"{target} missing application executable")
+    return result, binary
 
 
 def main():
@@ -145,6 +166,15 @@ def main():
                 "reviewed", "observed"))
             return 1
         else:
+            if args.target == "//tls/verdict:tls_verdict":
+                reviewed = check.ROOT / "tls/verdict/tls_verdict.verdict.axioms"
+                if reviewed.is_symlink() or not reviewed.is_file():
+                    raise ValueError(f"expected reviewed {reviewed.name} to be a regular file")
+                digest = hashlib.sha256(reviewed.read_bytes()).hexdigest()
+                if digest != observed["foreign_verdict"]["sha256"]:
+                    print(f"{reviewed.name} differs from the built inventory for {args.target}",
+                          file=sys.stderr)
+                    return 1
             print(f"{args.target} matches reviewed evidence including "
                   f"{len(observed['exceptions'])} exception-bearing labels and "
                   f"{len(observed['native_rules'])} local native rules.")

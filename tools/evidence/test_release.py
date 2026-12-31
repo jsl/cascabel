@@ -75,12 +75,45 @@ class VerdictTests(unittest.TestCase):
     def test_release_requires_one_pair_for_the_requested_target(self):
         app = "bazel-out/k8-fastbuild/bin/pkg/app"
         other = "bazel-out/k8-fastbuild/bin/other/app"
+        parent = "bazel-out/../bin/pkg/app"
         inventory = app + ".verdict.axioms"
         for files in ([inventory], [inventory, app, other], [inventory, app, inventory],
-                      [inventory, other], [other, other + ".verdict.axioms"]):
+                      [inventory, other], [other, other + ".verdict.axioms"],
+                      [parent, parent + ".verdict.axioms"]):
             with self.subTest(files=files), patch.object(release.check, "output", return_value="\n".join(files)), \
-                    self.assertRaises(ValueError):
+                    self.assertRaisesRegex(ValueError, "missing (unique|matching) verdict"):
                 release.foreign_verdict("bazel", "", "//pkg:app", [])
+
+    def test_collect_checks_the_entire_conditional_executable(self):
+        target = "//pkg:app"
+        xml = (f'<query><rule name="{target}" class="_conditional_binary">'
+               '<boolean name="proved" value="true"/></rule></query>')
+        graph = {"ruleClasses": [{"id": 1, "name": "_conditional_binary"}],
+                 "targets": [{"id": 1, "label": target, "ruleClassId": 1}],
+                 "actions": [{"targetId": 1, "mnemonic": "RattleVerdict",
+                              "arguments": ["rattle", "verdict", "--crate-name", "app"]}]}
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        app = root / "bazel-out/k8-fastbuild/bin/pkg/app"
+        inventory = app.with_suffix(".verdict.axioms")
+        app.parent.mkdir(parents=True)
+        # Put the exit status beyond the first 4 KiB and change only that byte.
+        code = b"#!/bin/sh\n#" + b" " * 4096 + b"\nexit 0"
+        data = b"executable: 4114 bytes, hash 812d2180e851caae369bb9991b222cab\n" + self.assumptions
+        app.write_bytes(code)
+        app.chmod(0o700)
+        inventory.write_bytes(data)
+        files = f"{app.relative_to(root)}\n{inventory.relative_to(root)}"
+
+        def collect():
+            with patch.object(release.check, "build", return_value=("bazel", "", "rev", [app, inventory])), \
+                    patch.object(release.check, "output", side_effect=[xml, json.dumps(graph), files, str(root)]):
+                return release.collect(target)
+
+        self.assertEqual(collect()["foreign_verdict"],
+                         {"sha256": hashlib.sha256(data).hexdigest(), "symbols": ["ffi::read", "ffi::write"]})
+        app.write_bytes(code[:-1] + b"1")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            collect()
 
 
 class ReleaseTests(unittest.TestCase):
@@ -107,6 +140,38 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release.check, "output", return_value="bazel-out/bin/example"):
             with self.assertRaisesRegex(ValueError, "assumptions"):
                 release.foreign_verdict("bazel", "", "//a:a", [])
+
+    def test_tls_baseline_requires_the_complete_reviewed_inventory(self):
+        target = "//tls/verdict:tls_verdict"
+        data = VerdictTests.header + VerdictTests.assumptions
+        observed = {"target": target, "exceptions": {}, "native_rules": {},
+                    "foreign_verdict": {"sha256": hashlib.sha256(data).hexdigest()}}
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reviewed = root / "tls/verdict/tls_verdict.verdict.axioms"
+        reviewed.parent.mkdir(parents=True)
+        baseline = root / "reviewed.json"
+        baseline.write_text(json.dumps(observed))
+        argv = ["release.py", target, "--candidate"]
+        with patch.object(release.check, "ROOT", root), patch.object(release.sys, "argv", argv), \
+                patch.object(release, "collect", return_value=observed), \
+                patch.object(release.sys, "stdout", new_callable=io.StringIO) as out, \
+                patch.object(release.sys, "stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(release.main(), 0)
+            self.assertEqual(json.loads(out.getvalue()), observed)
+            self.assertFalse(reviewed.exists())
+
+            argv[2:] = ["--baseline", str(baseline)]
+            self.assertEqual(release.main(), 2)
+            self.assertIn(reviewed.name, err.getvalue())
+            for stale in (data.replace(b"9e77", b"9e78"), data.replace(b"  \r\n", b"  \n")):
+                reviewed.write_bytes(stale)
+                self.assertEqual(release.main(), 1)
+                self.assertEqual(reviewed.read_bytes(), stale)
+            reviewed.write_bytes(data)
+            self.assertEqual(release.main(), 0)
+            built = reviewed.rename(root / "built")
+            reviewed.symlink_to(built)
+            self.assertEqual(release.main(), 2)
 
     def test_baseline_is_bound_to_requested_target_and_detects_drift(self):
         path = Path(__file__).with_name("baselines") / "tls_verdict.json"

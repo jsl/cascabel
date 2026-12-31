@@ -18,13 +18,20 @@ def library_graph():
         for step in check.STEPS:
             if item["id"] == 3 and step == "RattleTyping":
                 continue
-            args = ["rattle", "theorem", "--crate-name", "example"]
+            crate = item["label"].split(":")[1].split(".")[0]
+            args = ["rattle", step[6:].lower(), "--crate-name", crate]
             actions.append({"targetId": item["id"], "mnemonic": step, "arguments": args})
     return {"ruleClasses": [{"id": 1, "name": "_library"}],
             "targets": targets, "actions": actions}
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_release_compiler_matches_the_money_proof_workflow(self):
+        workflow = check.ROOT / ".github/workflows/money-proof-and-checks.yml"
+        lines = [line.strip() for line in workflow.read_text().splitlines()]
+        for name, value in (("RATTLE_VERSION", check.RATTLE_VERSION), ("RATTLE_SHA256", check.RATTLE_SHA256)):
+            self.assertEqual([line for line in lines if line.startswith(name + ":")], [f"{name}: {value}"])
+
     def test_dependency_exclusions_and_test_axioms_are_visible_at_root(self):
         graph = library_graph()
         for action in graph["actions"]:
@@ -38,6 +45,30 @@ class EvidenceTests(unittest.TestCase):
             "//dep:dep": {"--unproved-module": ["store"]},
             "//dep:dep.tests": {"--axiom": ["example.assumption"]},
         })
+
+    def test_linked_test_theorem_does_not_replace_the_plain_one(self):
+        graph = library_graph()
+        linked = next(a for a in graph["actions"] if a["targetId"] == 3
+                      and a["mnemonic"] == "RattleTheorem")
+        linked["arguments"] += ["--then-typing", "--axiom=linked"]
+        with self.assertRaisesRegex(ValueError, "dep.tests missing .*RattleTheorem"):
+            check.inventory(graph, "//app:app")
+        graph["actions"].append(dict(linked, arguments=["rattle", "theorem", "--crate-name", "dep"]))
+        result = check.inventory(graph, "//app:app")
+        self.assertEqual(result["exceptions"], {"//dep:dep.tests": {"--axiom": ["linked"]}})
+
+    def test_typing_must_match_the_theorems_configuration(self):
+        graph = library_graph()
+        for action in graph["actions"]:
+            action["configurationId"] = 1
+            if action["mnemonic"] == "RattleTheorem" and action["targetId"] == 2:
+                action["arguments"].append("--then-typing")
+            if action["mnemonic"] == "RattleTyping" and action["targetId"] == 2:
+                typing = action
+        check.inventory(graph, "//app:app")
+        typing["configurationId"] = 2
+        with self.assertRaisesRegex(ValueError, "mixed proof configurations"):
+            check.inventory(graph, "//app:app")
 
     def test_missing_dependency_theorem_is_unknown(self):
         graph = library_graph()
