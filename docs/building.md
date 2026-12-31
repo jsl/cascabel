@@ -13,8 +13,10 @@ in `db/`.
 - x86-64 Linux with AVX2.
 - [Rattle Foundation](https://github.com/rattle-foundation/rattle) sources,
   compiler and AnTT checker at the revision pinned in `MODULE.bazel`.
-- `bazel` (9.3.1) and `node` on `PATH`. Node runs the JavaScript checks; they
-  are skipped without it.
+- `bazel` (9.3.1) and `node` on `PATH`. Use Node 24 for the live WebSocket
+  checks. The reconnect tests rely on a close event after a failed connection.
+  Node 22.16.0 failed those cases locally. The root check skips the JavaScript
+  tests if Node is missing.
 - Python 3.11 or later, a C compiler and, for script builds that use SQLite, the system
   `libsqlite3`.
 
