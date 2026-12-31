@@ -94,7 +94,7 @@ Costs on this host, with the shared disk cache warm:
 | `push_all`, `push_text_escaped`, `push_attribute_escaped`, `push_json_string`: output ≡ old ++ spec escape | proved |
 | `escape_text`: `result ≡ specs.escape_text text` and **new** `ensures safe { text_safe result }`: no raw `<` or `>` | proved |
 | `escape_attribute`: `result ≡ specs.escape_attribute value` and **new** `ensures safe { attribute_safe result }`: no raw `<`, `>`, `"` or `'` | proved |
-| `Safety.escape_text-bound` in [Safety.antt](proofs/Safety.antt) bounds escaped HTML text by five times the input byte length. An ampersand reaches the bound. | proved |
+| `Safety.escape_text-bound` in [Safety.antt](proofs/Safety.antt) bounds escaped HTML text by five times the input byte length. `Safety.escape_text-bound-reached` shows that an ampersand reaches the bound. Both theorems concern the specification. The public contract states exact output and gives no explicit length bound. | proved |
 | `Safety.escape_text-safe`, `escape_attribute-safe` (theorems on the specs) | proved |
 | `Safety.json_escape-script_safe`: `json_escape` output holds no `<`, `>` or `&` for byte input | proved (new) |
 | `Safety.decode-encode`: `decode p (encode xs) ≡ xs` for bytes; `pushed-segment-clean` | proved (hypothesis restated as `all_bytes xs ≡ true`; it was an unusable `free_of` form) |

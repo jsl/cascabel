@@ -151,3 +151,6 @@ escape_text-bound [] = omega
 escape_text-bound (x ∷ xs) =
     omega (length-append (escape_text_byte x) (escape_text xs),
            escape_text_byte-bound x, escape_text-bound xs)
+
+pub escape_text-bound-reached : length (escape_text (38 ∷ [])) ≡ 5
+escape_text-bound-reached = refl
