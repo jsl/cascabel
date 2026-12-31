@@ -1,8 +1,7 @@
 # SQLite: what is verified, and what is trusted
 
-The original review was on 2026-12-19, Rattle `3237c1496`,
-branch `lane/sqlite-ffi-contracts`. The [reproduction steps](#reproducing) use
-Rattle Foundation `v0.1.0-preview.4`.
+The original review on 2026-12-19 used Rattle `3237c1496`.
+The [reproduction steps](#reproducing) use Rattle Foundation `v0.1.0-preview.4`.
 
 A program that uses Cascabel's SQLite backend (`db/sqlite`, crate `db_sqlite`) can get a
 **conditional verdict**: its MIR keeps `main`'s contract *if* each of 26 foreign contracts holds.
@@ -357,12 +356,16 @@ db/sqlite/scripts/fetch-sqlite.sh &&
 `verdict-report.sh` builds the four targets above and stops if Bazel fails.
 Before running either program, it checks the first line of each generated
 `.verdict.axioms` file against the corresponding executable. Rattle Foundation
-writes `executable: N bytes, hash H`, where `N` is the executable's byte count
-and `H` joins two 64-bit FNV-1a hashes as 32 lowercase hexadecimal digits.
-The checker recomputes both hashes from the executable. The remaining bytes
-must match across the two files, including the conditional heading, signatures,
-clauses and footer. Each path in `SQLITE_AXIOMS` must appear exactly once.
-Wildcards and logical axioms are refused.
+writes `executable: N bytes, hash H`, where `N` is the executable's byte count.
+`H` joins two 64-bit hashes, each written as 16 lowercase hexadecimal digits.
+The first is FNV-1a. The second uses a different starting value and multiplier.
+The [checker](../tools/evidence/verdict.py) recomputes both from the executable.
+This non-cryptographic check can catch a file mix-up. It does not authenticate
+either file.
+
+The remaining bytes must match across the two files, including the conditional
+heading, signatures, clauses and footer. Each path in `SQLITE_AXIOMS` must
+appear exactly once. Wildcards and logical axioms are refused.
 
 The script runs the minimal application twice on one fresh database and the
 self-check on separate files. The report includes both inventories verbatim

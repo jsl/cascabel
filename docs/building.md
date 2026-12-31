@@ -125,16 +125,16 @@ client/runtime/test/browser.sh   # headless Chromium against the built stopwatch
 flags such as `-O3` or `--threads 8` to every final link. `WITH_TLS=1` adds the
 binaries that link `rustls` (needs cargo).
 
-By default `build.sh` builds each library crate once, with Rattle's
+By default (`REUSE=1`), `build.sh` builds each library crate once, with Rattle's
 `interface`, `bodies` and `object` steps, as Bazel's rules do, then links every
 binary against those `.rti` files. The standard library is rebuilt only when
 the compiler or the library changes. `REUSE=0` builds each binary from source
 in a single command instead.
 
-The default unproved build checks types and linearity. In crates outside
-the standard library, it also checks bounds and arithmetic overflow at run
-time. A narrowing integer cast keeps the low bits. Neither mode proves
-contracts. Use the verified build below to check them.
+With `REUSE=1` or `REUSE=0`, `build.sh` checks types and linearity and skips
+contract proofs. By default, it also checks bounds and arithmetic overflow
+at run time outside the standard library. A narrowing integer cast keeps
+the low bits. Use the verified build below to check contracts.
 
 ## Rattle, proved (Bazel)
 
@@ -159,10 +159,16 @@ bazel shutdown                                      # when finished for a while
 `verify.sh` runs one `bazel build` per crate and prints a table. The verdict is
 the build's exit status (`proved`, `built unproved`, `FAILS (step)`, `blocked
 by` a crate below, or `not analysed`). Axioms and unproved modules are read
-from the actions Bazel plans (`bazel aquery`). With `RATTLE_CHECKOUT` exported
-it passes the override itself. `VERIFY_STRICT=1` makes it exit 1 unless every
-crate is proved; missing evidence exits 2 in either mode. Go by exit status:
-an old executable stays in `bazel-bin` after a failed build.
+from the actions Bazel plans (`bazel aquery`). `VERIFY_STRICT=1` makes it exit 1
+unless every crate is proved. Missing evidence exits 2 in either mode.
+Go by exit status. An old executable stays in `bazel-bin` after a failed build.
+
+With a nonempty `RATTLE_CHECKOUT`, `verify.sh` requires a clean Git checkout
+at the full `MODULE.bazel` pin and an executable `build/rattle`. Untracked
+files count unless ignored. If a check fails, the script exits 2 before
+querying Bazel. If the checks pass, it supplies the override to Bazel.
+An empty or unset variable leaves the override to Bazel without these
+checks. `verify.sh` does not check the compiler's hash.
 
 The v0.2.2 run with Rattle `3237c149` proved **109 of 121** targets. Two of them,
 `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, are binaries
@@ -196,9 +202,12 @@ python3 -B tools/evidence/production.py --port 39264  # production evidence (fet
 ```
 
 These compare the build's inventory (dependencies, proof exceptions, foreign
-assumptions, contract locks) with reviewed baselines. They do not authenticate
-the compiler or certify behaviour beyond the tests they run. See
-[the evidence tools](../tools/evidence/README.md).
+assumptions, contract locks) with reviewed baselines. The
+[evidence tools](../tools/evidence/README.md) also require `build/rattle`
+to match the [published x86-64 Linux compiler](#install-rattle) by SHA-256
+and version. A local bootstrap may produce different bytes. The checks
+cannot establish how the compiler was built or certify behaviour beyond
+the tests they run.
 
 ## Proxy check with rustc and Node
 

@@ -30,7 +30,9 @@ baseline acknowledges those limits. It does not establish transaction semantics.
 
 The check builds the requested library, then reads Bazel's JSON action graph
 for its dependencies, including test variants. It checks the planned theorem
-arguments for axioms and excluded modules. The build supplies the verdict.
+arguments for axioms and excluded modules. A library verdict requires a
+successful build and the requested target's up-to-date heading. The checker
+does not inspect library output files.
 The action graph supplies metadata, including actions Bazel may have cached
 or planned without running. For each local package with CONTRACTS.lock we
 also run the existing text-based lock check and record the lock file digest.
@@ -58,10 +60,16 @@ with --baseline. Candidate mode only collects evidence.
 This first check supports Rattle library targets at the pinned rules version.
 It rejects unsupported target kinds. It compares the set of libraries and
 exceptions, without tracking individual dependency edges. It assumes a stable
-working tree during the run and trusted build tools. It checks the source pin,
-but cannot establish the compiler's provenance. It does not cover linked
+working tree during the run and trusted build tools. It does not cover linked
 programs, foreign verdict files, application behavior or the strength of a
 specification. Keep running the application tests and contract mutation checks.
+
+Before building, `check.py`, `release.py`, `application.py` and `production.py`
+require a clean Rattle checkout at the pin and an executable `build/rattle`
+matching the [published compiler](../../docs/building.md#install-rattle) by
+SHA-256 and exact version string, including commit and target. This applies
+to candidates too. A match identifies the compiler bytes. How the compiler
+was built remains a trust assumption.
 
 ## Local release check
 
@@ -103,8 +111,10 @@ library exclusions.
 For a conditional binary such as `//tls/verdict:tls_verdict`, `release.py`
 requires one executable and its matching `.verdict.axioms` file. The paths
 reported by `bazel build` and `bazel cquery` must agree after resolving
-symlinks. The checker recomputes the executable's byte count and both 64-bit
-FNV-1a hashes in the first line.
+symlinks. The [checker](verdict.py) recomputes the executable's byte count
+and both 64-bit hashes in the header. The first is FNV-1a. The second uses
+a different starting value and multiplier. This non-cryptographic check can
+catch a file mix-up. It does not authenticate either file.
 A missing or mismatched header makes evidence unavailable (exit 2).
 `foreign_verdict.symbols` lists the assumption paths. `foreign_verdict.sha256`
 covers the **entire assumptions file**, including the header. This field
@@ -116,7 +126,7 @@ The gate compares Bazel's declared graph with configured proof actions at
 the pinned rule version. A library build covers its own default checks.
 Native rule names do not attest to native code contents. Unlocked packages
 have no contract digest. The gate cannot detect every semantic weakening,
-authenticate the compiler, or establish listener behavior or deployment
+establish compiler correctness, or verify listener behavior or deployment
 configuration. A change to an unlocked contract may leave the inventory
 unchanged. Keep application tests and semantic review in the release process.
 
@@ -140,6 +150,10 @@ mkdir -p build/evidence &&
   out=$(mktemp -d build/evidence/application.XXXXXX) &&
   python3 -B tools/evidence/application.py > "$out/application.json"
 ```
+
+Both this gate and the production harness require the single application
+executable reported by `bazel cquery` to resolve to the same file reported
+by `bazel build` before reading the manifest or starting the service.
 
 The gate builds //examples/evidence:evidence, reads the manifest emitted
 by that program, starts the same executable through the supervisor on an

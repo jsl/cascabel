@@ -34,7 +34,9 @@ tests.
 Verified builds use Bazel and `node` (for JS/Wasm checks) from `PATH`, with:
 
 - `RATTLE_CHECKOUT`: path to a clean Rattle checkout directory containing
-  `build/rattle` at the commit pinned in [MODULE.bazel](../MODULE.bazel).
+  `build/rattle`. For current sources, [MODULE.bazel](../MODULE.bazel) pins
+  [Rattle v0.1.0-preview.4](building.md#install-rattle) at
+  `9e57822798fe1ee3dd8db771fc9cd88ac631c053`.
 - `CASCABEL_SCRATCH`: absolute path to a disk-backed scratch directory
   (default: `~/.cache/cascabel`).
 

@@ -6,10 +6,16 @@ database adapters, optional libraries and a supervised listener. Start with
 
 ## Verification snapshot
 
-The release run of `./verify.sh` reported **109 of 121 targets proved**.
-The count includes conditional binary verdicts. A target can establish memory
-safety while leaving application behaviour to tests. Read the assumptions and
-excluded modules alongside each result.
+For Cascabel v0.2.2 (December 2026), `./verify.sh` with Rattle `3237c1496`
+reported **109 of 121 targets proved**. With Rattle Foundation `9e5782279`,
+nine local batches of `VERIFY_STRICT=1 ./verify.sh` covered all 121 targets.
+The same twelve remained unproved. Bazel reused cached results, so the
+timings do not measure a cold build.
+
+Both counts include conditional binary verdicts. A proof may cover memory
+safety alone. The `Unproved modules` column in `verify.sh` covers the target
+and its tests. Across Rattle's `core`, `alloc` and `std`, upstream exclusions
+rose from 12 to 17 modules, counting each module once per library.
 
 | Remaining targets | Count | Meaning |
 | --- | ---: | --- |

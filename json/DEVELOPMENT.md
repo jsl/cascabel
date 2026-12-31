@@ -3,11 +3,12 @@
 > Most of these notes were written before the proofs were finished. [PROOF-STATUS.md](PROOF-STATUS.md)
 > records what a verified build has checked; if the two differ, it is the one to follow.
 
-> **Real Rattle update (2026-12-18).** The stage-2 Rattle compiler now builds this crate
-> **unchanged** with `rattle build --unproved`; the Rattle-built self-check passes all 281 036
-> checks, and `broken/early_return.rt` is **refused** with three linearity errors
-> ("a value that can't be dropped is lost here"). Run `./check-with-rattle.sh`. That build
-> skips the proofs, and it has no run-time bounds or overflow checks in plain Rattle.
+> **Real Rattle update (2026-12-18).** The stage-2 Rattle compiler built this crate
+> **unchanged** with `rattle build --unproved`. The self-check passed all 281 036 checks,
+> and Rattle **refused** `broken/early_return.rt` with three linearity errors
+> ("a value that can't be dropped is lost here"). That compiler skipped proofs and run-time
+> bounds and overflow checks in plain Rattle. With Rattle preview.4, `./check-with-rattle.sh`
+> still skips proofs but checks bounds and overflow in this crate by default.
 > Details, timings and every finding: [RATTLE-COMPILE.md](RATTLE-COMPILE.md). Parts of the
 > status text below predate this.
 

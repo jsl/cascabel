@@ -50,6 +50,8 @@ VERIFY_STRICT=1 ./verify.sh //core:cascabel_core
 
 The fast check runs the core self-check in an unproved build. The strict check verifies the theorem. In a disposable branch, try changing the final factor from five to four. A single ampersand disproves that claim. Check that the theorem step rejects the change, restore five and rerun. An environment or syntax error tells you nothing about the bound.
 
+> **Earlier run.** Both checks passed at Cascabel `3c7e383` with Rattle `3237c149`. To repeat that run in a separate directory, follow [quickstart steps 1–3](quickstart.md#steps) and clone Cascabel as above beside `rattle/`. After `cd cascabel-input`, run `git checkout --detach 3c7e383`, `unset RATTLE` and `export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"` before the two checks.
+
 Two small extensions are available to contributors.
 
 - **HTML attributes.** Prove an upper bound for `escape_attribute`. A double quote becomes `&quot;`. Check empty input and a string of quotes.

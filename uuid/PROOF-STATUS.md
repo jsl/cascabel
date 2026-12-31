@@ -1,7 +1,7 @@
 # shed_uuid: proved vs tested
 
-Pilot, 2026-12-19, Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56` (the commit pinned in
-../MODULE.bazel). Contracts are `candidate-unreviewed`; there is no `CONTRACTS.lock`.
+The 2026-12-19 pilot used Rattle `3237c1496bb7566637d2bacf51c67d8c984d4e56`,
+the commit pinned at the time. Contracts are `candidate-unreviewed`. There is no `CONTRACTS.lock`.
 
 On 2026-12-19 the verified build (`bazel --batch build --jobs=4 --override_module=rattle=...
 //uuid:shed_uuid`) passed: `tools/agent/check uuid --planted` reports **19 of 19 functions

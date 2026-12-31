@@ -102,7 +102,9 @@ More in [docs/contracts.md](docs/contracts.md).
 
 ## What is proved
 
-The recorded `./verify.sh` run proved **109 of 121** Bazel targets.
+The Cascabel v0.2.2 run of `./verify.sh` with Rattle `3237c1496` proved
+**109 of 121** Bazel targets. A separate [local check](docs/status.md#verification-snapshot)
+with Rattle Foundation `9e5782279` proved the same 109.
 
 | Crate | Verified build |
 |---|---|
