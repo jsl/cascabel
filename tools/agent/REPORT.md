@@ -9,7 +9,8 @@ that names the files and without a report or a `status.json`, if a source of the
 during the run (`*.rt`, `*.rs`, `*.antt`, `*.bazel`, `*.bzl`, `*.c`, `*.h`, of any crate, but not in a
 folder that is a link). Not looked at: `build/` and `bazel-*` at the top of the checkout, names that
 begin with a dot, and the output folder (only its `agent-logs`, if it holds the checkout). An old `FILE` is emptied when the run starts, so a run that is stopped leaves
-no old report.
+no old report. A new `status.json` takes the place of the old one at once: a reader finds no part of one, and a run
+that is stopped leaves the old one. (One of another user or group, or in a folder without write access, is written in place.)
 
 Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the details.
 
