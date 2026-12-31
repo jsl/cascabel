@@ -5,7 +5,12 @@
 # PLANTED=1 also plants each bug of scope/planted-selfcheck.json in a copy of scope/src (the tested shell),
 # rebuilds the self-check against it, and requires the self-check to FAIL for every one, on every
 # backend that the unchanged self-check passed on in this run, with the checks that the bug's "fails"
-# names (if it has any) among those that fail.
+# names (if it has any) among those that fail. A list without a bug is refused.
+# Every demo in scope/broken must be refused with the text after its "// expect:"; one without that text fails.
+# The run also fails if, at its end, a source of this checkout (as tools/evidence/sources.py lists them) or another
+# file that it reads (this script, usage/tenant_jobs.expected, sources.py itself, with PLANTED=1 the list of bugs) is
+# not what it was at the start: no step then saw the whole of what would pass. Not noticed: a change that was undone
+# before the end, and one of the compiler, of Rattle's libraries or of the SQLite library.
 #
 # PostgreSQL: with CASCABEL_PG_HOST, CASCABEL_PG_PORT, CASCABEL_PG_USER, CASCABEL_PG_DATABASE and
 # CASCABEL_PG_PASSWORD (or CASCABEL_PG_PASSWORD_FILE) set, as for db/postgres/check-with-rattle.sh,
@@ -35,6 +40,14 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/run.XXXXXXXX")
 cd "$work"
+python3 "$root/tools/evidence/sources.py" save "$work/sources" .
+read_here=(check-with-rattle.sh usage/tenant_jobs.expected ../tools/evidence/sources.py)   # not among those sources
+[ "${PLANTED:-0}" != 1 ] || read_here+=(planted-selfcheck.json)
+(cd "$here" && sha256sum -- "${read_here[@]}") > "$work/read_here"
+if [ "${PLANTED:-0}" = 1 ]; then
+    n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$here/planted-selfcheck.json")
+    [ "$n" -gt 0 ] || { echo "FAIL: PLANTED=1, but there is no planted bug in $here/planted-selfcheck.json" >&2; exit 1; }
+fi
 backends="memory sqlite"
 if [ -n "${CASCABEL_PG_HOST:-}" ]; then
     backends+=" postgres"
@@ -135,6 +148,7 @@ echo "tenant_jobs: output as expected"
 for demo in "$here"/broken/*.rs; do
     expect=$(sed -n 's|^// expect: *||p' "$demo" | head -1)
     errors=$(sed -n 's|^// errors: *||p' "$demo" | head -1)
+    [[ $expect == *[![:space:]]* ]] || { echo "FAIL: $demo has no text after // expect:, so any error would do" >&2; exit 1; }
     args=()
     direct=""
     for c in core os access heap global alloc std; do args+=(--interface "$c.rti" --codegen-interface "$c.rtc"); done
@@ -156,7 +170,6 @@ done
 
 if [ "${PLANTED:-0}" = 1 ]; then
     unset 'base_objects[${#base_objects[@]}-1]'   # the real cascabel_scope.rto (compiled last)
-    n=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$here/planted-selfcheck.json")
     for ((i = 0; i < n; i++)); do
         m="$work/planted$i"
         mkdir -p "$m"
@@ -214,8 +227,11 @@ PY
         more=$(($(wc -l < "$m/memory.failed") - 8))
         [ "$more" -le 0 ] || echo "    and $more more"
     done
-    echo "planted bugs: $n of $n refused on each of: $backends"
 fi
+
+{ python3 "$root/tools/evidence/sources.py" check "$work/sources" "$out" && (cd "$here" && sha256sum --quiet -c "$work/read_here"); } ||
+    { echo "FAIL: a file that this check is of changed during the run, so its results count for nothing" >&2; exit 1; }
+[ "${PLANTED:-0}" != 1 ] || echo "planted bugs: $n of $n refused on each of: $backends"
 
 cd "$root"
 # Only this invocation's generated artifacts, after every check passed.

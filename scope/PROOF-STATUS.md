@@ -17,6 +17,10 @@ Commands (from the repository root, unproved): `OUT=<scratch> scope/check-with-r
 `PLANTED=1 OUT=<scratch> scope/check-with-rattle.sh`. Verified: `./verify.sh //scope:cascabel_scope`
 or `bazel build //scope:all`.
 
+The script fails, and so gives no evidence, when `PLANTED=1` finds no bug in the list, when a demo in
+`scope/broken` has no text after its `// expect:`, and when a source of the checkout or another file that it reads
+is not the same at its end as at its start. Its header says which files, and which changes it does not notice.
+
 The PostgreSQL part takes the settings and the address and database rules of
 `db/postgres/check-with-rattle.sh` (`CASCABEL_PG_HOST`, `_PORT`, `_USER`, `_DATABASE`, and
 `_PASSWORD` or `_PASSWORD_FILE`; [the server it needs](../db/postgres/USAGE.md)). It makes
