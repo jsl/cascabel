@@ -961,9 +961,12 @@ def write_whole(path, text):
 
 def write_status_json(report, directory, crate_dirs, root):
     """Write DIR/status.json when the run reported a single proof entry for DIR."""
+    path = os.path.join(directory, "status.json")
     checked = os.path.realpath(directory)
     matches = [p for p in report["proof"] if os.path.realpath(os.path.join(root, p["dir"])) == checked]
     if len(matches) != 1:
+        print(f"check: --write-status skipped {path!r} (expected one proof entry for the checked folder, found {len(matches)})",
+              file=sys.stderr)
         return
     main = matches[0]
     by = {s["name"]: s for s in report["steps"]}
@@ -989,7 +992,7 @@ def write_status_json(report, directory, crate_dirs, root):
     if len(report["proof"]) > 1:
         status["other_crates"] = [{k: p[k] for k in ("crate", "verdict", "proved", "open", "axioms", "unproved_modules")}
                                   for p in report["proof"] if p is not main]
-    write_whole(os.path.join(directory, "status.json"), json.dumps(status, indent=2, ensure_ascii=False) + "\n")
+    write_whole(path, json.dumps(status, indent=2, ensure_ascii=False) + "\n")
 
 
 def render_md(report) -> str:

@@ -12,6 +12,10 @@ begin with a dot, and the output folder (only its `agent-logs`, if it holds the 
 no old report. A new `status.json` takes the place of the old one at once: a reader finds no part of one, and a run
 that is stopped leaves the old one. (One of another user or group, or in a folder without write access, is written in place.)
 
+`--write-status` uses the unique proof entry whose directory matches `DIR`. If zero or several
+entries match, the command reports the count on stderr and leaves any existing `DIR/status.json`
+in place. The report and gate still describe the checks that ran.
+
 Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the details.
 
 ## Top level

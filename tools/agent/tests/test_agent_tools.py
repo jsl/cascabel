@@ -2466,6 +2466,7 @@ class StatusWrite(CheckRun):
                 self.write(mod, {"c/status.json": "old status"})
                 code, report, _ = self.check(mod, "--write-status", crate=crate, build_table=table)
                 self.assertEqual(code, 0)
+                self.assertEqual(self.stderr, "")
                 self.assertEqual([(p["crate"], p["verdict"]) for p in report["proof"]], [("dep", "not_run"), ("c", "proved")])
                 doc = json.loads(self.read(mod, "c", "status.json"))
                 self.assertEqual((doc["crate"], doc["verdict"]), ("c", "proved"))
@@ -2494,9 +2495,23 @@ class StatusWrite(CheckRun):
         other = self.proof("other", "c/other", "proved")
         first = self.proof("first", "c", "proved")
         second = self.proof("second", "c", "not_run")
-        for proofs in ([], [dep], [dep, other], [first, second], [second, first]):
+        for proofs, count in (([], 0), ([dep], 0), ([dep, other], 0), ([first, second], 2), ([second, first], 2)):
             with self.subTest(proofs=[p["crate"] for p in proofs]):
-                self.assertEqual(self.write_status(self.crate(), proofs), "old status")
+                mod, err = self.crate(), io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(self.write_status(mod, proofs), "old status")
+                self.assertIn(f"--write-status skipped {os.path.join(mod, 'c', 'status.json')!r}", err.getvalue())
+                self.assertIn(f"expected one proof entry for the checked folder, found {count}", err.getvalue())
+
+    def test_only_a_child_crate_reports_why_the_requested_status_was_skipped(self):
+        mod = self.crate(files={"c/dep/src/lib.rt": "", "c/dep/BUILD.bazel": 'rattle_library(name = "dep")\n'})
+        table = bt.Table({"dep": bt.Crate("dep", os.path.join(mod, "c", "dep", "src", "lib.rt"), [])}, {}, "")
+        code, report, _ = self.check(mod, "--write-status", "--only", "dep", build_table=table)
+        self.assertEqual(code, 0)
+        self.assertTrue(report["gate"]["passed"])
+        self.assertEqual([p["dir"] for p in report["proof"]], ["c/dep"])
+        self.assertEqual(self.read(mod, "c", "status.json"), "old status")
+        self.assertIn("expected one proof entry for the checked folder, found 0", self.stderr)
 
 
 class PlantedCopy(CheckRun):
