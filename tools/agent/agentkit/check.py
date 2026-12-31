@@ -18,7 +18,9 @@ step that ended in `error`, or a source that changed during a run with --planted
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import errno
 import importlib.util
 import json
 import os
@@ -929,6 +931,34 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
     return report
 
 
+def write_whole(path, text):
+    """TEXT goes to a new file beside PATH, which then takes its place: a reader, and a run that is stopped, find the old text or
+    all of the new one. A link and what it leads to stay. What cannot be replaced, or would change its owner or group, is written in
+    place. Not for --out: its caller may hold the file open, and would go on reading the old one."""
+    def write(name, mode="w"):
+        with open(name, mode, encoding="utf-8") as fh:
+            fh.write(text)
+    real, there = os.path.realpath(path), os.path.exists(path)
+    folder = os.path.dirname(real)
+    if there and not (os.path.isfile(path) and os.stat(path).st_uid == os.geteuid() and os.access(path, os.W_OK) and os.access(folder, os.W_OK)):
+        return write(path)
+    new = os.path.join(folder, f".agent-check.{os.urandom(8).hex()}")
+    try:
+        write(new, "x")   # not by mkstemp: a new file gets the rights that the umask gives
+        if there:
+            if os.stat(new).st_gid != os.stat(real).st_gid:
+                return write(path)
+            shutil.copymode(real, new)
+        os.replace(new, real)
+    except OSError as e:
+        if e.errno != errno.EBUSY:   # a file that is a mount point of its own
+            raise
+        write(path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(new)
+
+
 def write_status_json(report, directory, crate_dirs, root):
     """DIR/status.json from this run's real results (never hand-written)."""
     if not report["proof"]:
@@ -957,9 +987,7 @@ def write_status_json(report, directory, crate_dirs, root):
     if len(report["proof"]) > 1:
         status["other_crates"] = [{k: p[k] for k in ("crate", "verdict", "proved", "open", "axioms", "unproved_modules")}
                                   for p in report["proof"][1:]]
-    with open(os.path.join(directory, "status.json"), "w", encoding="utf-8") as fh:
-        json.dump(status, fh, indent=2, ensure_ascii=False)
-        fh.write("\n")
+    write_whole(os.path.join(directory, "status.json"), json.dumps(status, indent=2, ensure_ascii=False) + "\n")
 
 
 def render_md(report) -> str:

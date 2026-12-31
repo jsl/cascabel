@@ -13,6 +13,7 @@ in a scratch Bazel module, then the full check with the verified build and plant
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
@@ -2652,6 +2653,88 @@ class PlantedCopy(CheckRun):
             self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
             self.assertEqual((self.read(mod, "real.json"), os.path.islink(os.path.join(mod, "old.json"))), ("", True))
             self.assertEqual(self.read(mod, "c", "status.json"), "old status")
+
+    def test_a_reader_finds_the_old_text_or_the_new_one(self):
+        """At the moment before status.json is replaced, the new text is whole, beside the old one, which is still there. A run that is
+        stopped then leaves it, and no third file."""
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))
+        replace, news = os.replace, []
+        for stop in (False, True):
+            with self.subTest(stop):
+                mod, seen = self.crate(), []
+
+                def look(new, path):
+                    seen.append((os.path.relpath(path, os.path.realpath(mod)), self.read(path)))
+                    self.assertEqual(os.path.dirname(new), os.path.dirname(path))
+                    self.assertNotIn(os.path.basename(new), news)   # two runs at once do not share one
+                    news.append(os.path.basename(new))
+                    self.assertIn("verdict", json.loads(self.read(new)))
+                    if stop:
+                        signal.raise_signal(signal.SIGINT)
+                    replace(new, path)
+                stopped = False
+                with mock.patch.object(os, "replace", look):
+                    try:
+                        self.assertEqual(self.check(mod, "--write-status")[0], 0)
+                    except KeyboardInterrupt:
+                        stopped = True
+                self.assertEqual((stopped, seen), (stop, [("c/status.json", "old status")]))
+                self.assertEqual(self.read(mod, "c", "status.json") == "old status", stop)
+                self.assertEqual([n for n in self.tree(mod) if ".agent-check" in n], [])
+
+    def test_a_caller_that_holds_the_report_open_reads_it(self):
+        mod = self.crate()
+        with open(os.path.join(mod, "old.json"), encoding="utf-8") as held:
+            self.assertEqual(self.check(mod, "--write-status")[0], 0)
+            self.assertIn("gate", json.loads(held.read()))
+
+    def test_what_write_whole_leaves_as_it_is(self):
+        mod = self.crate()
+        for n in ("a", "b", "alone/c"):
+            self.write(mod, {n: "old text, longer"})
+        a, b, c, link = (os.path.join(mod, n) for n in ("a", "b", "alone/c", "link"))
+        os.chmod(a, 0o640)
+        os.symlink("b", link)
+        ak_check.write_whole(a, "\u00e9\n")
+        ak_check.write_whole(link, "new\n")
+        self.assertEqual((self.read(a), os.stat(a).st_mode & 0o777), ("\u00e9\n", 0o640))
+        self.assertEqual((self.read(b), os.readlink(link)), ("new\n", "b"))
+        if os.path.exists("/dev/fd"):   # a name that leads to no path
+            ends = os.pipe()
+            for fd in ends:
+                self.addCleanup(os.close, fd)
+            with mock.patch.object(os, "replace", side_effect=AssertionError):
+                ak_check.write_whole(f"/dev/fd/{ends[1]}", "sent\n")
+            self.assertEqual(os.read(ends[0], 99), b"sent\n")
+        umask = os.umask(0o027)   # a file that is not there yet gets the usual rights
+        self.addCleanup(os.umask, umask)
+        ak_check.write_whole(os.path.join(mod, "first"), "1")
+        self.assertEqual((self.read(mod, "first"), os.stat(os.path.join(mod, "first")).st_mode & 0o777), ("1", 0o640))
+        with mock.patch.object(os, "replace", side_effect=OSError(errno.EBUSY, "a mount point")):
+            ak_check.write_whole(a, "busy")
+        with mock.patch.object(os, "geteuid", lambda: os.getuid() + 1), mock.patch.object(os, "replace", side_effect=AssertionError):
+            ak_check.write_whole(b, "of another user")
+        self.assertEqual((self.read(a), self.read(b)), ("busy", "of another user"))
+        real = os.stat
+
+        def of_another_group(path, *args, **kw):
+            st = real(path, *args, **kw)
+            return types.SimpleNamespace(st_uid=st.st_uid, st_gid=st.st_gid + 1, st_mode=st.st_mode) if path == os.path.realpath(b) else st
+        with mock.patch.object(os, "stat", of_another_group), mock.patch.object(os, "replace", side_effect=AssertionError):
+            ak_check.write_whole(b, "of another group")
+        self.assertEqual(self.read(b), "of another group")
+        if os.getuid():   # root may write everywhere
+            os.chmod(os.path.dirname(c), 0o555)
+            self.addCleanup(os.chmod, os.path.dirname(c), 0o755)
+            ak_check.write_whole(c, "in place")
+            self.assertEqual(self.read(c), "in place")
+            os.chmod(a, 0o440)
+            self.assertRaises(PermissionError, ak_check.write_whole, a, "no")
+            self.assertEqual(self.read(a), "busy")
+        with mock.patch.object(ak_check.shutil, "copymode", side_effect=OSError(errno.ENOSPC, "full")):   # a write that fails is no reason to write in place
+            self.assertRaises(OSError, ak_check.write_whole, b, "lost")
+        self.assertEqual(self.read(b), "of another group")
+        self.assertEqual([n for n in os.listdir(mod) if ".agent-check" in n], [])
 
     def test_a_run_that_cannot_start_leaves_no_old_report(self):
         for crate in ("gone", "c"):   # no folder; not in a checkout
