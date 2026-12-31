@@ -203,12 +203,20 @@ fn repeated_owned<B: Backend>(raw: &mut Db<B>) {
         .global("country")
         .system("sys")
         .finish();
-    assert!(repeat(card(), card()).is_ok());
-    assert!(repeat(ownerless(), ownerless()).is_ok());
+    let alice = grant(1, 10, 1);
+    for db in [repeat(card(), card()).unwrap(), repeat(ownerless(), ownerless()).unwrap()] {
+        assert!(matches!(db.read(&alice, |tx| tx.count(CARD, Filter::All)), Ok(0)),
+                "an identical repeat must keep the card readable");
+    }
 
     let binding = "strict command: card declared twice with different owner, resource or actions";
     let class = "strict command: card classified twice with conflicting kinds";
     for changed_first in [false, true] {
+        let changed = Table { delete: 1, ..ownerless() };
+        let result = if changed_first { repeat(changed, ownerless()) } else { repeat(ownerless(), changed) };
+        assert!(matches!(result, Err(e) if e == binding),
+                "expected ownerless delete conflict, changed first = {}", changed_first);
+
         for (field, changed, expected) in [
             ("account", Table { account: "lane", ..card() }, class),
             ("owner presence", ownerless(), binding),

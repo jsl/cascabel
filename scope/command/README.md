@@ -51,6 +51,9 @@ in `Arc` before entering a command closure.
 
 ## Boundaries
 
+- `ScopedDb::strict` accepts identical `.owned(...)` declarations for the same
+  table. If the account column, optional owner column, resource or any action
+  differs, `finish()` refuses the configuration.
 - Every entity has a positive integer account column and may have a distinct
   positive integer owner column. Inserts assign these fields. Updates preserve
   them. Attempts to supply either field are refused. Global tables are outside
