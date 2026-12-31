@@ -2476,7 +2476,7 @@ class StatusWrite(CheckRun):
         dep = self.proof("c", "c/dep", "not_run")
         main = self.proof("main", "c", "proved", proved=["handle"], axioms=["main_axiom"],
                           unproved_modules=["main_module"], target="//c:main")
-        other = self.proof("other", "c/other", "blocked", open=["a dependency failed"])
+        other = self.proof("main", "c/other", "blocked", open=["a dependency failed"])
         for proofs in ([dep, main, other], [main, dep, other], [dep, other, main]):
             with self.subTest(order=[p["dir"] for p in proofs]):
                 doc = json.loads(self.write_status(self.crate(), proofs))
@@ -2525,8 +2525,15 @@ class StatusWrite(CheckRun):
         self.assertEqual((doc["crate"], doc["verdict"], doc["proved"], doc["open"]),
                          ("main", "fails", ["ready"], ["handle: expected result"]))
 
+        blocked = self.proof("main", "c", "blocked", blocked_by=["//lib:core"], open=["(whole crate) blocked by //lib:core"])
+        status = self.write_status(self.crate(), [dep, blocked])
+        self.assertNotEqual(status, "old status")
+        doc = json.loads(status)
+        self.assertEqual((doc["crate"], doc["verdict"], doc["proved"], doc["open"]),
+                         ("main", "blocked", [], ["(whole crate) blocked by //lib:core"]))
+
     def test_no_unique_proof_for_the_requested_folder_leaves_its_status_in_place(self):
-        dep = self.proof("dep", "c/dep", "proved")
+        dep = self.proof("dep", "c/dep/c", "proved")
         other = self.proof("other", "c/other", "proved")
         first = self.proof("first", "c", "proved")
         second = self.proof("second", "c", "not_run")
