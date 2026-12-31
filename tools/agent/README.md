@@ -223,7 +223,11 @@ Counted by definition, though no false claim need be behind it:
   only that it passed over something that it does not read, as it says of any hypothesis that is not about numbers;
 - an open goal, whatever stands beside it but a syntax error: a tactic that stopped, or a name that is gone.
 
-`refused_by` pins a bug to one proof.
+`refused_by` pins a bug to one proof. Choose it from the contract that the bug breaks, before the run: a name that is copied from
+the run's output shows nothing. The name must be among the proofs that failed; it need not be the only one or the first. The summary
+says how many entries have none. A function's name matches **any** open goal of that function, also a true one whose answer in `proofs/`
+no longer fits because the bug removed or renumbered a term. So read the log once per entry: the goal that is open has to be the
+clause that the bug breaks. If it is not, aim the bug so that the hand-written proof still fits.
 
 ## Must-not-compile demos: the `// expect:` header
 

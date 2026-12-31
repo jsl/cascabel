@@ -1330,8 +1330,14 @@ class PlantedBuild(unittest.TestCase):
         self.assertEqual(self.planted(built, self.GOAL, refused_by="spend"), ok)
         with self.subTest("another proof"):
             self.assertEqual(self.planted(built, self.GOAL, refused_by="other"), bad)
+        two = self.GOAL.replace("\nfound 1 error\n", "\n" + self.GOAL.split("\n", 1)[1].replace("`spend`", "`refund`").replace("1 error", "2 errors"))
+        for name, want in (("spend", ok), ("refund", ok), ("other", bad), ("spen", bad), ("spend, refund", bad)):   # any proof that failed, by its whole name
+            with self.subTest("two proofs failed", name=name):
+                self.assertEqual(self.planted(built, two, refused_by=name), want)
+        self.assertEqual(self.planted(built, self.GOAL, refused_by="spen"), bad)
         self.assertEqual(self.planted(built, self.PROOF, refused_by="c/proofs/P.antt: key = grind (a)"), ok)
         self.assertEqual(self.planted(built, built, code=0), ("failed", "accepted"))
+        self.assertEqual(self.planted(built, built, code=0, refused_by="spend"), ("failed", "accepted"))   # a name does not make an accepted bug refused
         for other in ("Build completed\n",):
             self.assertEqual(self.planted(built, other, code=0), bad, other)
         for other in ("", "warning: slow disk\nServer terminated abruptly\n",
@@ -2420,7 +2426,8 @@ class PlantedCopy(CheckRun):
                 self.addCleanup(shutil.rmtree, real, True)
                 self.addCleanup(os.unlink, place)
                 code, _, planted = self.check(mod, "--planted", "--write-status")
-                self.assertEqual((code, planted["status"], planted["summary"]), (0, "passed", "2 of 2 planted bugs refused by the verified build"))
+                self.assertEqual((code, planted["status"], planted["summary"]), (0, "passed", "2 of 2 planted bugs refused by the verified build; "
+                                                                                             "2 of 2 entries have no refused_by, so any failed proof of the crate counts for them"))
                 self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
 
     def test_a_failure_of_another_target_is_no_refusal(self):
@@ -2429,9 +2436,50 @@ class PlantedCopy(CheckRun):
         self.assertEqual((code, planted["status"], [r["status"] for r in planted["results"]]), (1, "failed", ["invalid", "invalid"]))
         self.assertEqual(report["next_actions"][0]["action"], "planted-invalid")
 
+    def test_the_report_says_how_many_entries_name_no_proof(self):
+        """All, some or none: each list passes, and the summary, the report and its Markdown say which it is."""
+        one, two = self.BUGS
+        for bugs, without, says in (([dict(b, refused_by="spend") for b in (one, two)], 0, "; every entry names its proof"),
+                                    ([one, dict(two, refused_by="spend")], 1, "; 1 of 2 entries have no refused_by, "),
+                                    ([one, two], 2, "; 2 of 2 entries have no refused_by, ")):
+            with self.subTest(without):
+                code, report, planted = self.check(self.crate(bugs), "--planted")
+                self.assertEqual((code, planted["status"], planted["without_refused_by"]), (0, "passed", without))
+                self.assertIn("2 of 2 planted bugs refused by the verified build" + says, planted["summary"])
+                self.assertIn(planted["summary"], ak_check.render_md(report))
+                self.assertEqual([r["named"] for r in planted["results"]], [b.get("refused_by") for b in bugs])
+
+    def test_the_count_is_of_the_list_and_not_of_the_results(self):
+        """An entry that does not apply, or whose code does not compile, has a name or has none like any other."""
+        one, two = self.BUGS
+        bugs = [dict(one, old="gone", refused_by="spend"), dict(one, old="gone"), dict(one, refused_by="spend"), two]
+        with mock.patch.object(PlantedBuild, "GOAL", "error: expected `u64`, found `bool`\n\nfound 1 error\n"):
+            code, report, planted = self.check(self.crate(bugs), "--planted")
+        self.assertEqual((code, [r["status"] for r in planted["results"]]), (1, ["did-not-apply"] * 2 + ["invalid"] * 2))
+        self.assertEqual(planted["without_refused_by"], 2)
+        self.assertIn("0 of 4 planted bugs refused by the verified build; 2 of 4 entries have no refused_by, ", planted["summary"])
+        for action in report["next_actions"][2:4]:   # no proof failed, so none is named
+            self.assertIn("for a reason other than a proof goal: expected `u64`, found `bool`", action["text"])
+
+    def test_every_bug_refused_by_an_unrelated_function(self):
+        """A list with names fails, and says which proof failed instead. A list without names passes."""
+        named = [dict(b, refused_by="spend") for b in self.BUGS]
+        with mock.patch.object(PlantedBuild, "GOAL", PlantedBuild.GOAL.replace("`spend`", "`unrelated_fn`")):
+            code, report, planted = self.check(self.crate(named), "--planted")
+            self.assertEqual((code, planted["status"], [r["status"] for r in planted["results"]]), (1, "failed", ["invalid"] * 2))
+            self.assertIn("0 of 2 planted bugs refused", planted["summary"])
+            for action, bug in zip(report["next_actions"], named):
+                self.assertEqual(action["action"], "planted-invalid")
+                self.assertIn(f"'{bug['name']}' was refused by unrelated_fn, not by spend", action["text"])
+            code, _, planted = self.check(self.crate([named[0], self.BUGS[1]]), "--planted")
+            self.assertEqual((code, [r["status"] for r in planted["results"]]), (1, ["invalid", "refused"]))
+            code, _, planted = self.check(self.crate(), "--planted")
+            self.assertEqual((code, planted["without_refused_by"], [r["refused_by"] for r in planted["results"]]), (0, 2, [["unrelated_fn"]] * 2))
+
     def test_an_empty_list_is_no_pass(self):
         code, report, planted = self.check(self.crate([]), "--planted")
         self.assertEqual((code, planted["status"], report["gate"]["failed_steps"]), (1, "failed", ["planted"]))
+        self.assertEqual((planted["summary"], planted["without_refused_by"]), ("0 of 0 planted bugs refused by the verified build", 0))
 
     def test_each_bug_is_alone_in_the_copy(self):
         harmless = dict(self.BUGS[1], new="fine too")
@@ -2557,6 +2605,7 @@ class PlantedCopy(CheckRun):
         for bugs, files, why in ((b"{", {}, "planted.json: "), (b"\xff[]", {}, "planted.json: "), (b"[" * 200000, {}, "planted.json: "),
                                  (b"{}", {}, "not a list"), ([{"name": "x"}], {}, "not a list"),
                                  ([{k: one[k] for k in ("file", "old", "new")}], {}, "not a list"), ([1], {}, "not a list"), ([dict(one, old=1)], {}, "not a list"),
+                                 *(([self.BUGS[1], dict(one, refused_by=x)], {}, "the refused_by of 'one' names no proof") for x in (None, "", " ", 1, ["spend"])),
                                  ([dict(one, new="\ud800")], {}, "./src/lib.rt: "), ([one], {"c/src/lib.rt": b"good\xff"}, "./src/lib.rt: ")):
             with self.subTest(why=why, bugs=str(bugs)[:40]):
                 mod = self.crate(bugs, files)
@@ -2679,6 +2728,20 @@ class NothingChecked(CheckRun):
                     self.check(top, "--write-status", out=out, verify=lambda: self.write(top, {"dep/src/lib.rt": "other\n"}))
                 self.assertIn("a source changed during this run, so its results count for nothing: 'dep/src/lib.rt'", self.stderr)
                 self.assertEqual(self.read(top, "c/status.json"), "old status")
+
+    def test_the_action_names_every_failed_proof(self):
+        goal = PlantedBuild.GOAL
+        two = goal.replace("\nfound 1 error\n", "\n" + goal.split("\n", 1)[1].replace("`spend`", "`refund`").replace("1 error", "2 errors"))
+        with mock.patch.object(PlantedBuild, "GOAL", two):
+            _, report, _ = self.check(self.crate([dict(self.BUGS[0], refused_by="other")]), "--planted")
+        self.assertIn("was refused by spend, refund, not by other", report["next_actions"][0]["text"])
+
+    def test_a_bad_name_anywhere_stops(self):
+        one, two = self.BUGS
+        for bugs in ([dict(one, refused_by=None), two], [one, dict(two, refused_by=None)]):
+            with self.subTest(bugs=bugs):
+                code, _, planted = self.check(self.crate(bugs), "--planted")
+                self.assertEqual((code, planted["status"]), (2, "error"))
 
     def test_what_is_no_change_of_a_source(self):
         """A run that writes nothing down goes on as before, and what a run makes in its output folder is its own."""

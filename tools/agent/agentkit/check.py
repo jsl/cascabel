@@ -581,6 +581,9 @@ def run_planted(s, root, directory, out, checkout):
         if not isinstance(bugs, list) or not all(isinstance(b, dict) and "name" in b and all(isinstance(b.get(k), str) for k in ("file", "old", "new"))
                                                  for b in bugs):
             raise PlantedError("planted.json is not a list of {name, file, old, new}")
+        for b in bugs:
+            if "refused_by" in b and not (isinstance(b["refused_by"], str) and b["refused_by"].strip()):
+                raise PlantedError(f"planted.json: the refused_by of '{b['name']}' names no proof: give a name, or leave refused_by out")
         planted = evidence_planted()
         planted.watch(root)
         os.makedirs(top, exist_ok=True)
@@ -628,7 +631,7 @@ def run_planted(s, root, directory, out, checkout):
             proofs = failed_proofs(r, target, prefix, edited, claims.Crates(mroot, target))
             named = bug.get("refused_by", proofs[0] if proofs else None) in proofs
             status = "accepted" if r["built"] else "refused" if named else "invalid"
-            results.append({"name": bug["name"], "status": status, "refused_by": proofs,
+            results.append({"name": bug["name"], "status": status, "named": bug.get("refused_by"), "refused_by": proofs,
                             "first_goal_or_error": first[:300], "seconds": r["seconds"]})
     except (PlantedError, OSError, ValueError, RecursionError) as e:   # ValueError: no UTF-8, no JSON
         s["status"] = "error"
@@ -649,7 +652,10 @@ def run_planted(s, root, directory, out, checkout):
     s["seconds"] = round(time.time() - t, 2)
     bad = [x for x in results if x["status"] != "refused"]
     s["status"] = "failed" if bad or not results else "passed"
-    s["summary"] = f"{len(results) - len(bad)} of {len(results)} planted bugs refused by the verified build"
+    s["without_refused_by"] = sum("refused_by" not in b for b in bugs)
+    s["summary"] = f"{len(results) - len(bad)} of {len(results)} planted bugs refused by the verified build" + (
+        f"; {s['without_refused_by']} of {len(bugs)} entries have no refused_by, so any failed proof of the crate counts for them"
+        if s["without_refused_by"] else "; every entry names its proof" if bugs else "")
 
 
 # ----------------------------------------------------------------------------- proof status, actions
@@ -773,6 +779,9 @@ def next_actions(report) -> list:
     for x in pl.get("results", []):
         if x["status"] == "accepted":
             add("planted-accepted", f"planted bug '{x['name']}' was ACCEPTED by the verified build: the contract is too weak to rule it out; strengthen it")
+        elif x["status"] == "invalid" and x["named"] is not None and x["refused_by"]:
+            add("planted-invalid", f"planted bug '{x['name']}' was refused by {', '.join(x['refused_by'])}, not by {x['named']}, which its refused_by names: "
+                                   "find out from the contract which of the two is wrong before you change the name")
         elif x["status"] == "invalid":
             add("planted-invalid", f"planted bug '{x['name']}' failed to build for a reason other than a proof goal: {x['first_goal_or_error'] or 'see the log'}")
         elif x["status"] == "did-not-apply":

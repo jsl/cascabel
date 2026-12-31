@@ -12,5 +12,68 @@
     "old": "    let tag = key.tag(payload);\n    let mut all",
     "new": "    let tag = key.tag(payload.split_at(payload.len() / 2).0);\n    let mut all",
     "refused_by": "seal"
+  },
+  {
+    "name": "decide allows by default (no rule matched)",
+    "file": "src/lib.rt",
+    "old": "            return true;\n        }\n    }\n    false\n}",
+    "new": "            return true;\n        }\n    }\n    true\n}",
+    "refused_by": "decide"
+  },
+  {
+    "name": "decide skips the tenant comparison",
+    "file": "src/lib.rt",
+    "old": "    if subject.account != target.account {\n        return false;\n    }\n    let rules = policy.rules.as_slice();\n    for &r in rules {\n        if grants(&r, subject, target) {",
+    "new": "    let rules = policy.rules.as_slice();\n    for &r in rules {\n        if grants(&r, subject, target) {",
+    "refused_by": "decide"
+  },
+  {
+    "name": "authorize skips the tenant comparison",
+    "file": "src/lib.rt",
+    "old": "    if subject.account != target.account {\n        return None;\n    }\n",
+    "new": "",
+    "refused_by": "authorize"
+  },
+  {
+    "name": "grants ignores owner_only",
+    "file": "src/lib.rt",
+    "old": "        && (!rule.owner_only || (target.owner > 0 && subject.principal == target.owner))",
+    "new": "        && (!rule.owner_only || target.owner > 0)",
+    "refused_by": "grants"
+  },
+  {
+    "name": "grants lets any role through",
+    "file": "src/lib.rt",
+    "old": "(rule.role == ANY_ROLE || rule.role == subject.role)",
+    "new": "(rule.role == ANY_ROLE || rule.role >= subject.role)",
+    "refused_by": "grants"
+  },
+  {
+    "name": "ct_eq misses bytes that differ by 128",
+    "file": "src/lib.rt",
+    "old": "differ += ((x + 256 - y) % 256 + 255) / 256;",
+    "new": "differ += ((x + 256 - y) % 128 + 127) / 128;",
+    "refused_by": "authz/proofs/Answers.antt: (omega, inv.1, grind (inv.2, m, known.differ.is, known.i.is), grind (inv.3, da, db, m, known.differ.is, known.i.is))"
+  },
+  {
+    "name": "hex_decode accepts upper case (the bug is in hex_value)",
+    "file": "src/lib.rt",
+    "old": "    } else if c >= 97 && c <= 102 {\n        c - 87",
+    "new": "    } else if c >= 65 && c <= 70 {\n        c - 55\n    } else if c >= 97 && c <= 102 {\n        c - 87",
+    "refused_by": "hex_value"
+  },
+  {
+    "name": "open_session accepts a cookie at its expiry second",
+    "file": "src/lib.rt",
+    "old": "if principal == 0 || expires <= now {",
+    "new": "if principal == 0 || expires < now {",
+    "refused_by": "open_session"
+  },
+  {
+    "name": "authorize records another object (0) in the evidence",
+    "file": "src/lib.rt",
+    "old": "return Some(Allowed { subject, target, rule: r });",
+    "new": "return Some(Allowed { subject, target: Target { resource: target.resource, action: target.action, object: 0, account: target.account, owner: target.owner }, rule: r });",
+    "refused_by": "authorize"
   }
 ]
