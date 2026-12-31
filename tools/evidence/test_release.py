@@ -172,6 +172,16 @@ class ReleaseTests(unittest.TestCase):
             reviewed.symlink_to(built)
             self.assertEqual(release.main(), 2)
 
+    def test_missing_rule_attribute_makes_evidence_unavailable(self):
+        error = AttributeError("missing rule attribute")
+        with patch.object(release.sys, "argv", ["release.py", "//a:a", "--candidate"]), \
+                patch.object(release, "collect", side_effect=error), \
+                patch.object(release.sys, "stdout", new_callable=io.StringIO) as out, \
+                patch.object(release.sys, "stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(release.main(), 2)
+            self.assertEqual(out.getvalue(), "")
+            self.assertEqual(err.getvalue(), f"Evidence unavailable: {error}\n")
+
     def test_baseline_is_bound_to_requested_target_and_detects_drift(self):
         path = Path(__file__).with_name("baselines") / "tls_verdict.json"
         original = json.loads(path.read_text())

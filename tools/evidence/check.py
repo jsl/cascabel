@@ -185,6 +185,8 @@ def build(target):
     def same_checkout():
         if not module.samefile(checkout):
             raise ValueError(f"Bazel selected a different Rattle module than {checkout} (see {module})")
+        if checked_checkout(checkout) != revision:
+            raise ValueError(f"Rattle checkout changed during the build of {target}")
 
     def query(command, *args):
         result = output(bazel, command, override, *args)

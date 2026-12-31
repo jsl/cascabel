@@ -53,18 +53,21 @@ class BuildTests(unittest.TestCase):
         self.module.symlink_to(self.checkout)
         self.base = str(root.resolve())
         self.switch = None
+        self.files = ["bazel-out/k8/bin/a/a"]
         self.enterContext(patch.dict(os.environ, BAZEL="bazel"))
 
         def output(command, operation, option, *args, cwd=None):
             if command == "bazel":
                 self.assertEqual(option, f"--override_module=rattle={self.checkout}")
-                if operation == "info":
-                    self.assertEqual(args, ("output_base",))
+                if operation == "info" and args == ("output_base",):
                     return self.base
                 if operation == self.switch:
                     self.module.unlink()
                     self.module.symlink_to(root)
-                return {"query": rules(), "aquery": json.dumps(graph()), "cquery": "unused"}[operation]
+                if operation == "info":
+                    self.assertEqual(args, ("execution_root",))
+                    return str(root.resolve() / "exec")
+                return {"query": rules(), "aquery": json.dumps(graph()), "cquery": "\n".join(self.files)}[operation]
             self.assertEqual((command, cwd), ("git", self.checkout))
             return self.git[operation, option]
 
@@ -129,6 +132,55 @@ class BuildTests(unittest.TestCase):
             self.base = "."
             with self.assertRaisesRegex(ValueError, "absolute Bazel output base"):
                 check.build("//a:a")
+
+    def test_checkout_must_stay_clean_and_pinned_through_build_and_queries(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        with patch.object(check.subprocess, "check_output", return_value=self.version), \
+                patch.object(check.subprocess, "run", return_value=done) as build:
+            for change in [{("status", "--porcelain"): "?? extra.rt"},
+                           {("rev-parse", "HEAD"): "b" * 40}]:
+                with self.subTest(change=change, phase="build"), patch.dict(self.git):
+                    def changed_during_build(*args, **kwargs):
+                        self.git.update(change)
+                        return done
+                    build.side_effect = changed_during_build
+                    with self.assertRaisesRegex(ValueError, "clean checkout"):
+                        check.build("//a:a")
+                with self.subTest(change=change, phase="query"), patch.dict(self.git):
+                    build.side_effect = None
+                    query, _, _ = check.build("//a:a")
+                    self.git.update(change)
+                    with self.assertRaisesRegex(ValueError, "clean checkout"):
+                        query("aquery", "deps(//a:a)")
+
+    def test_execution_root_uses_the_build_module_for_both_executable_kinds(self):
+        binary = Path(self.base) / "exec" / self.files[0]
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"\x7fELF\xff\n\r\0\0\0\t")
+        for kind, collect in [("_binary", release.collect_executable), ("_conditional_binary", release.collect)]:
+            if kind == "_conditional_binary":
+                self.files.append(self.files[0] + ".verdict.axioms")
+                (Path(self.base) / "exec" / self.files[1]).write_bytes(
+                    b"executable: 11 bytes, hash 9e77aed218f7e03a02aabf458c61fb4d\n"
+                    + release.verdict.HEADING + b"\naxiom ffi::read, of the symbol `read`\n\n")
+            lines = "".join(f"  {self.base}/exec/{file}\n" for file in self.files)
+            done = subprocess.CompletedProcess([], 0, "", f"Target //a:a up-to-date:\n{lines}")
+            inventory = {"proof_targets": {"//a:a": {"kind": kind}}}
+            with self.subTest(kind=kind), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version), \
+                    patch.object(check.subprocess, "run", return_value=done), \
+                    patch.object(release, "inventory", return_value=inventory):
+                self.switch = None
+                self.module.unlink()
+                self.module.symlink_to(self.checkout)
+                result = collect("//a:a")
+                if kind == "_binary":
+                    self.assertEqual(result[1], binary)
+                else:
+                    self.assertEqual(result["foreign_verdict"]["symbols"], ["ffi::read"])
+                self.switch = "info"
+                with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                    collect("//a:a")
 
     def test_a_wrapper_cannot_switch_modules_after_a_successful_build(self):
         done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
