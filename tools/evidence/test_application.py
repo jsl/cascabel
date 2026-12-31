@@ -1,5 +1,7 @@
 import copy
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -41,6 +43,65 @@ class ApplicationTests(unittest.TestCase):
         with patch.object(application.check, "output", return_value=" M changed"):
             with self.assertRaises(ValueError):
                 application.revision()
+
+
+class ProgramTests(unittest.TestCase):
+    """Both callers must use the collected path even when bazel-bin has an older program."""
+
+    def configured(self, tool, target, graph, manifest):
+        scratch = Path(os.environ.get("CASCABEL_SCRATCH") or Path.home() / ".cache/cascabel")
+        scratch.mkdir(parents=True, exist_ok=True)
+        base = Path(self.enterContext(tempfile.TemporaryDirectory(dir=scratch))).resolve()
+        self.enterContext(patch.dict(os.environ, CASCABEL_SCRATCH=str(base), TMPDIR=str(base)))
+        self.enterContext(patch.object(tool, "ROOT", base / "checkout"))
+        suffix = target[2:].replace(":", "/")
+        binary = tool.ROOT / "bazel-out/fastbuild/bin" / suffix
+        stale = tool.ROOT / "bazel-bin" / suffix
+        for path, contents in ((binary, "built"), (stale, "stale")):
+            path.parent.mkdir(parents=True)
+            path.write_text(contents)
+            path.chmod(0o700)
+        self.enterContext(patch.object(application, "revision", return_value="clean"))
+        self.collect = self.enterContext(patch.object(release, "collect_executable", return_value=(graph, binary)))
+        self.manifest = self.enterContext(patch.object(tool.subprocess, "check_output", return_value=manifest))
+        self.stdout = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
+        return binary
+
+    def check_program(self, target, binary, digest_field):
+        self.collect.assert_called_once_with(target)
+        self.manifest.assert_called_once()
+        self.assertEqual(self.manifest.call_args.args[0], [binary, "--manifest"])
+        self.assertEqual(json.loads(self.stdout.getvalue())[digest_field], application.digest(binary))
+
+    def test_application_runs_the_reported_executable(self):
+        reviewed = json.loads(application.REVIEW.read_text())
+        manifest = "\n".join(reviewed["manifest"])
+        binary = self.configured(application, application.TARGET, reviewed["build"], manifest)
+        with patch.object(application, "exercise", return_value=application.CHECKS) as exercise:
+            self.assertEqual(application.main(), 0)
+        self.check_program(application.TARGET, binary, "executable_sha256")
+        exercise.assert_called_once_with(binary)
+
+    def test_production_runs_the_reported_executable(self):
+        reviewed = json.loads((production.APP / "expected.json").read_text())
+        manifest = "\n".join(reviewed["manifest"]).replace("<evidence-port>", str(production.DEFAULT_PORT))
+        binary = self.configured(production, production.WEB, reviewed["web"], manifest)
+        sqlite = production.ROOT / "vendor/sqlite3.c"
+        sqlite.parent.mkdir()
+        sqlite.touch()
+
+        def build_fixture(command, **kwargs):
+            (command[-1] / "sqlite_fixture").touch()
+
+        with patch("sys.argv", ["production.py"]), patch.object(production, "SQLITE", production.ROOT), \
+                patch.dict(os.environ, LIBSQLITE3=str(sqlite)), patch.object(release, "collect"), \
+                patch.object(production, "inventory", return_value=reviewed), \
+                patch.object(production.subprocess, "run", side_effect=build_fixture), \
+                patch.object(production, "exercise", return_value=list(production.CHECKS[:-1])) as exercise:
+            self.assertEqual(production.main(), 0)
+        self.check_program(production.WEB, binary, "web_sha256")
+        exercise.assert_called_once()
+        self.assertEqual(exercise.call_args.args[1], binary)
 
 
 class ExecutableTests(unittest.TestCase):

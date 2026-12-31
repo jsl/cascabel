@@ -101,9 +101,13 @@ echo '{message}'
             self.assertEqual(self.trace.read_text(), "ran\n" * 3)
         # Leave the passing outputs in place. A different configuration or
         # a missing target must stop the script before either program runs.
+        app_inventory = f"  {self.inventories[0]}\n"
+        without_app_inventory = self.output.replace(app_inventory, "")
         for case, output in (
             ("other configuration", self.output.replace("k8-fastbuild", "k8-opt")),
             ("missing target", self.output.replace("Target //db/query:db_query up-to-date:", "")),
+            ("unreported application inventory", without_app_inventory),
+            ("application inventory only under check", without_app_inventory + app_inventory),
             ("unreported check inventory", self.output.replace(f"  {self.inventories[1]}\n", "")),
             ("mixed configurations", self.output.replace("k8-fastbuild/bin/db/sqlite/check",
                                                          "k8-opt/bin/db/sqlite/check")),
@@ -126,6 +130,24 @@ echo '{message}'
 
     def test_failed_build_even_with_all_outputs(self):
         self.assert_stopped("bazel build failed (exit 7)", build_status=7)
+
+    def test_bazel_bin_cannot_resolve_outside_the_output_base(self):
+        outside = self.root / "other bin"
+        self.bin.rename(outside)
+        self.bin.symlink_to(outside)
+        self.assert_stopped("bazel-bin is outside output_base")
+
+    def test_failed_self_check_even_with_a_passing_summary(self):
+        program = self.bin / "db/sqlite/check/check"
+        program.write_bytes(program.read_bytes() + b"exit 7\n")
+        suite = self.inventories[1]
+        header = b"executable: 79 bytes, hash 345a671f2a1bb581d2d31ea7e42461a6\n"
+        suite.write_bytes(header + verdict.body(suite.read_bytes()))
+        result = self.report(self.output)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertIn("db/sqlite/check/check failed (exit 7)", result.stderr)
+        self.assertEqual(self.trace.read_text(), "ran\n" * 3)
+        self.assertFalse((self.root / "db/sqlite/VERDICT.txt").exists())
 
     def test_report_checks_the_rattle_checkout_selected_by_bazel(self):
         result = self.report(self.output)

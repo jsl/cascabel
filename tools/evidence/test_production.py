@@ -124,7 +124,8 @@ class ProductionChecks(unittest.TestCase):
 
     def test_build_and_inventory_failures_report_unavailable(self):
         for error in (subprocess.CalledProcessError(1, ["rattle", "--version"]), KeyError("targets"),
-                      TypeError("invalid graph"), p.release.ET.ParseError("invalid query XML")):
+                      TypeError("invalid graph"), AttributeError("missing rule attribute"),
+                      p.release.ET.ParseError("invalid query XML")):
             with self.subTest(error=error), patch.object(p, "run", side_effect=error), \
                     patch("sys.stderr", new_callable=io.StringIO) as stderr:
                 self.assertEqual(p.main(), 2)

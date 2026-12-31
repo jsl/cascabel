@@ -628,7 +628,8 @@ def main():
     try:
         run()
         return 0
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ET.ParseError) as error:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            subprocess.SubprocessError, ET.ParseError) as error:
         print(f"Production evidence unavailable: {error}", file=sys.stderr)
         return 2
 

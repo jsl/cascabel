@@ -86,6 +86,25 @@ class EvidenceTests(unittest.TestCase):
         result = check.inventory(graph, "//app:app")
         self.assertEqual(result["exceptions"], {"//dep:dep": {"--axiom": ["Prim.Axiom.lem"]}})
 
+    def test_verdict_cannot_exclude_modules(self):
+        verdict = {"targetId": 1, "mnemonic": "RattleVerdict",
+                   "arguments": ["rattle", "verdict", "--crate-name", "app", "--unproved-module", "store"]}
+        with self.assertRaisesRegex(ValueError, "unexpected --unproved-module .*RattleVerdict"):
+            check.proof_steps([verdict], {1: "//app:app"})
+
+    def test_verdict_axiom_does_not_cover_contracts(self):
+        labels = {1: "//app:app"}
+        contracts = {"targetId": 1, "mnemonic": "RattleContracts",
+                     "arguments": ["rattle", "contracts", "--crate-name", "app"]}
+        theorem = {"targetId": 1, "mnemonic": "RattleTheorem",
+                   "arguments": ["rattle", "theorem", "--crate-name", "app"]}
+        verdict = {"targetId": 1, "mnemonic": "RattleVerdict",
+                   "arguments": ["rattle", "verdict", "--crate-name", "app", "--axiom", "Prim.Axiom.lem"]}
+        check.proof_steps([contracts, theorem, verdict], labels)
+        contracts["arguments"] += ["--axiom", "Prim.Axiom.lem"]
+        with self.assertRaisesRegex(ValueError, "unexpected --axiom .*outside the theorem"):
+            check.proof_steps([contracts, theorem, verdict], labels)
+
     def test_typing_must_match_the_theorems_configuration(self):
         graph = library_graph()
         for action in graph["actions"]:
