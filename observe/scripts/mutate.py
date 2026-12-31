@@ -5,12 +5,15 @@ Copies the pure crate (src/, specs/, proofs/, BUILD.bazel) into a second lane mo
 default $CASCABEL_SCRATCH/lanes/lib-observe/broken, which needs a MODULE.bazel, .bazelrc,
 .bazelversion and `json`, `authz` links like the proving module), applies one mutation, runs
 `bazel build //observe:cascabel_observe`, and reports. A mutant is REFUSED when the build reports
-a failed check of cascabel_observe itself (its contracts, theorem or typing); cascabel_json's own
-open goals fail that build too, so the exit status alone says nothing. Exit 0 only if every mutant
-is refused.
+a failed check of cascabel_observe itself (its contracts or theorem). Exit 0 only if every
+mutant is refused.
 """
-import os, re, shutil, subprocess, sys
+import os, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(SRC)), "tools/evidence"))
+from refusal import proof_refused
+from planted import OwnCopy, build, stop
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-observe/broken"))
 BAZEL = os.environ.get("BAZEL", "bazel")
 MUTANTS = [
@@ -53,37 +56,46 @@ for f in (".bazelrc", ".bazelversion", "MODULE.bazel", "json", "authz"):
 only = sys.argv[1:]
 
 def run(file=None, old=None, new=None):
-    shutil.rmtree(MOD + "/observe", ignore_errors=True)
-    shutil.copytree(SRC, MOD + "/observe",
-                    ignore=shutil.ignore_patterns("tests", "scripts", "shell", "broken", "examples", "*.md", "*.json", "*.sh"))
+    copy.fill(SRC, ignore=("tests", "scripts", "shell", "broken", "examples", "*.md", "*.json", "*.sh"))
     if file:
-        p = MOD + "/observe/src/" + file
-        s = open(p).read()
+        rel = os.path.normpath(os.path.join("src", file))
+        p = os.path.join(copy.path, rel)
+        if not os.path.isfile(p):
+            stop("missing file in copy: " + rel)
+        with open(p, encoding="utf-8") as fh:
+            s = fh.read()
         if s.count(old) != 1:
             print("MUTANT DID NOT APPLY:", old[:60]); sys.exit(2)
-        open(p, "w").write(s.replace(old, new))
-    r = subprocess.run([BAZEL, "build", "//observe:cascabel_observe"], cwd=MOD, capture_output=True, text=True)
-    out = r.stdout + r.stderr
-    refused = re.search(r"of //observe:cascabel_observe failed", out) is not None
+        copy.write(rel, s.replace(old, new))
+    code, out = build(BAZEL, MOD, "//observe:cascabel_observe")
     goals = [l.strip() for l in out.splitlines() if l.strip().startswith("goal ")]
-    return refused, goals
+    if file is None:
+        if code != 0:
+            print(out[-2000:])
+        return code != 0, goals
+    found = proof_refused(code, out, "//observe:cascabel_observe",
+                          edited=os.path.normpath(os.path.join("observe", "src", file)), module=MOD)
+    return found, goals
 
-# The control: the crate as written must pass its own checks (cascabel_json's goals are listed
-# so that they can be left out below).
-refused, upstream = run()
-if refused:
-    print("CONTROL FAILED: the unmutated crate is refused"); sys.exit(2)
-print("control: the crate as written passes its own checks (%d upstream cascabel_json goals ignored)" % len(upstream))
-upstream = set(upstream)
+copy = OwnCopy(os.path.join(MOD, "observe"))
+# The control: the crate as written must be proved, or a refusal says nothing about a bug.
+if run()[0]:
+    print("CONTROL FAILED: the unmutated crate is not proved"); sys.exit(2)
+print("control: the crate as written is proved")
 results = []
 for file, name, old, new in MUTANTS:
     if only and not any(o in name for o in only):
         continue
-    refused, goals = run(file, old, new)
+    found, goals = run(file, old, new)
+    refused = bool(found)
     results.append((name, refused))
     print(("REFUSED  " if refused else "ACCEPTED ") + name)
-    for g in [g for g in goals if g not in upstream][:2]:
+    if refused:
+        print("    refused by: " + ", ".join(found)[:300])
+    for g in goals[:2]:
         print("    " + g[:200])
-shutil.rmtree(MOD + "/observe", ignore_errors=True)
+if run()[0]:
+    print("CONTROL FAILED: the unmutated crate is not proved at the end, so no refusal counts"); sys.exit(2)
+copy.remove()
 print("%d of %d planted bugs refused" % (sum(1 for r in results if r[1]), len(results)))
-sys.exit(0 if all(r[1] for r in results) else 1)
+sys.exit(0 if results and all(r[1] for r in results) else 1)

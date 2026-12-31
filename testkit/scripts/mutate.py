@@ -6,12 +6,19 @@ $CASCABEL_SCRATCH/lanes/lib-testkit/proof/mutant, with MODULE.bazel, .bazelrc an
 .bazelversion copied from the main lane module), applies one change at a time to the copy's
 src/lib.rt, runs `bazel build //testkit:cascabel_testkit`, and prints REFUSED (with the first
 goal named), ACCEPTED, or SKIPPED if the text to change is not in the source exactly once.
-Exit 1 if any mutant was accepted or skipped, 2 if there is none to try or the unchanged copy
-is not proved. The worktree is never modified.
+Exit 1 if any mutant was accepted or skipped, 2 if there is none to try, if the unchanged copy
+is not proved (it is built first, and again at the end), or if a build fails without naming a
+refused proof. Nothing in MOD is replaced: a testkit/ folder there, or a module file or
+db/schema link that is not LANE's or this checkout's, ends the script with 2. The worktree is
+never modified.
 """
-import os, re, shutil, subprocess, sys
+import filecmp, os, re, shutil, subprocess, sys
 
 kit = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(kit)), "tools/evidence"))
+from refusal import proof_refused
+import planted
 lane = os.environ.get("LANE", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-testkit/proof/module"))
 mod = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-testkit/proof/mutant"))
 bazel = os.environ.get("BAZEL", "bazel")
@@ -31,47 +38,65 @@ MUTANTS = [
 
 def setup():
     os.makedirs(os.path.join(mod, "db"), exist_ok=True)
+    copy = planted.OwnCopy(os.path.join(mod, "testkit"))
     for f in ["MODULE.bazel", ".bazelrc", ".bazelversion", "MODULE.bazel.lock", "user.bazelrc"]:
-        if os.path.exists(os.path.join(lane, f)):
-            shutil.copy(os.path.join(lane, f), os.path.join(mod, f))
-    link = os.path.join(mod, "db", "schema")
-    if not os.path.islink(link):
-        os.symlink(os.path.join(os.path.dirname(kit), "db", "schema"), link)
-    dst = os.path.join(mod, "testkit")
-    if os.path.exists(dst):
-        shutil.rmtree(dst)
-    shutil.copytree(kit, dst, ignore=shutil.ignore_patterns("shell", "tests", "examples", "broken", "*.md", "status.json"))
+        there, wanted = os.path.join(mod, f), os.path.join(lane, f)
+        if os.path.exists(wanted) and not os.path.lexists(there):
+            shutil.copy(wanted, there)
+        elif os.path.exists(wanted) and f != "MODULE.bazel.lock" and not (
+                os.path.exists(there) and filecmp.cmp(wanted, there, shallow=False)):
+            planted.stop("%s is not %s; this script does not replace it: remove it, or set MOD to another folder" % (there, wanted))
+    schema, link = os.path.join(os.path.dirname(os.path.realpath(kit)), "db", "schema"), os.path.join(mod, "db", "schema")
+    if not os.path.lexists(link):
+        os.symlink(schema, link)
+    elif os.path.realpath(link) != schema:
+        planted.stop("%s is not a link to %s; this script does not replace it: remove it, or set MOD to another folder" % (link, schema))
+    copy.fill(kit, ignore=("shell", "tests", "examples", "broken", "*.md", "status.json"))
+    return copy
 
-def build():
-    p = subprocess.run([bazel, "build", "//testkit:cascabel_testkit"], cwd=mod, capture_output=True, text=True)
-    text = p.stdout + p.stderr
+def build(edited=None):
+    code, text = planted.build(bazel, mod, "//testkit:cascabel_testkit")
+    found = []
+    if edited is not None:
+        found = proof_refused(code, text, "//testkit:cascabel_testkit", edited=edited, module=mod)
+    elif code != 0:
+        print(text[-2000:], flush=True)
     goal = re.search(r"goal ([^\s,]+), line (\d+)", text)
     err = re.search(r"error: `([^`]+)` has goals", text)
-    return p.returncode, (f"{err.group(1) if err else '?'}: goal {goal.group(1)}, line {goal.group(2)}" if goal else (text.strip().splitlines() or ["?"])[-1])
+    return code, found, (f"{err.group(1) if err else '?'}: goal {goal.group(1)}, line {goal.group(2)}" if goal else (text.strip().splitlines() or ["?"])[-1])
 
 if not MUTANTS:
     print("ERROR: there is no planted bug to try", file=sys.stderr)
     sys.exit(2)
-setup()
-path = os.path.join(mod, "testkit", "src", "lib.rt")
-orig = open(path).read()
-code, why = build()
+copy = setup()
+src_path = os.path.join(copy.path, "src", "lib.rt")
+if not os.path.isfile(src_path):
+    planted.stop("missing file in copy: src/lib.rt")
+with open(src_path, encoding="utf-8") as fh:
+    orig = fh.read()
+code, _, why = build()
 print(("BASELINE proved" if code == 0 else "BASELINE FAILS: " + why), flush=True)
 if code != 0:
     sys.exit(2)
-accepted = skipped = 0
+accepted = skipped = tried = 0
 for name, old, new in MUTANTS:
     if orig.count(old) != 1:
         print(f"SKIPPED  {name} (pattern found {orig.count(old)} times)", flush=True)
         skipped += 1
         continue
-    open(path, "w").write(orig.replace(old, new))
-    code, why = build()
+    tried += 1
+    copy.write("src/lib.rt", orig.replace(old, new))
+    code, found, why = build(edited="testkit/src/lib.rt")
     if code == 0:
         accepted += 1
         print(f"ACCEPTED {name}", flush=True)
     else:
         print(f"REFUSED  {name:50} {why}", flush=True)
-open(path, "w").write(orig)
+        print("    refused by: " + ", ".join(found)[:300], flush=True)
+if tried:
+    copy.write("src/lib.rt", orig)
+    if build()[0] != 0:
+        planted.stop("the unchanged crate is not proved any more at the end, so no refusal counts")
+copy.remove()
 subprocess.run([bazel, "shutdown"], cwd=mod, capture_output=True)
 sys.exit(1 if accepted or skipped else 0)

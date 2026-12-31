@@ -4,14 +4,19 @@
 Copies this crate (without tests/, examples/, broken/, shell/, scripts/) into a second lane
 module (MOD, default $CASCABEL_SCRATCH/lanes/lib-crypto/proof/broken, which needs the lane's
 MODULE.bazel, .bazelrc and .bazelversion), applies one change, builds, and reports. Writes the
-results as JSON to OUT (default: MOD/mutants.json) for scripts/status.py. Exit 0 only if every
-mutant is refused.
+results as JSON to OUT (default: MOD/mutants.json) for scripts/status.py; what an earlier run
+wrote there is removed first. Exit 0 only if every mutant is refused.
 """
-import json, os, shutil, subprocess, sys
+import json, os, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(SRC)), "tools/evidence"))
+from refusal import no_old_result, proof_refused
+from planted import OwnCopy, build, stop
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-crypto/proof/broken"))
 OUT = os.environ.get("OUT", os.path.join(MOD, "mutants.json"))
 BAZEL = os.environ.get("BAZEL", "bazel")
+no_old_result(OUT)
 MUTANTS = [
     ("ct_eq misses bytes that differ by 128", "src/ct.rt",
      "differ += ((x + 256 - y) % 256 + 255) / 256;", "differ += ((x + 256 - y) % 128 + 127) / 128;"),
@@ -61,23 +66,36 @@ for f in (".bazelrc", ".bazelversion", "MODULE.bazel"):
     if not os.path.exists(os.path.join(MOD, f)):
         print("no lane module at", MOD, "(copy .bazelrc, .bazelversion, MODULE.bazel into it)"); sys.exit(2)
 results = []
-for name, path, old, new in MUTANTS:
-    shutil.rmtree(MOD + "/crypto", ignore_errors=True)
-    shutil.copytree(SRC, MOD + "/crypto", ignore=shutil.ignore_patterns("tests", "scripts", "examples", "broken", "shell"))
-    p = os.path.join(MOD, "crypto", path)
-    s = open(p).read()
-    if s.count(old) != 1:
-        print("MUTANT DID NOT APPLY:", name); sys.exit(2)
-    open(p, "w").write(s.replace(old, new))
-    r = subprocess.run([BAZEL, "build", "//crypto:cascabel_crypto"], cwd=MOD, capture_output=True, text=True)
-    out = r.stdout + r.stderr
+copy = OwnCopy(os.path.join(MOD, "crypto"))
+# The unchanged crate first and again at the end: if it is not proved, no refusal counts.
+for name, path, old, new in [(None, "", "", "")] + MUTANTS + [(None, "", "", "")]:
+    copy.fill(SRC, ignore=("tests", "scripts", "examples", "broken", "shell"))
+    if name is not None:
+        p = os.path.join(copy.path, path)
+        if not os.path.isfile(p):
+            stop("missing file in copy: " + path)
+        with open(p, encoding="utf-8") as fh:
+            s = fh.read()
+        if s.count(old) != 1:
+            print("MUTANT DID NOT APPLY:", name); sys.exit(2)
+        copy.write(path, s.replace(old, new))
+    code, out = build(BAZEL, MOD, "//crypto:cascabel_crypto")
+    if name is None:
+        if code != 0:
+            print(out[-2000:]); print("ERROR: the unchanged crate is not proved here, so a refusal says nothing"); sys.exit(2)
+        continue
     goals = [l.strip() for l in out.splitlines() if l.strip().startswith("goal ")]
     errs = [l.strip() for l in out.splitlines() if l.startswith("error")]
-    refused = r.returncode != 0
+    edited = os.path.normpath(os.path.join("crypto", path))
+    found = proof_refused(code, out, "//crypto:cascabel_crypto", edited=edited, module=MOD)
+    refused = bool(found)
     first = (goals[:1] or errs[:1] or [""])[0]
     results.append({"mutant": name, "file": path, "refused": refused, "evidence": first[:200]})
     print(("REFUSED  " if refused else "ACCEPTED ") + name)
+    if refused:
+        print("    refused by: " + ", ".join(found)[:300])
     print("    " + first[:200])
-shutil.rmtree(MOD + "/crypto", ignore_errors=True)
-json.dump(results, open(OUT, "w"), indent=1)
-sys.exit(0 if all(r["refused"] for r in results) else 1)
+copy.remove()
+with open(OUT, "w", encoding="utf-8") as fh:
+    json.dump(results, fh, indent=1)
+sys.exit(0 if results and all(r["refused"] for r in results) else 1)

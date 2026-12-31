@@ -55,6 +55,9 @@ class PlantedBugs(unittest.TestCase):
         self.tree = self.work / "tree"
         shutil.copytree(ROOT / "testkit", self.tree / "testkit")
         shutil.copytree(ROOT / "db/schema", self.tree / "db/schema")
+        shutil.copytree(ROOT / "tools/evidence", self.tree / "tools/evidence")
+        shutil.copytree(ROOT / "tools/agent", self.tree / "tools/agent")
+        shutil.copytree(ROOT / "tools/contracts", self.tree / "tools/contracts")
         self.script = self.tree / "testkit/scripts/mutate.py"
         for folder in ("bin", "lane"):
             (self.work / folder).mkdir()
@@ -99,11 +102,11 @@ class PlantedBugs(unittest.TestCase):
     def test_every_bug_refused(self):
         bugs = self.bugs()
         self.assertTrue(bugs)
-        self.assertEqual(self.mutate(), (0, ["REFUSED"] * len(bugs), len(bugs) + 1))
+        self.assertEqual(self.mutate(), (0, ["REFUSED"] * len(bugs), len(bugs) + 2))
 
     def test_an_accepted_bug_fails(self):
         bugs = self.bugs()
-        self.assertEqual(self.mutate(ACCEPT="1"), (1, ["ACCEPTED"] * len(bugs), len(bugs) + 1))
+        self.assertEqual(self.mutate(ACCEPT="1"), (1, ["ACCEPTED"] * len(bugs), len(bugs) + 2))
 
     def test_an_empty_list_fails_before_any_build(self):
         self.bugs(lambda bugs: [])
@@ -115,7 +118,7 @@ class PlantedBugs(unittest.TestCase):
 
     def test_one_bug_that_no_longer_applies_fails(self):
         bugs = self.bugs(lambda bugs: [(bugs[0][0], "gone " + bugs[0][1], bugs[0][2])] + bugs[1:])
-        self.assertEqual(self.mutate(), (1, ["SKIPPED"] + ["REFUSED"] * (len(bugs) - 1), len(bugs)))
+        self.assertEqual(self.mutate(), (1, ["SKIPPED"] + ["REFUSED"] * (len(bugs) - 1), len(bugs) + 1))
 
     def old_log(self):
         """OUT/testkit/mutants.log as an earlier run, or a person, could have left it."""

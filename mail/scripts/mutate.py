@@ -6,8 +6,12 @@ $CASCABEL_SCRATCH/lanes/lib-mail/broken, which needs the lane's MODULE.bazel, .b
 .bazelversion and a `core` symlink), applies one mutation, builds, and reports. Exit 0 only if
 every mutant is refused. Prints a JSON line `MUTANTS {...}` for status.json.
 """
-import json, os, shutil, subprocess, sys
+import json, os, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(SRC)), "tools/evidence"))
+from refusal import proof_refused
+from planted import OwnCopy, build, stop
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-mail/broken"))
 BAZEL = os.environ.get("BAZEL", "bazel")
 MUTANTS = [
@@ -49,33 +53,41 @@ for f in (".bazelrc", ".bazelversion", "MODULE.bazel", "core"):
         print("no lane module at", MOD, "(needs .bazelrc, .bazelversion, MODULE.bazel and a core symlink)"); sys.exit(2)
 only = sys.argv[1:]
 results = []
-for name, path, old, new in MUTANTS:
-    if only and not any(o in name for o in only):
+copy = OwnCopy(os.path.join(MOD, "mail"))
+# The unchanged crate first and again at the end: if it is not proved, no refusal counts.
+for name, path, old, new in [(None, "", "", "")] + MUTANTS + [(None, "", "", "")]:
+    if only and name is not None and not any(o in name for o in only):
         continue
-    dst = MOD + "/mail"
-    shutil.rmtree(dst, ignore_errors=True)
-    os.makedirs(dst)
-    for d in ("src", "specs", "proofs"):
-        shutil.copytree(os.path.join(SRC, d), os.path.join(dst, d))
-    shutil.copy(os.path.join(SRC, "BUILD.bazel"), dst)
-    p = os.path.join(dst, path)
-    s = open(p).read()
-    edits = [(old, new)] + EXTRA.get(name, [])
-    for o, n in edits:
-        if s.count(o) != 1:
-            print("MUTANT DID NOT APPLY:", name, repr(o[:60])); sys.exit(2)
-        s = s.replace(o, n)
-    open(p, "w").write(s)
-    r = subprocess.run([BAZEL, "build", "//mail:cascabel_mail"], cwd=MOD, capture_output=True, text=True)
-    out = r.stdout + r.stderr
+    copy.fill(SRC, only=("src", "specs", "proofs", "BUILD.bazel"))
+    if name is not None:
+        p = os.path.join(copy.path, path)
+        if not os.path.isfile(p):
+            stop("missing file in copy: " + path)
+        with open(p, encoding="utf-8") as fh:
+            s = fh.read()
+        edits = [(old, new)] + EXTRA.get(name, [])
+        for o, n in edits:
+            if s.count(o) != 1:
+                print("MUTANT DID NOT APPLY:", name, repr(o[:60])); sys.exit(2)
+            s = s.replace(o, n)
+        copy.write(path, s)
+    code, out = build(BAZEL, MOD, "//mail:cascabel_mail")
+    if name is None:
+        if code != 0:
+            print(out[-2000:]); print("ERROR: the unchanged crate is not proved here, so a refusal says nothing"); sys.exit(2)
+        continue
     goals = [l.strip() for l in out.splitlines() if l.strip().startswith("goal ")]
     errs = [l.strip() for l in out.splitlines() if l.startswith("error")]
-    refused = r.returncode != 0
+    edited = os.path.normpath(os.path.join("mail", path))
+    found = proof_refused(code, out, "//mail:cascabel_mail", edited=edited, module=MOD)
+    refused = bool(found)
     results.append((name, refused, (goals or errs or [""])[0][:200]))
     print(("REFUSED  " if refused else "ACCEPTED ") + name)
+    if refused:
+        print("    refused by: " + ", ".join(found)[:300])
     for g in (goals or errs)[:2]:
         print("    " + g[:240])
-shutil.rmtree(MOD + "/mail", ignore_errors=True)
+copy.remove()
 print("MUTANTS " + json.dumps({"planted": len(results), "refused": sum(1 for r in results if r[1]),
                               "names": [r[0] for r in results if r[1]]}))
-sys.exit(0 if all(r[1] for r in results) else 1)
+sys.exit(0 if results and all(r[1] for r in results) else 1)

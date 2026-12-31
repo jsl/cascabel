@@ -8,61 +8,43 @@ MODULE.bazel, .bazelrc and .bazelversion, and no jobs/ yet: this script makes MO
 what it made, and refuses a MOD that has one). First the copy must build unchanged: otherwise a
 failure says nothing about the planted bug. Then each bug is applied to a fresh copy and built. It
 is refused only if the proof step ran and failed at the proof in `refused_by`. Any other failure is reported as such and fails this check.
-Writes a JSON summary to OUT_JSON if set. Exit 0 only if every planted bug is refused.
+Writes a JSON summary to OUT_JSON if set, at the end; that of an earlier run is removed first. Exit 0 only if every planted bug is refused.
 """
-import atexit, json, os, re, shutil, subprocess, sys
+import json, os, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(SRC)), "tools/evidence"))
+import planted
+from refusal import no_old_result, refused_proofs
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-jobs/proof/broken"))
 BAZEL = os.environ.get("BAZEL", "bazel")
+if os.environ.get("OUT_JSON"):
+    no_old_result(os.environ["OUT_JSON"])
 for f in (".bazelrc", ".bazelversion", "MODULE.bazel"):
     if not os.path.exists(os.path.join(MOD, f)):
         print("no lane module at", MOD, "(copy .bazelrc, .bazelversion, MODULE.bazel into it)"); sys.exit(2)
 
 
-COPY = os.path.join(os.path.realpath(MOD), "jobs")
-try:
-    os.mkdir(COPY)  # fails if anything is there, also a link: it is not ours
-except FileExistsError:
-    print(COPY, "exists. This script does not replace it; a killed run can leave one, which you can remove by hand"); sys.exit(2)
-atexit.register(shutil.rmtree, COPY, ignore_errors=True)
+copy = planted.OwnCopy(os.path.join(MOD, "jobs"))
 
 
 def fresh():
-    shutil.rmtree(COPY)
-    shutil.copytree(SRC, COPY, ignore=shutil.ignore_patterns("tests", "scripts", "worker", "broken", "examples"))
+    copy.fill(SRC, ignore=("tests", "scripts", "worker", "broken", "examples"))
 
 
 def build():
-    r = subprocess.run([BAZEL, "build", "--build", "--build_tag_filters=", "--nobuild_tests_only",
-                        "--run_validations", "--output_groups=default", "--show_result=1", "//jobs:cascabel_jobs"], cwd=MOD, capture_output=True, text=True)
-    out = r.stdout + r.stderr
-    # Bazel can exit 0 without building the target (--nobuild in a bazelrc).
-    if r.returncode == 0 and "Target //jobs:cascabel_jobs up-to-date" not in out:
-        return None, out
-    return r.returncode, out
+    return planted.build(BAZEL, MOD, "//jobs:cascabel_jobs")
 
 
-def why(code, out):
-    """("refused", proofs) when the proof step failed; proofs are the theorems with an open goal,
-    and FILE: LINE of each proof in proofs/ that fails. Else what happened instead."""
-    if code is None:
-        return "not built", []
+def why(code, out, edited):
+    """("refused", proofs) when a whole proof-step report of //jobs:cascabel_jobs names a failed proof;
+    proofs are the theorems with an open goal and FILE: LINE of each refused proof. Else what happened instead."""
     if code == 0:
         return "accepted", []
-    lines = out.splitlines()
-    if "Checking the theorem of //jobs:cascabel_jobs failed" not in out:
-        return "failed for another reason", [l for l in lines if l.lower().startswith("error")]
-    found = []
-    for i, line in enumerate(lines):
-        m = re.match(r"error: `(\S+)` has goals that its tactic doesn't prove$", line)
-        if m:
-            found.append(m.group(1))
-        elif line.startswith("error") and ("found no proof" in line or "the goal does not follow" in line):
-            at = re.match(r"\s*--> (\S+?):\d+", lines[i + 1])
-            code_line = re.match(r"\s*\d+ \| (.*)", lines[i + 3])
-            if at and code_line:
-                found.append(at.group(1) + ": " + code_line.group(1).strip())
-    return "refused" if found else "failed for another reason", found
+    found = refused_proofs(code, out, "//jobs:cascabel_jobs", edited=edited, module=MOD)
+    if found:
+        return "refused", found
+    return "failed for another reason", [l for l in out.splitlines() if l.lower().startswith("error")]
 
 
 fresh()
@@ -73,12 +55,16 @@ print("CONTROL  the unchanged crate is proved")
 results = []
 for bug in json.load(open(os.path.join(SRC, "planted.json"))):
     fresh()
-    p = os.path.join(COPY, bug["file"])
-    s = open(p).read()
+    p = os.path.join(copy.path, bug["file"])
+    if not os.path.isfile(p):
+        planted.stop("missing file in copy: " + bug["file"])
+    with open(p, encoding="utf-8") as fh:
+        s = fh.read()
     if s.count(bug["old"]) != 1:
         print("PLANTED BUG DOES NOT APPLY:", bug["name"]); sys.exit(2)
-    open(p, "w").write(s.replace(bug["old"], bug["new"]))
-    result, found = why(*build())
+    copy.write(bug["file"], s.replace(bug["old"], bug["new"]))
+    edited = os.path.normpath(os.path.join("jobs", bug["file"]))
+    result, found = why(*build(), edited)
     if result == "refused" and bug.get("refused_by") not in found:
         result = "refused by another proof"
     results.append({"mutant": bug["name"], "refused": result == "refused", "result": result, "refused_by": found})
@@ -87,8 +73,10 @@ fresh()
 code, out = build()
 if code != 0:
     print(out[-3000:]); print("FAIL: the unchanged crate no longer builds"); sys.exit(1)
+copy.remove()
 if os.environ.get("OUT_JSON"):
-    json.dump(results, open(os.environ["OUT_JSON"], "w"), indent=1)
+    with open(os.environ["OUT_JSON"], "w", encoding="utf-8") as fh:
+        json.dump(results, fh, indent=1)
 refused = sum(r["refused"] for r in results)
 print("planted bugs: %d of %d refused by the expected proof" % (refused, len(results)))
 sys.exit(0 if results and refused == len(results) else 1)
