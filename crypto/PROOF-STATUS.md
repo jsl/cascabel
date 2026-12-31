@@ -24,6 +24,9 @@ bazel aquery 'mnemonic("RattleTheorem", //crypto:cascabel_crypto)'
   no --axiom, no --unproved-module
 ```
 
+The recorded run of 2026-12-31 has `"seconds": 0` for this build: the crate was unchanged, and Bazel took its proof from a
+disk cache.
+
 | Module | Proved (checked by `bazel build`) |
 |---|---|
 | all plain modules | Every index in bounds, no arithmetic overflow, no cast that does not fit, every loop terminates (a measure for each), every function `#[total]`, every `requires` of every call (including calls from the two Rust-dialect modules) |
@@ -139,9 +142,9 @@ OUT=/some/scratch crypto/check-with-rattle.sh           # unproved build, self-c
 `check-with-rattle.sh` proves nothing itself: `scripts/status.py` takes the proof from `proof-results.json`, and only if
 
 - the `sources` there, a hash of `BUILD.bazel` and the source files in `src/`, `specs/`, `lemmas/` and `proofs/`, is
-  that of the files that are here now. The committed file is older than this rule and names no sources, so until the
-  result of a new full run is committed, the status that this script writes lists nothing as proved.
-  `tools/agent/check crypto` does not read that file;
+  that of the files that are here now. The committed file is the result of a full run on 2026-12-31 and names the
+  sources of that day. When one of them changes, the status that this script writes lists nothing as proved until the
+  result of a new full run is committed. `tools/agent/check crypto` does not read that file;
 - there is no `proof-failed.json`. `prove.sh` writes it, in either kind of run, when the build fails or the proof has an
   axiom or an unproved module, and removes it in the next run that proves the crate without them. Git does not
   ignore it, so it shows in `git status`. It is not to be committed.
