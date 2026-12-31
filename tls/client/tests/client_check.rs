@@ -468,14 +468,21 @@ fn run_smtp_delivery(
 /// and whether it ended with `mail.io.connect`. The two routes without a limit of their own wait
 /// for the whole `CONNECT_LIMIT`, side by side.
 fn silent_mail_server(config: &Arc<TlsClientConfig>) -> Vec<(&'static str, f64, bool)> {
+    use std::os::fd::AsRawFd;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // The default backlog can exceed the process's file limit. Linux admits up to
+    // backlog + 1 connections, so a backlog of one needs at most three probes.
+    assert_eq!(std::os::linux::listen(listener.as_raw_fd() as u32, 1), 0);
     let addr = listener.local_addr().unwrap();
     let mut held = Vec::new();
     let mut full = false;
-    while !full && held.len() < 5000 {
+    for _ in 0..3 {
         match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)) {
             Ok(s) => held.push(s),
-            Err(_) => full = true,
+            Err(e) => {
+                full = e.kind() == std::io::ErrorKind::TimedOut;
+                break;
+            }
         }
     }
     let mut runs = Vec::new();
