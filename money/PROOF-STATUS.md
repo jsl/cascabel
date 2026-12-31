@@ -9,7 +9,17 @@ into this repo. `money/check-with-rattle.sh` runs everything below.
 Re-checked on 2026-12-19 after the currencies-as-data work (below), from the repository root:
 `tools/agent/check money --planted --write-status` passed every step (unproved build,
 self-check, 9 of 9 `broken/` demos, verified build of `//money:cascabel_money` with 116 of 116
-items proved, 24 of 24 planted bugs refused, contract tools) and wrote `status.json`.
+items proved, 24 of 24 planted bugs refused, contract tools) and wrote the `status.json` of that day.
+
+Checked again on 2026-12-31, on commit `9a12870`, which has the allocation contracts of 2026-12-25
+(below): the same command passed every step (unproved build, self-check with 1,327,283 checks and 0
+failed, 9 of 9 `broken/` demos, verified build of `//money:cascabel_money` with 116 of 116 items
+proved, 26 of 26 planted bugs refused, contract tools with no change against `CONTRACTS.lock`) and
+wrote the `status.json` that is here now. Bazel's disk cache was on in that run, and every step of
+the verified build came from it. `bazel build //money:cascabel_money` was therefore run once more
+without that cache: it passed, and all 62 steps ran (the other 8 of its 70 actions are internal to
+Bazel), in Bazel's `processwrapper-sandbox`, which is weaker than its `linux-sandbox`.
+
 `check-with-rattle.sh` writes its own status.json into `$OUT` (into `money/` only with
 `WRITE_STATUS=1`), so running it leaves the checkout clean.
 
@@ -20,17 +30,16 @@ items proved, 24 of 24 planted bugs refused, contract tools) and wrote `status.j
 clauses were also met by an allocation that gives `[total, 0, 0]`, and by a `Money::allocate`
 that drops the sign.
 
-What was run on these sources: `cargo-rattle prove` of rattle-foundation's Linux package
-0.1.0-preview.2, on a `Rattle.json` package of `src/`, `specs/` and `proofs/`. It proves the whole
-crate and refuses the two new entries of `planted.json`. `tools/agent/check money --fast` with the
+What was run on these sources on 2026-12-25: `cargo-rattle prove` of rattle-foundation's Linux package
+0.1.0-preview.2, on a `Rattle.json` package of `src/`, `specs/` and `proofs/`. It proved the whole
+crate and refused the two new entries of `planted.json`. `tools/agent/check money --fast` with the
 compiler of that package and the library of the pinned checkout: build, self-check (1,327,283
-checks, 0 failed) and 9 of 9 `broken/` demos pass; its contract step passes only with the
-candidate `CONTRACTS.lock` that `tools/contracts/lock.py` writes for them, which a person has to
-review.
+checks, 0 failed) and 9 of 9 `broken/` demos passed; its contract step passed only with the
+candidate `CONTRACTS.lock` that `tools/contracts/lock.py` wrote for them, which a person had to
+review. That file is now the committed `CONTRACTS.lock`.
 
-**Not yet run on these sources:** `bazel build //money:cascabel_money` with the pinned compiler,
-and `tools/agent/check money --planted`. What this file says of the Bazel build, and `status.json`,
-are from 2026-12-18 and 2026-12-19, before this change.
+`bazel build //money:cascabel_money` and `tools/agent/check money --planted` were not run on these
+sources then. Both passed on 2026-12-31 (above), so the new clauses are `checked` in the table below.
 
 ## Layout
 
@@ -52,9 +61,10 @@ operations are in modules, re-exported so callers still write `cascabel_money::N
 
 Goal names carry the module (`text-push_fixed`, `amount-impl-Money-C-allocate`), so
 `proofs/Invariants.antt` and `proofs/Answers.antt` name them so; the invariants themselves are
-unchanged. `python3 tools/contracts/lock.py money` gives the same hash for every contract as
-before the split (99 items, 26 spec definitions, 7 constants/types); only the item keys gained
-a module prefix (`decimal::Decimal::add`).
+unchanged. At the split, `python3 tools/contracts/lock.py money` gave the same hash for every
+contract as before it (99 items, 26 spec definitions, 7 constants/types); only the item keys gained
+a module prefix (`decimal::Decimal::add`). `CONTRACTS.lock` now has 122 items, 29 spec definitions
+and 8 types.
 
 ## Currencies as data (GAP-18), added 2026-12-19
 
@@ -72,15 +82,13 @@ as the lane module above, `money` a symlink to this worktree) **passed** on 2026
 `bazel build //money:cascabel_money` **passes** (`INFO: Build completed successfully`). No
 module is `unproved`, and the theorem command has no `--axiom` (read by the check script from
 `bazel aquery`). No `?` holes, no `⊥` placeholders, no `trust` lemmas. Every function of
-`src/*.rt` is `#[total]` (87), so each one ends; each has no overflow, out-of-bounds access or
+`src/*.rt` is `#[total]` (110), so each one ends; each has no overflow, out-of-bounds access or
 panic in any input its `requires` allows.
 
 Status key:
 - **checked**: in the theorem that `bazel build //money:cascabel_money` accepted.
-- **proved, preview 2**: in the theorem that `cargo-rattle prove` of rattle-foundation's package
-  0.1.0-preview.2 accepted, and not yet `checked`: the Bazel build has still to be run.
-- **tested**: covered by the self-check (`money_check`, 1,307,274 checks) or the sweep against
-  Python's `decimal` (483,581 cases, 0 mismatches), not proved.
+- **tested**: covered by the self-check (`money_check`, 1,327,283 checks) or the sweep against
+  Python's `decimal` (483,581 cases, 0 mismatches; not run again on 2026-12-31), not proved.
 - **trusted**: neither.
 - **open**: not stated, or not proved.
 
@@ -101,10 +109,10 @@ Status key:
 | `parse` accepts exactly `-?[0-9]+(\.[0-9]+)?` (`specs.well_formed`), reads the digits and the scale, and refuses only with Syntax / Overflow / ScaleTooLarge as stated (`limits`) | `Decimal::parse` | checked |
 | Round trip: `format`'s text is well formed and reads back as the same sign, magnitude, scale | specs/RoundTrip.antt `format-reads-back`; `Decimal::format` `reads_back`; `canonical_round_trip` ensures `true` | checked |
 | `allocate_minor` conserves: `sum parts ≡ total`, one part per ratio, `NoRatios` only when the ratios sum to 0 | allocate.rt | checked |
-| Each part of `allocate_minor` is the difference of two running floors (`specs.shares`), so which part gets the odd unit is fixed too | allocate.rt `exact` | proved, preview 2 |
-| Each part is less than one unit away from its exact share (`specs.within_one`); a ratio of 0 gets 0 | allocate.rt `fair`, `nothing`; specs/Facts.antt `shares-fair`, `shares-zero` | proved, preview 2 |
+| Each part of `allocate_minor` is the difference of two running floors (`specs.shares`), so which part gets the odd unit is fixed too | allocate.rt `exact` | checked |
+| Each part is less than one unit away from its exact share (`specs.within_one`); a ratio of 0 gets 0 | allocate.rt `fair`, `nothing`; specs/Facts.antt `shares-fair`, `shares-zero` | checked |
 | `Money::allocate` conserves `self.minor` | amount.rt | checked |
-| `Money::allocate`: the same parts as `allocate_minor` (`exact`, `fair`); a part that is not zero has self's sign, a zero part is not negative (`signs`) | amount.rt | proved, preview 2 |
+| `Money::allocate`: the same parts as `allocate_minor` (`exact`, `fair`); a part that is not zero has self's sign, a zero part is not negative (`signs`) | amount.rt | checked |
 | Money invariant: minor ≤ 10^18−1 (fits i64), zero never negative, exponent ≤ 4 | `Money` ghost `ok` | checked |
 | `Money::add/sub/negate/equals/less_than` exact | amount.rt | checked |
 | `Money::times/percent/convert/from_decimal` = exact product rounded once to the minor unit | amount.rt | checked |
@@ -138,8 +146,9 @@ Status key:
 
 The bugs are `planted.json` (`{name, file, old, new}`), read by both
 `tools/agent/check money --planted` and `scripts/mutate.py`. Each is applied to a copy of the
-crate and built with `bazel build` of `cascabel_money`. The 24 entries of 2026-12-19 are all
-**refused**, and each compiles and runs in an unproved build:
+crate and built with `bazel build` of `cascabel_money`. All 26 are **refused**
+(2026-12-31). The 24 entries of 2026-12-19 were all refused then too, and each compiles and runs in
+an unproved build:
 
 half-even sends every tie up; half-up sends ties down; add keeps the wrong sign; allocate floors
 each share alone; less_than reverses two negatives; format drops the last fraction digit; mul
@@ -155,8 +164,8 @@ tag JPY minor units as USD: refused as `tagged-retag has goals that its tactic d
 from_any drops the sign; to_any loses a minor unit.
 
 Added for allocation on 2026-12-25 (2): allocate gives the whole amount to the first part;
-Money::allocate drops the sign of every part. Both compile in an unproved build and are **refused**
-by `cargo-rattle prove` (preview 2). The Bazel run on them is still to be done.
+Money::allocate drops the sign of every part. Both compile in an unproved build. They were refused
+by `cargo-rattle prove` (preview 2) on 2026-12-25 and by the Bazel build on 2026-12-31.
 
 ## Must not compile (broken/)
 
