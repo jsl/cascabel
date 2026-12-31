@@ -9,11 +9,10 @@
 # RATTLE           the compiler (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle)
 # RATTLE_CHECKOUT  its checkout's rattle folder (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle})
 # OUT              where to write (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-civil/out); never in the checkout
-# PROOF_LOG        a `bazel build` log of //civil:cascabel_civil //civil/tz:cascabel_civil_tz to read the
-#                  verdicts from for status.json (default $OUT/proof.log if present)
+# PROOF=1          also the verified build and the planted bugs, in the module LANE_MODULE; the check fails if they do
 # Pattern: the root build.sh (per-crate interface/bodies/object, std built once per compiler).
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)
 checkout=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}
 RATTLE=${RATTLE:-$checkout/build/rattle}
@@ -134,14 +133,21 @@ echo "== specs, standalone"
 tail -1 "$out/specs.log"
 
 # The verdict (PROOF=1): the verified build of both proved crates, and the planted bugs. Each
-# needs a lane module (see PROOF-STATUS.md); without PROOF=1 the last logs in $out are reused.
+# needs a lane module (see PROOF-STATUS.md); without PROOF=1 nothing is written down as proved.
 if [ "${PROOF:-0}" = 1 ]; then
     echo "== bazel build (the verdict), from ${LANE_MODULE:?set LANE_MODULE}"
-    set +e
-    (cd "$LANE_MODULE" && ${BAZEL:-bazel} build //civil:cascabel_civil //civil/tz:cascabel_civil_tz) > "$out/proof.log" 2>&1
-    echo "exit=$?" >> "$out/proof.log"
-    python3 "$here/scripts/mutate.py" > "$out/mutate.log" 2>&1
-    set -e
-    tail -1 "$out/proof.log"; tail -1 "$out/mutate.log"
+    rm -f "$out/mutate.log"   # proved-build.sh owns proof.log and proof.log.sources under proof.log.lock
+    proof=0; "$root/tools/evidence/proved-build.sh" "$LANE_MODULE" "$out/proof.log" //civil:cascabel_civil //civil/tz:cascabel_civil_tz || proof=$?
+    [ $proof != 2 ] || { echo "FAIL: no proof ran, so status.json is not written" >&2; exit 1; }
+    mutate=0   # after a failed build no refusal counts, and status.py writes down that nothing is proved
+    [ $proof != 0 ] || python3 "$here/scripts/mutate.py" > "$out/mutate.log" 2>&1 || mutate=$?
+    [ ! -f "$out/proof.log" ] || tail -1 "$out/proof.log"
+    [ ! -f "$out/mutate.log" ] || tail -1 "$out/mutate.log"
+    [ $mutate -le 1 ] || { echo "FAIL: the planted bugs could not be tried, so status.json is not written" >&2; exit 1; }
 fi
-python3 "$here/scripts/status.py" "$out"
+[ "${PROOF:-0}" != 1 ] || [ "$proof" != 0 ] || "${PYTHON:-python3}" "$root/tools/evidence/sources.py" check "$out/proof.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
+PROOF="${PROOF:-0}" python3 "$here/scripts/status.py" "$out"
+if [ "${PROOF:-0}" = 1 ]; then
+    [ "$proof" = 0 ] || { echo "FAIL: the verified build (see $out/proof.log)" >&2; exit 1; }
+    [ "$mutate" = 0 ] || { echo "FAIL: the planted bugs (see $out/mutate.log)" >&2; exit 1; }
+fi

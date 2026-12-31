@@ -16,18 +16,20 @@
 #
 # RATTLE           compiler (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle)
 # RATTLE_LIBRARY   its library folder
-# LANE             a Bazel module with this repository's core/, json/ and mail/ linked in and
+# LANE             a Bazel module with this repository's authz/, core/, json/, mail/ and observe/ linked in and
 #                  the shared .bazelrc (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-mail/module;
 #                  see ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/proofs/PROVING.md)
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)
 : "${RATTLE:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle}"
 : "${RATTLE_LIBRARY:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library}"
 : "${OUT:?set OUT to a scratch directory (never inside the Rattle checkout)}"
 : "${LANE:=${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-mail/module}"
-: "${BAZEL:=$(command -v bazel || true)}"
+: "${BAZEL:=$(command -v bazel || true)}"; export BAZEL
+proof_asked=${PROOF:-}
 PROOF=${PROOF:-1}
+mutants_asked=${MUTANTS:-}
 MUTANTS=${MUTANTS:-1}
 lib=$RATTLE_LIBRARY
 mkdir -p "$OUT"
@@ -122,29 +124,38 @@ refuse forge_captured.rs '`Captured` has no visible field `sender`' cascabel_mai
 refuse forge_mem_transport.rs '`MemTransport` has no visible field `sink`' cascabel_mail,cascabel_mailer
 refuse sink_without_mailer.rs '`MemSink` has no method `connect`' cascabel_mail,cascabel_mailer
 
-proof=not-run
-mutants_json='{"planted":0,"refused":0,"names":[]}'
-if [ "$PROOF" = 1 ] && [ -f "$LANE/MODULE.bazel" ]; then
+proof=not-run; mailer=not-run
+mutants_json='null'
+if [ "$PROOF" = 1 ] && { [ -n "$proof_asked" ] || [ -f "$LANE/MODULE.bazel" ]; }; then
     echo "== 4. verified build (bazel build //mail:cascabel_mail in $LANE)"
-    if (cd "$LANE" && "$BAZEL" build //mail:cascabel_mail) > "$OUT/proof.log" 2>&1; then
+    # proved-build.sh owns proof.log, proof-mailer.log and their .sources under their .lock files.
+    code=0; "$root/tools/evidence/proved-build.sh" "$LANE" "$OUT/proof.log" //mail:cascabel_mail || code=$?
+    [ $code != 2 ] || { echo "FAIL: no proof ran, so status.json is not written" >&2; exit 1; }
+    if [ $code = 0 ]; then
         proof=proved
         echo "bazel build //mail:cascabel_mail: exit 0"
     else
         proof=failed
         echo "bazel build //mail:cascabel_mail: FAILED (see $OUT/proof.log)"
-        grep -E '^error' "$OUT/proof.log" | head -20 || true
+        [ ! -f "$OUT/proof.log" ] || grep -E '^error' "$OUT/proof.log" | head -20 || true
     fi
-    (cd "$LANE" && "$BAZEL" build //mail/mailer:cascabel_mailer) > "$OUT/proof-mailer.log" 2>&1 || true
-    if [ "$MUTANTS" = 1 ]; then
+    mcode=0; "$root/tools/evidence/proved-build.sh" "$LANE" "$OUT/proof-mailer.log" //mail/mailer:cascabel_mailer || mcode=$?
+    [ $mcode != 2 ] || { echo "FAIL: no proof ran, so status.json is not written" >&2; exit 1; }
+    if [ $mcode = 0 ]; then mailer=proved; else mailer=failed; fi
+    if [ "$MUTANTS" = 1 ] && [ $proof = proved ]; then
         python3 "$here/scripts/mutate.py" | tee "$OUT/mutate.log"
         mutants_json=$(grep '^MUTANTS ' "$OUT/mutate.log" | sed 's/^MUTANTS //')
     fi
 fi
 
 echo "== status.json"
-python3 - "$here" "$OUT" "$proof" "$refused" "$mutants_json" <<'PY'
+for log in $([ $proof != proved ] || echo proof.log) $([ $mailer != proved ] || echo proof-mailer.log); do
+    "${PYTHON:-python3}" "$root/tools/evidence/sources.py" check "$OUT/$log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
+done
+python3 - "$here" "$OUT" "$proof" "$refused" "$mutants_json" "$mailer" <<'PY'
 import json, re, sys, os, glob
 here, out, proof, refused, mutants = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), json.loads(sys.argv[5])
+mailer = sys.argv[6]
 # Every contract in src/: functions with requires/ensures, and ghost invariants of types.
 contracts = []
 for path in sorted(glob.glob(os.path.join(here, "src", "*.rt"))):
@@ -197,9 +208,9 @@ holes = [p for p in glob.glob(os.path.join(here, "proofs", "*.antt")) + glob.glo
          if re.search(r"\bpostulate\b|\baxiom\b|\bsorry\b|\{!", open(p).read())]
 ml = os.path.join(out, "proof-mailer.log")
 shell = {"crate": "cascabel_mailer", "dialect": "Rust", "proved": False, "verified_build": "not-run"}
-if os.path.exists(ml) and proof != "not-run":
-    t = open(ml).read()
-    if "Build completed successfully" in t:
+if mailer != "not-run":
+    t = open(ml).read() if os.path.exists(ml) else ""
+    if mailer == "proved":
         shell.update(proved=True, verified_build="proved")
     else:
         own = re.findall(r"Checking the (\w+) of //mail/mailer:cascabel_mailer failed", t)
@@ -207,23 +218,27 @@ if os.path.exists(ml) and proof != "not-run":
         shell["verified_build"] = "failed" if own else "blocked"
         shell["own_steps_failed"] = own
         shell["blocked_by"] = deps
+tested = {
+    "self_check_passed": int(m.group(1)), "self_check_failed": int(m.group(2)),
+    "sections": sections, "broken_refused": refused,
+    "planted_bugs": {"planted": mutants.get("planted", 0), "refused": mutants.get("refused", 0)} if mutants is not None else "none run",
+}
 status = {
     "crate": "cascabel_mail",
     "verified_build": proof,
     "proved": proved,
     "open": open_,
-    "tested": {
-        "self_check_passed": int(m.group(1)), "self_check_failed": int(m.group(2)),
-        "sections": sections, "broken_refused": refused,
-        "planted_bugs": mutants.get("planted", 0), "planted_bugs_refused": mutants.get("refused", 0),
-    },
+    "tested": tested,
     "axioms": axioms + [os.path.relpath(h, here) + " (hole)" for h in holes],
     "unproved_modules": [u.strip().strip('"') for u in unproved if u.strip()],
     "shell": shell,
 }
 open(os.path.join(here, "status.json"), "w").write(json.dumps(status, indent=2) + "\n")
+planted_str = f"{mutants.get('refused', 0)}/{mutants.get('planted', 0)} planted bugs refused" if mutants is not None else "planted bugs: none run"
 print(f"status.json: {proof}; {len(proved)} contracts proved, {len(open_)} open; "
-      f"{status['tested']['self_check_passed']} checks; {refused} refused demos; "
-      f"{mutants.get('refused', 0)}/{mutants.get('planted', 0)} planted bugs refused")
+      f"{status['tested']['self_check_passed']} checks; {refused} refused demos; {planted_str}")
 PY
-echo "mail check: all passed"
+[ "$mutants_asked" != 1 ] || [ $proof = proved ] || { echo "FAIL: MUTANTS=1 needs the verified build" >&2; exit 1; }
+[ $proof != failed ] || { echo "FAIL: the verified build of cascabel_mail" >&2; exit 1; }
+[ $mailer != failed ] || { echo "FAIL: the verified build of cascabel_mailer" >&2; exit 1; }
+echo "mail check: all passed (verified build: $proof)"

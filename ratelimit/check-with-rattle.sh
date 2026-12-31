@@ -4,7 +4,7 @@
 #   1. unproved builds (`rattle build --unproved`) of the self-check and the USAGE example,
 #      both run; USAGE.md must show examples/usage.rs exactly;
 #   2. every file in broken/ must be refused, each with its expected error;
-#   3. unless VERIFY=0: the verified build (Bazel) of the pure crate, in a lane module
+#   3. unless VERIFY=0 (or, if VERIFY is not set, there is no Bazel or no module): the verified build (Bazel) of the pure crate, in a lane module
 #      (MODULE_DIR, which holds MODULE.bazel, .bazelrc, .bazelversion and a symlink
 #      `ratelimit` -> this folder; see PROOF-STATUS.md);
 #   4. with MUTATE=1: the planted bugs of scripts/mutate.py (each must be refused).
@@ -15,7 +15,7 @@
 # ../build.sh. In an unproved build contracts are not read and plain Rattle has no run-time
 # bounds checks: only step 3 is evidence for the contracts.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)
 checkout=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}
 : "${RATTLE:=$checkout/build/rattle}"
@@ -86,23 +86,31 @@ refuse sign_in_without_gate.rs 'expected `SignInGate`, found `LimitRef`'
 refuse session_without_gate.rs '`SignedIn` has no visible field `_gate`'
 
 verified="not run"
-if [ "${VERIFY:-1}" != 0 ] && [ -x "$BAZEL" ] && [ -f "$MODULE_DIR/MODULE.bazel" ]; then
+if [ "${VERIFY:-1}" != 0 ] && { [ -n "${VERIFY:-}" ] || { [ -x "$BAZEL" ] && [ -f "$MODULE_DIR/MODULE.bazel" ]; }; }; then
     echo "== ratelimit: verified build (bazel build //ratelimit:cascabel_ratelimit in $MODULE_DIR)"
-    if (cd "$MODULE_DIR" && "$BAZEL" build //ratelimit:cascabel_ratelimit) > "$OUT/verified.log" 2>&1; then
+    code=0; BAZEL="$BAZEL" "$root/tools/evidence/proved-build.sh" "$MODULE_DIR" "$OUT/verified.log" //ratelimit:cascabel_ratelimit || code=$?
+    [ $code != 2 ] || { echo "FAIL: no proof ran, so status.json is not written" >&2; exit 1; }
+    if [ $code = 0 ]; then
         verified="proved"
         echo "verified build: exit 0"
     else
         verified="FAILS"
-        grep -E '^error|^    goal' "$OUT/verified.log" | head -20 >&2
+        [ ! -f "$OUT/verified.log" ] || grep -E '^error|^    goal' "$OUT/verified.log" | head -20 >&2 || true
         echo "FAIL: the verified build did not pass (log: $OUT/verified.log)" >&2
     fi
 fi
 mutants="not run"
-if [ "${MUTATE:-0}" = 1 ]; then
-    if python3 "$here/scripts/mutate.py" | tee "$OUT/mutate.log"; then mutants="all refused"; else mutants="SOME ACCEPTED"; fi
+[ "${MUTATE:-0}" != 1 ] || [ "$verified" != "not run" ] || { echo "FAIL: MUTATE=1 needs the verified build" >&2; exit 1; }
+if [ "${MUTATE:-0}" = 1 ] && [ "$verified" = proved ]; then
+    code=0; python3 "$here/scripts/mutate.py" | tee "$OUT/mutate.log" || code=$?
+    case $code in 0) mutants="all refused" ;; 1) mutants="SOME ACCEPTED" ;; *) echo "FAIL: the planted bugs could not be tried, so status.json is not written" >&2; exit 1 ;; esac
 fi
 
+[ "$verified" != proved ] || "${PYTHON:-python3}" "$root/tools/evidence/sources.py" check "$OUT/verified.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
 python3 "$here/scripts/status.py" "$here" "$verified" "$passed" "$failed" "$refused" "$mutants" "$OUT/mutate.log" > "$here/status.json"
 echo "wrote status.json (verified build: $verified; self-check $passed passed, $failed failed; broken refused $refused; mutants: $mutants)"
-[ "$failed" = 0 ] && [ "$verified" != FAILS ] && [ "$mutants" != "SOME ACCEPTED" ]
-echo "ratelimit check: all passed"
+# One test for each: in an && list, set -e does not stop at the first that is false.
+[ "${passed:-0}" -gt 0 ] && [ "$failed" = 0 ] || { echo "FAIL: ratelimit_check" >&2; exit 1; }
+[ "$verified" != FAILS ] || { echo "FAIL: the verified build" >&2; exit 1; }
+[ "$mutants" != "SOME ACCEPTED" ] || { echo "FAIL: the planted bugs" >&2; exit 1; }
+echo "ratelimit check: all passed (verified build: $verified)"

@@ -13,7 +13,7 @@
   "none run"; `tools/agent/check testkit --planted` runs them and counts its own run.
 - axioms, unproved_modules: read from BUILD.bazel.
 """
-import json, os, re, sys
+import hashlib, json, os, re, sys
 
 kit = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 out, refused = sys.argv[1], int(sys.argv[2])
@@ -42,7 +42,23 @@ for line in src.splitlines():
     if m:
         opens.append(m.group(1).strip())
 
-proved_ok = bool(log) and os.path.exists(log) and "Build completed successfully" in open(log).read()
+if log and not os.path.isfile(log):
+    sys.exit("status.py: no proof log " + log)
+raw = open(log, "rb").read() if log else b""
+text = raw.decode("utf-8", errors="replace")
+sources_path = log + ".sources" if log else ""
+paired_ok = False
+if log and os.path.isfile(sources_path):
+    s_lines = open(sources_path, encoding="utf-8", errors="replace").read().splitlines()
+    log_digests = [ln[4:] for ln in s_lines if ln.startswith("log ")]
+    paired_ok = len(log_digests) == 1 and hashlib.sha256(raw).hexdigest() == log_digests[0]
+proved_ok = (bool(log)
+             and text.endswith("\nproved-build.sh: bazel build exited 0\n")
+             and paired_ok
+             and "Target //testkit:cascabel_testkit up-to-date" in text
+             and "Build completed successfully" in text)
+if log and not proved_ok:
+    print("status.py: %s is not a paired finished proved-build.sh log of //testkit:cascabel_testkit; nothing is listed as proved" % log, file=sys.stderr)
 
 def counts(name):
     path = os.path.join(out, name)

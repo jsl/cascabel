@@ -41,12 +41,12 @@ def log_path(logs: str, target: str) -> str:
 
 
 def run_verify(root: str, targets: list, logs: str, checkout: str, timeout: int = 3600) -> dict:
-    env = dict(os.environ, LOGS=logs)
+    env = dict(os.environ, LOGS=logs, VERIFY_STRICT="0")   # so any other exit than 0 says that the table is no evidence
     if not env.get("RATTLE_CHECKOUT") and not os.path.exists(os.path.join(root, ".bazelrc.user")):
         env["RATTLE_CHECKOUT"] = checkout
     os.makedirs(logs, exist_ok=True)
     r = run([os.path.join(root, "verify.sh"), *targets], cwd=root, env=env, timeout=timeout)
-    rows = diag.parse_verify_table(r["output"])
+    rows = diag.parse_verify_table(r["output"]) if r["exit"] == 0 else []
     crates = []
     diagnostics = []
     for row in rows:

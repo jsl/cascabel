@@ -32,6 +32,8 @@ bazel run //fetch/shell:cascabel_fetch_shell.dev -- --threads 6
 ```
 
 Logs: `$CASCABEL_SCRATCH/lanes/lib-fetch/{dev4,wdev2,build2,build5,sdev1}.log`.
+A log for `PROOF_LOG` (or `SHELL_LOG`) of `check-with-rattle.sh` comes from `tools/evidence/proved-build.sh`, which also
+records the sources and log digest that were built (see the header of `check-with-rattle.sh`).
 
 Re-run on 2026-12-19 in the worktree `lane/seam-mail-fetch-jobs` after adding
 `OutboundDecl::find`: `bazel run //fetch:cascabel_fetch.dev` passed its trial, and
