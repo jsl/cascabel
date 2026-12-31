@@ -3,7 +3,7 @@
 Three crates. `cascabel_civil` (`civil/src/`, calendar, times, text) and `cascabel_civil_tz`
 (`civil/tz/src/`, zones) are plain Rattle: every function is `#[total]` and the contracts below
 are drafted in `civil/specs/` and `civil/tz/specs/`. Their answers are in `civil/proofs/` and
-`civil/tz/proofs/` (5 files, about 355 lines) with no axioms, no postulates, no holes, and
+`civil/tz/proofs/` (6 files, 355 lines) with no axioms, no postulates, no holes, and
 nothing marked unproved. `cascabel_civil_shell` (`civil/shell/`, the clock and the
 declaration) is Rust dialect: tested, not proved.
 
@@ -23,8 +23,9 @@ civil/scripts/check-specs.sh      (the pure specs alone, with the standalone ant
   3 module(s), 47 declaration(s) admitted, 0 not
 ```
 
-`status.json` lists every proved clause (from the sources; written by `scripts/status.py` only
-when the build log records exit 0).
+`status.json` lists every proved item. The committed file is written by
+`tools/agent/check civil --planted --write-status`; `check-with-rattle.sh` (through
+`scripts/status.py`) writes one of another form, which lists the clauses.
 
 | Function | Proved (checked by `bazel build`) |
 |---|---|
@@ -50,6 +51,11 @@ The bugs are `civil/planted.json` (11, in `src/`) and `civil/tz/planted.json` (3
 `//civil:cascabel_civil`) and `tools/agent/check civil/tz --planted --write-status` (3 of 3
 refused by `//civil/tz:cascabel_civil_tz`); every step of both passed and they wrote
 `status.json` and `tz/status.json`. The goals that refused each are the ones listed below.
+
+Both ran again on 2026-12-31, on commit `033ba6b`, with the same proved items and refusals; today's
+`status.json` is from that run, `tz/status.json` is still that of 2026-12-19. `status.json` now counts
+the 150 checks that `civil_check` makes without the reference file. The old one said 0, most likely
+because the tool did not yet read a line like `civil_check: 150 passed, 0 failed`.
 
 `civil/scripts/mutate.py` (which reads the same two files) copies both proved crates into a second lane module
 (`$CASCABEL_SCRATCH/lanes/lib-civil/broken`), applies one change, runs `bazel build`, and

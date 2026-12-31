@@ -4,13 +4,13 @@ Four crates:
 
 | Crate | Source | Dialect | Status |
 |---|---|---|---|
-| `cascabel_fetch` | `src/lib.rt` (2,153 lines) | plain Rattle, contracts | proved, checked by `bazel build` |
+| `cascabel_fetch` | `src/lib.rt` (2,170 lines) | plain Rattle, contracts | proved, checked by `bazel build` |
 | `cascabel_webhook` | `webhook/src/lib.rt` (584 lines) | plain Rattle, contracts | proved, checked by `bazel build` |
 | `cascabel_fetch_shell` | `shell/src/lib.rs`, `log.rs`, `observe.rs` | Rust dialect, no contracts | safety passes its `.dev` trial (re-run 2026-12-19 with the log); gate build open (below) |
 | `cascabel_fetch_queue` | `queue/src/lib.rs` | Rust dialect, no contracts | safety passes its `.dev` trial (2026-12-19); gate build not run (same `json` block); behaviour tested (`fetch_queue_check`) |
 
 Specs: `specs/Lib.antt` (108 lines), `webhook/specs/Lib.antt` (14). Answers: `proofs/` (3
-files, 177 lines), `webhook/proofs/` (2 files, 42), `shell/proofs/Lib.antt` (default tactic
+files, 183 lines), `webhook/proofs/` (2 files, 42), `shell/proofs/Lib.antt` (default tactic
 only). No axioms, no postulates, no holes, nothing marked unproved.
 
 ## What the checker accepted
@@ -39,7 +39,9 @@ Re-run on 2026-12-19 in the worktree `lane/seam-mail-fetch-jobs` after adding
 `OutboundDecl::find`: `bazel run //fetch:cascabel_fetch.dev` passed its trial, and
 `tools/agent/check fetch --planted --write-status` gave `cascabel_fetch` **proved, 121 of
 121** contracted items (verified build exit 0); `tools/agent/check fetch/webhook --planted`
-gave `cascabel_webhook` **proved, 37 of 37**. `status.json` is that run's output.
+gave `cascabel_webhook` **proved, 37 of 37**. Both commands ran again on 2026-12-31, on commit
+`033ba6b`, with the same counts: 121 of 121 items and 7 of 7 planted bugs, 37 of 37 and 3 of 3.
+`status.json` is the output of the first of these two runs.
 
 ### cascabel_fetch
 
@@ -58,7 +60,7 @@ gave `cascabel_webhook` **proved, 37 of 37**. `status.json` is that run's output
 | `BodyReader` (ghost), `feed`, `chunk_step` | `total ≤ max` always; `feed` writes at most as many bytes as it is given; a failed reader stays failed; no arithmetic overflows (chunk sizes ≥ 2^60 are refused at run time). |
 | `backoff_ms` | `100 ≤ result ≤ 5000`. |
 | `OutboundDecl::find` | `Some id →` `id.index < length endpoints`: a stored call's endpoint name resolves only to a declared endpoint. |
-| All 111 `#[total]` functions | Terminate, no index out of bounds, no overflow. |
+| All 112 `#[total]` functions | Terminate, no index out of bounds, no overflow. |
 
 ### cascabel_webhook
 

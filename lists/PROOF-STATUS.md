@@ -22,6 +22,11 @@ tools/agent/check lists --planted --write-status --md --bazel-shutdown
   cascabel_lists: proved, 197 of 197, no axioms, no unproved modules
 ```
 
+`tools/agent/check lists --planted --write-status` ran again on 2026-12-31, on commit `033ba6b`,
+and wrote today's `status.json`: the same 197 items proved, 26 of 26 planted bugs and 9 of 9 demos
+refused, 127,147 checks, 0 failed. The run at `fb55d3e` counted 127,141: `lists_check` made
+97,206 checks then and makes 97,212 now.
+
 Review fixes in that build (each has a regression check in `lists_columns_check`; tested, the
 proofs cover only totality, bounds and overflow of the new code):
 
@@ -184,7 +189,7 @@ refused  sort_fields skips field 0                                 decl-impl-Lis
 
 ## Tested, not proved
 
-These are checked by `lists_check` (`tests/self_check.rs`) on 3,000 generated rows: 97,206
+These are checked by `lists_check` (`tests/self_check.rs`) on 3,000 generated rows: 97,212
 checks on the in-memory backend (`tools/agent/check lists`); `check-with-rattle.sh` also joins
 SQLite (96,437 checks at 1,500 rows on 2026-12-19).
 

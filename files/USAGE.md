@@ -62,7 +62,7 @@ X-Content-Type-Options: nosniff
 | `sniff` = the spec's magic-byte table (PNG, JPEG, GIF, WebP, PDF, ZIP, UTF-8 text) | proved |
 | Disposition is `attachment` unless inline was asked **and** the kind is an image | proved |
 | An `Accepted` file's sniffed kind is allowed and its size is within the declaration | proved (ghost invariant) |
-| Round trip encode -> parse; agreement with an independent reference reader; fuzz; streaming prefixes; 64 MiB upload | tested (`files_check`, 86,214 checks) |
+| Round trip encode -> parse; agreement with an independent reference reader; fuzz; streaming prefixes; 64 MiB upload | tested (`files_check`, 86,219 checks) |
 | Atomic write, dedupe, digest-checked reads, tenant scoping, refcounted delete; eight `Files` handles on split write handles saving identical and distinct content, deleting, and saving/deleting the same content interleaved (a saved upload always reads back; no orphaned blob, no temp file); handles without a shared critical section converge; a delete under a save, held at a fixed point (deterministic); a removal that errors after taking effect still recounts; crash leftovers (`collect`, `clear_temp`) | tested (`files_store_check`, 112 checks) |
 | SHA-256 (`cascabel_authz::sha256`), UTF-8 validity (`cascabel_ws::is_utf8`) | proved in their crates |
 | The OS: `rename` is atomic, `fsync` persists, `getrandom` is random | trusted |

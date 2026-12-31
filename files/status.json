@@ -109,6 +109,7 @@
     "uploads::Received::fields",
     "uploads::Received::into_files",
     "uploads::accept",
+    "uploads::receive_with_boundary",
     "uploads::receive",
     "push_all",
     "matches_at",
@@ -125,19 +126,20 @@
   "open": [],
   "tested": {
     "selfcheck_binaries": 3,
-    "selfcheck_checks": 86280,
+    "selfcheck_checks": 86331,
     "selfcheck_failed": 0,
     "must_not_compile_refused": 6,
     "must_not_compile_total": 6,
+    "must_not_compile_unchecked": 0,
     "planted_refused": 10,
     "planted_total": 10
   },
   "axioms": [],
   "unproved_modules": [],
   "verdict": "proved",
-  "commit": "3ed87bd",
+  "commit": "033ba6b",
   "generated_by": "tools/agent/check --write-status",
-  "generated": "2026-12-19T00:52:20Z",
+  "generated": "2026-12-31T16:51:27Z",
   "other_crates": [
     {
       "crate": "cascabel_files_store",
