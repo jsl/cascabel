@@ -14,6 +14,7 @@
 #      when it differs from $OUT; only this script's crates are written under $OUT), RATTLE, RATTLE_CHECKOUT, CARGO/RUSTC (as tls/scripts/build.sh; cargo builds tls/rust
 #      offline from its Cargo.lock, so the crates must be in the local registry or a vendored
 #      CARGO_HOME), SKIP_TLS=1 to reuse a finished tls/scripts/build.sh run in $OUT.
+# For TLS_BASE or SKIP_TLS=1, rebuild the base in a fresh folder if the compiler or flags change.
 # Exit 3 when tls/scripts/build.sh skipped (no cargo or crates): the caller may skip.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)

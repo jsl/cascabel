@@ -2,6 +2,7 @@
 # Build gpu_cuda_check (unproved): Rattle crates -> imports.o -> dynamic C image (dlopens libcuda.so.1)
 # -> rattle link --unproved. Same steps as Cascabel db/sqlite/scripts/build-ffi.sh.
 # Usage: scripts/build-ffi.sh RATTLE_BINARY RATTLE_LIBRARY OUT_DIR   (MODE=dev|o3)
+# REUSE_STD trusts existing objects. Use a fresh OUT_DIR if the compiler or flags change.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 rattle=${1:?rattle binary}; lib=${2:?rattle library dir}; out=${3:?output dir}
