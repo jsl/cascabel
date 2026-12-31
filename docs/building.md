@@ -172,6 +172,8 @@ first build must resolve to a clean, pinned checkout too. In both cases
 `verify.sh` follows `external/rattle+` under Bazel's output base after each
 build and action query. It exits 2 without a table if Bazel uses a different
 directory. It checks the checkout again before printing the table.
+These checks assume ordinary Bazel and Git, one output base for all
+commands and a checkout that stays unchanged throughout the run.
 Only the [release evidence checks](../tools/evidence/README.md) require
 the published compiler's exact bytes.
 

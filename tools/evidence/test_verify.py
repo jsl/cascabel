@@ -154,7 +154,11 @@ class VerifyTests(unittest.TestCase):
             stub.write_text("""#!/bin/sh
 echo "$1" >> "$LOGS/calls"
 printf '%s\\n' "$@" > "$LOGS/$1.args"
-if [ "$FAULT" = "switch-$1" ]; then ln -sfn "$LOGS" "$LOGS/external/rattle+"; fi
+case "$FAULT:$1" in
+switch-build:build|switch-aquery:aquery|build-only:build) ln -sfn "$LOGS" "$LOGS/external/rattle+";;
+build-only:aquery) ln -sfn "$RATTLE_CHECKOUT" "$LOGS/external/rattle+";;
+dirty:aquery) touch "$LOGS/external/rattle+/extra";;
+esac
 case "$1" in
 info) [ "$2" = output_base ] || exit 6; echo "$LOGS";;
 query) echo "$RULES";;
@@ -210,9 +214,16 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
         self.assertEqual(self.run_report(), (2, ""))
 
     def test_different_build_or_aquery_checkout_never_labels_a_table(self):
-        for phase in ("info", "switch-build", "switch-aquery"):
+        for phase in ("info", "switch-build", "switch-aquery", "build-only"):
             with self.subTest(phase=phase):
                 self.assertEqual(self.run_report(phase, checkout=self.checkout), (2, ""))
+
+    def test_checkout_must_stay_clean_until_the_table_is_printed(self):
+        for checkout in ("", self.checkout):
+            with self.subTest(checkout=checkout):
+                result = self.run_report("dirty", checkout=checkout)
+                (self.checkout / "extra").unlink()
+                self.assertEqual(result, (2, ""))
 
     def test_partial_output_before_nonzero_exit_never_counts(self):
         for phase in ["query", "aquery"]:
@@ -243,9 +254,13 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
         self.assertEqual(self.run_report(xml=xml), (2, ""))
 
     def test_no_exceptions_is_a_real_success(self):
-        status, report = self.run_report()
-        self.assertEqual(status, 0)
-        self.assertIn("| proved | none | none |", report)
+        for checkout in ("", self.checkout):
+            with self.subTest(checkout=checkout):
+                status, report = self.run_report(checkout=checkout)
+                self.assertEqual(status, 0)
+                self.assertIn(f"Rattle pinned at {self.revision[:12]} (local: {self.checkout})", report)
+                self.assertIn("Only the release evidence checks verify the compiler bytes.", report)
+                self.assertIn("| proved | none | none |", report)
 
     def test_binary_and_tests_need_a_plain_theorem(self):
         for key in [1, 2]:

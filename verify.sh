@@ -116,6 +116,8 @@ pin=${pin:0:12}
 echo
 echo "Verified build of cascabel $commit, Rattle pinned at $pin (local: $checkout), $(date -u +%Y-%m-%dT%H:%MZ)"
 echo
+echo "The pin identifies the source checkout. Only the release evidence checks verify the compiler bytes."
+echo
 echo "| Crate | Verdict | Axioms | Unproved modules | Time |"
 echo "|---|---|---|---|---|"
 printf '%s\n' "${rows[@]}"
