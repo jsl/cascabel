@@ -113,6 +113,7 @@ or rollback. The separate unproved executable tests both backends, including
 a simulated Busy after both writes, a domain refusal, cross-account lookups
 and references, another account's update and delete under a policy that is not
 owner-only, owner checks, protected fields, and tables that hold the account in
-different columns. Two negative compilations
+different columns. A memory-only test simulates a lookup returning a row from
+another account and checks that the update is refused. Two negative compilations
 check the type boundary. The script uses a fresh directory per invocation and
 a private SQLite file. Set OUT to a disk-backed build directory if needed.

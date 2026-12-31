@@ -1,11 +1,11 @@
 //! A Board command run against both database backends.
 use cascabel_authz::{authorize, issue_session, open_session, own_collection, Allowed, Hmac, Policy, Rule};
 use cascabel_command::{CommandError, ScopedDb, ScopedWrite, Table};
-use db_query::{describe, Backend, Col, Connection, DbError, Dir, Filter, MigratePolicy, Select};
+use db_query::{describe, Backend, Col, Connection, DbError, Dir, Filter, MigratePolicy, OpenMode, Select, Statement, TxMode};
 use db_runtime::{default_config, Db};
 use db_schema::{EntityDef, FieldDef, FieldType, OnDelete, Schema, UniqueDef, Value};
-use db_sqlite::{MemBackend, SqliteBackend};
-use std::sync::Arc;
+use db_sqlite::{MemBackend, MemConn, SqliteBackend};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CARD: usize = 0;
@@ -385,6 +385,64 @@ fn other_account<B: Backend>(backend: B) {
     assert!(success(db.command(&colleague, move |tx| Ok(tx.delete(0, id)?))), "a colleague's delete");
 }
 
+/// Simulate one faulty lookup. The scoped query finds no card, but the backend
+/// returns the stored card with the requested id from another account.
+struct WrongReply(MemBackend, Arc<Mutex<Option<i64>>>);
+struct WrongReplyConn(MemConn, Arc<Mutex<Option<i64>>>);
+
+impl Backend for WrongReply {
+    type Conn = WrongReplyConn;
+    fn connect(&self, mode: OpenMode) -> Result<WrongReplyConn, DbError> {
+        Ok(WrongReplyConn(self.0.connect(mode)?, self.1.clone()))
+    }
+}
+
+impl Connection for WrongReplyConn {
+    fn query(&mut self, schema: &Schema, stmt: &Statement) -> Result<Vec<Vec<Value>>, DbError> {
+        let rows = self.0.query(schema, stmt)?;
+        if let Statement::Select(query) = stmt {
+            if query.entity == CARD {
+                if let Some(id) = self.1.lock().unwrap().take() {
+                    assert!(rows.is_empty());
+                    let card = self.0.query(schema, &Statement::Select(db_query::by_id(CARD, id)))?;
+                    assert!(card.len() == 1);
+                    return Ok(card);
+                }
+            }
+        }
+        Ok(rows)
+    }
+    fn execute(&mut self, schema: &Schema, stmt: &Statement) -> Result<db_query::Outcome, DbError> {
+        self.0.execute(schema, stmt)
+    }
+    fn begin(&mut self, mode: TxMode) -> Result<(), DbError> { self.0.begin(mode) }
+    fn commit(&mut self) -> Result<(), DbError> { self.0.commit() }
+    fn rollback(&mut self) -> Result<(), DbError> { self.0.rollback() }
+    fn in_transaction(&self) -> bool { self.0.in_transaction() }
+    fn is_broken(&self) -> bool { self.0.is_broken() }
+    fn reset_session(&mut self) -> Result<(), DbError> { self.0.reset_session() }
+}
+
+fn update_rechecks_account() {
+    let reply = Arc::new(Mutex::new(None));
+    let backend = WrongReply(MemBackend::new(), reply.clone());
+    let mut raw = Db::open(backend, schema(OnDelete::Restrict, vec![ACCOUNT, 3]), Vec::new(), default_config()).ok().unwrap();
+    assert!(raw.migrate(MigratePolicy::Safe).is_ok());
+    let mut db = ScopedDb::new(raw, policy(), vec![table("card", 1), table("history", 2)]).unwrap();
+    // Same principal in both accounts, so the owner check succeeds in both.
+    let alice = grant(1, 10, 1);
+    let other = grant(2, 10, 1);
+    let id = create(&mut db, &alice);
+    *reply.lock().unwrap() = Some(id);
+    // Commit even on refusal so a premature write would be visible.
+    let result = success(db.command(&other, move |tx| Ok(tx.update(CARD, id, &[(LANE, Value::Int(2))]))));
+    assert!(reply.lock().unwrap().is_none(), "the lookup must receive the wrong card");
+    assert!(matches!(result, Err(DbError::NotFound)), "update must refuse a stored card from another account");
+    check_state(&db, &alice, id, 1, 0);
+    success(db.command(&alice, move |tx| Ok(tx.update(CARD, id, &[(LANE, Value::Int(2))])?)));
+    check_state(&db, &alice, id, 2, 0);
+}
+
 fn text() -> FieldType {
     FieldType::Text { min_len: 1, max_len: 100 }
 }
@@ -396,6 +454,7 @@ fn main() {
     strict_suite(MemBackend::new());
     moved_account(MemBackend::new());
     other_account(MemBackend::new());
+    update_rechecks_account();
     println!("scoped command: memory passed");
     suite(SqliteBackend::file("board.sqlite3"));
     strict_suite(SqliteBackend::file("strict.sqlite3"));
