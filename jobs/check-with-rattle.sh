@@ -207,6 +207,7 @@ if [ "${PROVE:-1}" != 0 ]; then
         # A user's or the system's bazelrc can ask for less than the proof (--output_groups=code) or for
         # nothing at all (--nobuild, a tag filter), and Bazel still exits 0. So the output group is named
         # here, and Bazel must say that this very target was built.
+        "${PYTHON:-python3}" "$root/tools/evidence/sources.py" save "$res/prove.log.sources" jobs
         set +e; (cd "$root" && "$bazel" build "${override[@]}" --build --build_tag_filters= --nobuild_tests_only --run_validations --output_groups=default --show_result=1 //jobs:cascabel_jobs) > "$res/prove.log" 2>&1; code=$?; set -e
         if [ "$code" = 0 ] && ! grep -q '^Target //jobs:cascabel_jobs up-to-date' "$res/prove.log"; then
             failed="the proof did not run: Bazel exits 0 without building //jobs:cascabel_jobs (see $res/prove.log and your bazelrc files)"
@@ -222,6 +223,7 @@ if [ "${PROVE:-1}" != 0 ]; then
     fi
 fi
 
+[ ! -f "$res/prove.log.sources" ] || "${PYTHON:-python3}" "$root/tools/evidence/sources.py" check "$res/prove.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
 python3 "$jobs/scripts/status.py" "$jobs" "$res" > "$res/status.json"
 cat "$res/status.json" > "$jobs/status.json"
 echo "wrote jobs/status.json"

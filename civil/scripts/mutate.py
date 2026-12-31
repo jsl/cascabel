@@ -8,8 +8,12 @@ MODULE.bazel, .bazelrc and .bazelversion), applies one mutation, runs
 REFUSED/ACCEPTED line per mutant and a summary line `mutants: R refused, A accepted`. Exit 0
 only if every mutant is refused.
 """
-import json, os, shutil, subprocess, sys
+import json, os, sys
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.dont_write_bytecode = True   # nothing of ours in the checkout
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(SRC)), "tools/evidence"))
+from refusal import proof_refused
+from planted import OwnCopy, build, stop
 MOD = os.environ.get("MOD", os.path.join(os.environ.get("CASCABEL_SCRATCH", os.path.expanduser("~/.cache/cascabel")), "lanes/lib-civil/broken"))
 BAZEL = os.environ.get("BAZEL", "bazel")
 # The planted bugs are civil/planted.json and civil/tz/planted.json ({"name", "file", "old",
@@ -26,25 +30,37 @@ for f in (".bazelrc", ".bazelversion", "MODULE.bazel"):
         print("no lane module at", MOD, "(copy .bazelrc, .bazelversion, MODULE.bazel into it)"); sys.exit(2)
 only = sys.argv[1:]
 refused_n = accepted_n = 0
-for path, name, old, new in MUTANTS:
-    if only and not any(o in name for o in only):
+copy = OwnCopy(os.path.join(MOD, "civil"))
+# The unchanged crate first and again at the end: if it is not proved, no refusal counts.
+for path, name, old, new in [("", None, "", "")] + MUTANTS + [("", None, "", "")]:
+    if only and name is not None and not any(o in name for o in only):
         continue
-    shutil.rmtree(MOD + "/civil", ignore_errors=True)
-    shutil.copytree(SRC, MOD + "/civil", ignore=shutil.ignore_patterns("tests", "scripts", "shell", "examples", "broken", "*.md", "*.json", "*.sh"))
-    p = os.path.join(MOD, "civil", path)
-    s = open(p).read()
-    if s.count(old) != 1:
-        print("MUTANT DID NOT APPLY:", name); sys.exit(2)
-    open(p, "w").write(s.replace(old, new))
-    r = subprocess.run([BAZEL, "build", "//civil:cascabel_civil", "//civil/tz:cascabel_civil_tz"], cwd=MOD, capture_output=True, text=True)
-    out = r.stdout + r.stderr
+    copy.fill(SRC, ignore=("tests", "scripts", "shell", "examples", "broken", "*.md", "*.json", "*.sh"))
+    if name is not None:
+        p = os.path.join(copy.path, path)
+        if not os.path.isfile(p):
+            stop("missing file in copy: " + path)
+        with open(p, encoding="utf-8") as fh:
+            s = fh.read()
+        if s.count(old) != 1:
+            print("MUTANT DID NOT APPLY:", name); sys.exit(2)
+        copy.write(path, s.replace(old, new))
+    code, out = build(BAZEL, MOD, "//civil:cascabel_civil", "//civil/tz:cascabel_civil_tz")
+    if name is None:
+        if code != 0:
+            print(out[-2000:]); print("ERROR: the unchanged crate is not proved here, so a refusal says nothing"); sys.exit(2)
+        continue
     goals = [l.strip() for l in out.splitlines() if l.strip().startswith("goal ") or "grind" in l and "no proof" in l]
-    refused = r.returncode != 0
+    edited = os.path.normpath(os.path.join("civil", path))
+    found = proof_refused(code, out, "//civil:cascabel_civil", "//civil/tz:cascabel_civil_tz", edited=edited, module=MOD)
+    refused = bool(found)
     refused_n += refused
     accepted_n += not refused
     print(("REFUSED  " if refused else "ACCEPTED ") + name, flush=True)
+    if refused:
+        print("    refused by: " + ", ".join(found)[:300], flush=True)
     for g in goals[:2]:
         print("    " + g[:240], flush=True)
-shutil.rmtree(MOD + "/civil", ignore_errors=True)
+copy.remove()
 print("mutants: %d refused, %d accepted" % (refused_n, accepted_n))
-sys.exit(0 if accepted_n == 0 else 1)
+sys.exit(0 if refused_n and accepted_n == 0 else 1)
