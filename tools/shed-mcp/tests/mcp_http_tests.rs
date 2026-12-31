@@ -21,12 +21,16 @@ use shed_mcp::server::{build_router, ServerOptions, MAX_REQUEST_BODY_BYTES, MAX_
 use shed_mcp::snapshot::LoadedSnapshot;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, RwLock};
 
 const PORT_RANGE_START: u16 = 39200;
 const PORT_RANGE_END: u16 = 39299;
 const REF_IMPL: &str = "anthropics/rattle@3237c1496bb7";
 const SYNTH_IMPL: &str = "synth/rattle-alt-llvm@0.1.0-synth";
+
+// The binary test releases each probe socket before the child can bind.
+// In-process servers may start together, but must not claim a probed port.
+static PORT_SELECTION: RwLock<()> = RwLock::const_new(());
 
 struct TestServer {
     addr: String,
@@ -36,6 +40,7 @@ struct TestServer {
 
 impl TestServer {
     async fn start() -> Self {
+        let _port_guard = PORT_SELECTION.read().await;
         let mut listener = None;
         for port in PORT_RANGE_START..=PORT_RANGE_END {
             if let Ok(l) = TcpListener::bind(("127.0.0.1", port)).await {
@@ -1340,6 +1345,7 @@ async fn binary_fail_closed_public_mode_vs_demo_mode() {
         "2026-12-20T00:00:00Z",
     );
     let empty_path = scratch_file("public-snapshot-empty.json", &render_snapshot_json(&empty_pub));
+    let _port_guard = PORT_SELECTION.write().await;
     let empty_port = free_loopback_port();
     let empty_addr = format!("127.0.0.1:{empty_port}");
     let mut empty_child = Command::new(bin)
