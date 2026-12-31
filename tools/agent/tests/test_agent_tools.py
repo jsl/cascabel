@@ -234,6 +234,27 @@ class Tables(unittest.TestCase):
             with self.assertRaises(ValueError, msg=line):
                 bt.merged(ROOT, "", d)
 
+    def test_a_name_declared_twice_in_one_file(self):
+        """Of two crates or two binaries the second would hide the first, whose source nothing would build. A line for a name of build.sh is no second one."""
+        d = os.path.join(TMP, "twice")
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        os.makedirs(d, exist_ok=True)
+
+        def read(*lines):
+            with open(os.path.join(d, "crates.txt"), "w") as fh:
+                fh.write("# c\n" + "".join(ln + "\n" for ln in lines))
+            return bt.merged(ROOT, "", d)
+        one = "bin x x/main.rs core"
+        forms = (one, "bin x x/old/main.rs core", "binary x x/main.rs", "x x/main.rs", "crate x x/src/lib.rt core", "x x/src/lib.rs")
+        for first in forms:
+            for lines in ((first, second) for second in forms):
+                with self.assertRaises(ValueError, msg=lines) as e:
+                    read("bin y y/main.rs core", lines[0], "bin z z/main.rs core", lines[1])
+                self.assertIn("crates.txt:5: `x` is declared twice (first on line 3)", str(e.exception))
+        t = read(one, "bin y x/main.rs core", "# " + one, "bin X x/main.rs core", "crate cascabel_ws d/src/lib.rt core", "bin ws_check d/check.rs core")
+        self.assertEqual([t.binaries[n].root for n in ("x", "y")], [os.path.join(ROOT, "x/main.rs")] * 2)
+        self.assertEqual((t.crates["cascabel_ws"].root, t.binaries["ws_check"].root), (os.path.join(ROOT, "d/src/lib.rt"), os.path.join(ROOT, "d/check.rs")))
+
     def test_lines_without_effect_are_found(self):
         d = os.path.join(TMP, "ignoredlines")
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
