@@ -9,7 +9,7 @@
 #   ./verify.sh //core:cascabel_core //db/schema:db_schema
 #
 # BAZEL            the Bazel binary (default bazel, else `bazel`)
-# RATTLE_CHECKOUT  a Rattle checkout's `rattle` folder that has build/rattle; passed as
+# RATTLE_CHECKOUT  a clean, pinned Rattle checkout's `rattle` folder with build/rattle, passed as
 #                  --override_module=rattle=... (default: what .bazelrc.user says, else the
 #                  commit pinned in MODULE.bazel, which has no compiler: docs/building.md)
 # LOGS             where each build's log goes (default build/verify; never /tmp)
@@ -30,9 +30,17 @@ cd "$here"
 if [ -z "${BAZEL:-}" ]; then
     BAZEL=bazel
 fi
+pin=$(sed -nE 's/^[[:blank:]]*commit = "([0-9a-f]{40})".*/\1/p' MODULE.bazel) || pin=
 override=()
 if [ -n "${RATTLE_CHECKOUT:-}" ]; then
     [ -x "$RATTLE_CHECKOUT/build/rattle" ] || { echo "no compiler at $RATTLE_CHECKOUT/build/rattle" >&2; exit 2; }
+    if [ -z "$pin" ] || ! revision=$(git -C "$RATTLE_CHECKOUT" rev-parse --verify HEAD) ||
+       [ "$revision" != "$pin" ] ||
+       ! changes=$(git -C "$RATTLE_CHECKOUT" status --porcelain --untracked-files=normal) ||
+       [ -n "$changes" ]; then
+        echo "verify: expected a clean RATTLE_CHECKOUT at the MODULE.bazel pin ($pin)" >&2
+        exit 2
+    fi
     override=(--override_module=rattle="$RATTLE_CHECKOUT")
 fi
 logs=${LOGS:-$here/build/verify}
@@ -91,13 +99,15 @@ while read -r t kind crate tests enabled declared; do
 done <<< "$catalogue"
 
 commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo "?")
-pin=$(sed -nE 's/^ *commit = "([0-9a-f]{12}).*/\1/p' MODULE.bazel | head -1)
+pin=${pin:0:12}
 echo
 echo "Verified build of cascabel $commit, Rattle pinned at $pin${override:+ (local: ${RATTLE_CHECKOUT})}, $(date -u +%Y-%m-%dT%H:%MZ)"
 echo
 echo "| Crate | Verdict | Axioms | Unproved modules | Time |"
 echo "|---|---|---|---|---|"
 printf '%s\n' "${rows[@]}"
+echo
+echo "Axioms and unproved modules cover only the crate and its tests. See tools/evidence/README.md for transitive exclusions, including those in Rattle's core, alloc and std."
 echo
 echo "$proved of ${#rows[@]} crates proved. Logs: $logs"
 if [ "${VERIFY_STRICT:-0}" = 1 ] && [ "$proved" -ne ${#rows[@]} ]; then exit 1; fi
