@@ -58,8 +58,11 @@ REFUSED  authorize records another object (0) in the evidence goal returns-then-
 The build refused all nine (exit 0 from the script). The run log is at
 `$CASCABEL_SCRATCH/lanes/authz/proof/mutate2.log`.
 
-Two more are in `authz/planted.json`, which `tools/agent/check authz --planted` builds. Each entry
-names the function whose goal has to fail. Last run on 2026-12-30, 2 of 2 refused:
+These nine and two more are in `authz/planted.json`, which `tools/agent/check authz --planted` builds. Each entry
+names the proof that has to fail, chosen from the contract that the bug breaks. That is the function, but for `ct_eq` the line
+of `proofs/Answers.antt` that proves its loop step: the step was predicted from the contract, its line was filled in after the
+first run, which reports a step that is proved by hand by its line. Last run on 2026-12-31, 11 of 11 refused by the proof that they name.
+The two more:
 
 ```
 issue_session signs under a fixed key         goal returns-clause-tag of issue_session

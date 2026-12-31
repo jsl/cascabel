@@ -1,8 +1,8 @@
 # cascabel_scope_rule: proof status
 
 `bazel build //scope/rule:cascabel_scope_rule` passes (verified build, no axioms, nothing left
-out). `tools/agent/check scope/rule --planted` also refuses 13 of 13 planted bugs (planted.json)
-and the must-not-compile demo (broken/forge_account.rs). This is a library build, not a verdict on a program:
+out). `tools/agent/check scope/rule --planted` also refuses 13 of 13 planted bugs (planted.json), each by
+the function whose contract it breaks, and the must-not-compile demo (broken/forge_account.rs). This is a library build, not a verdict on a program:
 [what that leaves open](../USAGE.md#where-the-proof-stops).
 
 "Exact" below means that the clauses say what is returned in every case.

@@ -179,6 +179,17 @@ Planted by hand in `plan`, each refused with the goal shown:
 | `rebuild_ack_check` takes an entity's `DropEntity` ack for a dropped field | `clause-accepts` / `keeps` |
 | `step_is_destructive` forgets `Narrow` | `returns` |
 
+## The same bugs in planted.json
+
+`planted.json` has these 14 bugs, the 8 and the 6 of the two tables above. The edits of 2026-12 were not kept, so they are written
+again from the descriptions. Each entry names the proof that has to fail, chosen from the contract that the bug breaks:
+the function, and for the bug of the spec the case of `blank_sql` (proofs/Render.antt) that Q2 rests on.
+`tools/agent/check db/query --planted`, last run on 2026-12-31: 14 of 14 refused by the proof that they name. They are 13 different
+mistakes: for a caller, `ops_ack_check` on an empty list is the same as no `ops_ack_check`.
+
+What a refusal shows is that this contract catches this mistake, not that the contract says everything. `error.rt`, `ddl.rt` and
+the claims marked **open** have no entry.
+
 ## Files
 
 - `specs/Lib.antt`: the token model of the first draft, the bridge (`is_busy`, `destructive`,

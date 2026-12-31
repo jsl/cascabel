@@ -38,7 +38,7 @@ Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the d
 | `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, a `#! expect` text missing, no check counted for a binary with `#! count-lines`, or a total of 0 checks (a binary that prints no total is judged by its exit status) |
 | `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`: also when a crate it needs does not build). Crates the demos need and the `build` step did not step are stepped first |
 | `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
-| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` (`old` is not exactly once in `file`, or the copy has no such file). `error`, with no results: the run stopped because its copy, a source of the checkout or the module changed meanwhile, a folder of a separate module differs from the checkout at the start, or a file could not be read; `status.json` is not written then. A `skipped` step fails the gate if `--planted` was given (no `planted.json`, no target, `--fast`, or a crate that is not proved, also because `--only` left it out) |
+| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` (`old` is not exactly once in `file`, or the copy has no such file). `error`, with no results: the run stopped because its copy, a source of the checkout or the module changed meanwhile, a folder of a separate module differs from the checkout at the start, a file could not be read, or a `refused_by` in `planted.json` is no text or a blank one; `status.json` is not written then. A `skipped` step fails the gate if `--planted` was given (no `planted.json`, no target, `--fast`, or a crate that is not proved, also because `--only` left it out) |
 | `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
 
 Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line
@@ -50,8 +50,10 @@ does not run; also named in `summary` and `gate.meaning`); `broken.results[]` (`
 `refused`/`accepted`/`wrong-error`/`unchecked`/`bad-header`/`error`, `expect`, `missing`,
 `first_error`, `reason`), `broken.crates` (stepped for the demos only; their commands are in
 `broken.log`) and `broken.counts` (`total` and one count per status, `-` as `_`);
-`verify.crates[]` (as `proof` below, plus `log`); `planted.results[]` (`name`, `status`,
-`first_goal_or_error`); `contracts.crates[]` (`surface`, `lint[]`, `lock`, `trust`).
+`verify.crates[]` (as `proof` below, plus `log`); `planted.results[]` (`name`, `status`, and for a bug that was
+built `named` (the entry's `refused_by`, null without one), `refused_by` (every proof of the crate that failed) and
+`first_goal_or_error`) and `planted.without_refused_by` (how many entries of `planted.json` have no `refused_by`; `summary` says it too.
+They are allowed, but `refused` then says only that some proof of the crate failed); `contracts.crates[]` (`surface`, `lint[]`, `lock`, `trust`).
 A skipped step says why in `summary` (`--fast`, no BUILD.bazel, the build failed first).
 
 ## Diagnostics

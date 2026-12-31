@@ -1,0 +1,100 @@
+[
+  {
+    "name": "push_param numbers placeholders off by one",
+    "file": "src/render.rt",
+    "old": "    out.params.push(value.clone());\n    out.sql.push('?');\n    push_u64(&mut out.sql, usize_to_u64(out.params.len()));\n",
+    "new": "    out.sql.push('?');\n    push_u64(&mut out.sql, usize_to_u64(out.params.len()));\n    out.params.push(value.clone());\n",
+    "refused_by": "render-push_param"
+  },
+  {
+    "name": "emit_select prints DESC as ASC",
+    "file": "src/render.rt",
+    "old": "Dir::Desc => out.sql.push_str(\" DESC, \"),",
+    "new": "Dir::Desc => out.sql.push_str(\" ASC, \"),",
+    "refused_by": "render-emit_select"
+  },
+  {
+    "name": "push_param also writes a Text value into the SQL",
+    "file": "src/render.rt",
+    "old": "    out.params.push(value.clone());\n    out.sql.push('?');\n    push_u64(&mut out.sql, usize_to_u64(out.params.len()));\n",
+    "new": "    out.params.push(value.clone());\n    out.sql.push('?');\n    push_u64(&mut out.sql, usize_to_u64(out.params.len()));\n    if let Value::Text(text) = value {\n        out.sql.push_str(text);\n    }\n",
+    "refused_by": "render-push_param"
+  },
+  {
+    "name": "emit_filter renders Or with ` AND `",
+    "file": "src/render.rt",
+    "old": "Filter::Or(parts) => emit_junction(def, parts, \" OR \", '0', out),",
+    "new": "Filter::Or(parts) => emit_junction(def, parts, \" AND \", '0', out),",
+    "refused_by": "render-emit_filter"
+  },
+  {
+    "name": "check_values drops the value-count check",
+    "file": "src/render.rt",
+    "old": "    if values.len() != def.fields.len() {\n        return Err(misuse(\"value count differs from the field count\"));\n    }\n",
+    "new": "",
+    "refused_by": "render-check_values"
+  },
+  {
+    "name": "data_entity lets an empty field name through",
+    "file": "src/render.rt",
+    "old": "        if !is_identifier(&field.name) {",
+    "new": "        if !field.name.is_empty() && !is_identifier(&field.name) {",
+    "refused_by": "render-data_entity"
+  },
+  {
+    "name": "is_destructive says DropTable is not destructive",
+    "file": "src/migrate.rt",
+    "old": "        Step::DropTable { .. } => true,\n",
+    "new": "        Step::DropTable { .. } => false,\n",
+    "refused_by": "migrate-is_destructive"
+  },
+  {
+    "name": "the spec's Cmp SQL shows its value",
+    "file": "specs/Lib.antt",
+    "old": "    40 ∷ col_sql d c ++ (32 ∷ op_sql o ++ (32 ∷ param_sql k ++ (41 ∷ [])))",
+    "new": "    40 ∷ col_sql d c ++ (32 ∷ op_sql o ++ (32 ∷ param_sql k ++ (val_text v ++ (41 ∷ []))))",
+    "refused_by": "query/proofs/Render.antt: blank_sql d (ast-Filter.Cmp c o v) k = refl"
+  },
+  {
+    "name": "plan skips ack_check",
+    "file": "src/evolve.rt",
+    "old": "    ack_check(&work.steps, &evolution.acks)?;\n",
+    "new": "",
+    "refused_by": "evolve-plan"
+  },
+  {
+    "name": "plan skips ops_ack_check",
+    "file": "src/evolve.rt",
+    "old": "    ops_ack_check(stored, target, &ops, &evolution.acks)?;\n",
+    "new": "",
+    "refused_by": "evolve-plan"
+  },
+  {
+    "name": "plan runs ops_ack_check on an empty list instead of its ops",
+    "file": "src/evolve.rt",
+    "old": "    ops_ack_check(stored, target, &ops, &evolution.acks)?;\n",
+    "new": "    ops_ack_check(stored, target, &[], &evolution.acks)?;\n",
+    "refused_by": "evolve-plan"
+  },
+  {
+    "name": "plan skips ops_check",
+    "file": "src/evolve.rt",
+    "old": "    ops_check(target, &ops)?;\n",
+    "new": "",
+    "refused_by": "evolve-plan"
+  },
+  {
+    "name": "rebuild_ack_check takes an entity's DropEntity ack for a dropped field",
+    "file": "src/evolve.rt",
+    "old": "        if !source_uses(&r.sources, &f.name) && !drop_field_acked(&def.name, &f.name, acks) {",
+    "new": "        if !source_uses(&r.sources, &f.name) && !drop_field_acked(&def.name, &f.name, acks) && !drop_entity_acked(&def.name, acks) {",
+    "refused_by": "evolve-rebuild_ack_check"
+  },
+  {
+    "name": "step_is_destructive forgets Narrow",
+    "file": "src/evolve.rt",
+    "old": "        PlanStep::Narrow { .. } => true,\n",
+    "new": "",
+    "refused_by": "evolve-step_is_destructive"
+  }
+]

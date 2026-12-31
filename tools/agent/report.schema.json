@@ -47,6 +47,10 @@
               "properties": {"file": {"type": "string"}, "line": {"type": "integer"}, "text": {"type": "string"}, "why": {"type": "string"}}
             }
           },
+          "without_refused_by": {
+            "description": "planted step only: how many entries of planted.json have no `refused_by`, so that any failed proof of the crate counts for them",
+            "type": "integer"
+          },
           "crates": {"type": "array"},
           "command": {"type": "array", "items": {"type": "string"}},
           "counts": {
