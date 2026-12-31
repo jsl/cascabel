@@ -366,6 +366,126 @@ Rattle to refuse; forging a `Tenant` is also `authz/broken/forge_tenant.rs`.
 | `tx.delete_where(..)` while a view of `tx` is alive | `this is borrowed while it is mutably borrowed` |
 | storing a view beyond the transaction's borrow | `a lifetime may not live long enough` |
 
+## What is proved, what is tested
+
+This section is about the check of a written row. One proved function, `cascabel_scope_rule::tenant_row`,
+makes it for every table:
+
+> Given a table declared as owned by an account, an account and a row, `tenant_row` returns exactly that row
+> when the table's declared account column holds that account, and otherwise refuses it with a stated reason.
+
+This is the contract of a library function, checked by a library build. [What such a build leaves
+open](#where-the-proof-stops) is at the end of this section.
+
+It is proved for every declaration, table number, account and row. "The table" is the number the function
+is given: that it is the number of the row's own table, and that the account is the tenant's, is tested
+code. The check covers a new row and the new values of an update. It does not cover the stored row that an
+update changes, and it says nothing about what a database does.
+
+| The table is declared | The row's account column holds | `tenant_row` answers | The caller of `ScopedTx::insert` or `update` sees |
+|---|---|---|---|
+| owned, account in column `a` | this account | that row | the write goes on |
+| owned, account in column `a` | anything else: another number, Null, a text | `OtherTenant` | `NotFound` |
+| owned, account in column `a` | nothing: the row has no column `a` | `OutOfRange` | `Misuse` |
+| global or system | (not looked at) | `Global` | `Misuse` |
+| not at all: its number is outside the declaration | (not looked at) | `OutOfRange` | `Misuse` |
+
+The five lines exclude one another and leave no case out, so the line fixes the answer, and a row comes back
+only in the first. `OutOfRange` stands in two lines, so it does not say which of the two it was. A row that is
+handed on can still be refused by a later step: in `ScopedTx`, a reference; a constraint; the database.
+
+### What every caller gets
+
+Proved once, in `scope/rule`. An application writes no contract, lemma or proof for its own tables. Each line
+says what a library function returns:
+
+1. `tenant_row` accepts a row exactly when the given table is owned and its account column holds the given account.
+2. What it returns is the row it was given: the same definition, id and values.
+3. Every other row is refused, with the reason that the table above fixes for its case.
+4. `global_write_allowed`, which decides the `global_*` writes, refuses a table that is classed as owned,
+   under `Tenancy::new` and under `Tenancy::strict`.
+5. `scope_filter` gives, for a scoped read, count or delete, exactly "account = this account AND the filter
+   it was given". For a global or unknown table it gives a refusal. (`ScopedWrite::delete` looks the row up
+   under that filter and then deletes it by its id.)
+6. `scope_select` also keeps the table, order, limit and offset of the select.
+7. `verify_classifications` accepts a list of classifications only if every entry was classified without
+   conflict. That the list has one entry for each table is tested code.
+
+### What each application must establish
+
+| Obligation | Who checks it |
+|---|---|
+| Each tenant table is declared, with its account column | `Tenancy::strict` refuses to start if a table is left out (tested). **`Tenancy::new` takes such a table as global** |
+| The account column exists, is a non-null integer of 1 or more, and is in every unique key | the start-up check (tested) |
+| **The account column really says whose row it is** | review only |
+| The definition matches the real table | nothing to do if the library's migration made it, else the application's tests |
+| The tenancy is made from the same schema as the database handle | review only. With another schema the check can look at the wrong column |
+| Account ids lie between 1 and 2^63 - 2 | `ScopedTx` maps 0 and larger numbers to one reserved account; `ScopedDb` refuses 0 and numbers above 2^63 - 1 |
+| **The `Allowed` is for this action and this object** | the application's routes. The row check looks at the account only |
+| **The account in a job's payload was put there by the server (`JobAccount::of`), never taken from a request** | review only. `JobAccount::from_wire` accepts any positive number |
+| **`locate`, which reads a row by its id without the account, is called only by the router's object guard** | review only |
+| A form's allowlist holds only the columns a user may edit | review. A wrong account is refused anyway; a wrong value in another column, such as an author, is not |
+| No raw handle writes tenant tables; who belongs to an account, and what a page prints, are right | review; outside this check |
+
+### What is only tested, or only read
+
+| Boundary | State |
+|---|---|
+| `scoped_transaction` / `ScopedTx`: `insert` and `update` give `tenant_row` the number of the row's own table and the tenant's account, and send the row that it returned | **tested** on two unrelated schemas ([the cases](PROOF-STATUS.md#one-check-two-schemas)), with planted bugs that skip the check, take the account from the row, give another table's number, or check one row and send another. `TenantTable`'s insert and edit pass through `ScopedTx::insert` and `ScopedTx::update` |
+| `ScopedDb` / `ScopedWrite`: `insert` and `update` give `tenant_row` the number of the row's own table | **tested** with two tables that hold the account in different columns ([scope/command/tests/main.rs](command/tests/main.rs), `moved_account`): another table's number refuses a right row |
+| `ScopedDb` / `ScopedWrite`: `insert` and `update` call `tenant_row` at all, and send the row that it returned | **read in the source; no test of this layer shows it.** `insert` sets the account itself, `update` keeps that of the stored row, which was looked up in this account (tested, see the look-up below), and both refuse the field from the caller (tested). So `tenant_row` has nothing to refuse there as long as the look-up answers rightly, and the suite passes without the call |
+| `scoped_transaction` / `ScopedTx`: `insert` and `update` look a reference up in the tenant when the `Tenancy` declares its target table owned | **tested**; the form of the look-up is proved (`ref_probe`) |
+| The `global_*` writes ask `global_write_allowed` | **tested** |
+| In a `Tenancy`, `global_write_allowed` reads a list of classes and `tenant_row` a list of marks. The two lists agree on each table | **not proved**; both are made from the same declaration, and the suite tries both checks on its own tables |
+| `scoped_transaction` / `ScopedTx`: `update` looks the stored row up in the tenant first, and stops if there is none | **tested**, with a planted bug that drops the look-up; that its filter carries the account condition is proved (items 5 and 6 of "What every caller gets") |
+| `ScopedDb` / `ScopedWrite`: `update` and `delete` look the stored row up in the account first, and stop if there is none | **tested** under a policy that is not owner-only ([scope/command/tests/main.rs](command/tests/main.rs), `other_account`): another account's update and delete are `NotFound` and the row stays; that the filter carries the account condition is proved (items 5 and 6 of "What every caller gets") |
+| The SQL text of a select, count, insert, update or delete, and its list of parameters | SQLite: **proved** to equal a specification (`db_query`'s `render`). PostgreSQL: **tested**; its driver makes the text of a select and an insert itself, and rewrites the text of the others |
+| The statement that `db_query::store` makes carries the row's values; the driver, the transaction and the database do their part | **tested** |
+
+### An update has two checks
+
+In `ScopedTx::update`:
+
+| | The existing row | Replacement ownership |
+|---|---|---|
+| Question | Is the row that is changed this tenant's? | Do the new values keep it this tenant's? |
+| Decided by | the look-up of the stored row, with the filter of `scope_select`: "account = this account AND id = this id" | `tenant_row`, on the new values |
+| Accepted exactly when | the look-up finds a row: **tested**. Proved is only that its filter carries "account = this account" beside the filter it was given; the id part comes from `db_query::by_id`, which has no contract | the new account column holds this account: **proved** |
+| Refused | no row, `NotFound`: **tested** | `OtherTenant` or another fixed reason: **proved** |
+| What only this check stops | an update of another account's row whose new values name the caller | an update of the caller's own row whose new values name another account |
+
+`ScopedWrite::update` makes the same two checks and also applies the policy: it may add an owner condition to
+the look-up, and it can refuse the row that was found.
+
+The UPDATE statement itself names only the row's id, not the account. That the account is not an editable
+field is a third thing: `ScopedWrite` refuses the field by its number (tested); `ScopedTx` accepts it only
+with the tenant's own value.
+
+### Where the proof stops
+
+An insert, step by step:
+
+1. The handler calls `scoped_transaction` with `TenantKey::of(&allowed.tenant())`. (A job makes its key
+   with `TenantKey::for_job`, from the account in its payload, and calls `scoped_transaction` or
+   `ScopedTx::within`.) Tested.
+2. `new_row` puts the account; `cast_form` and `put` set the other columns. Tested.
+3. `validate` gives a `ValidRow`: proved to fit its definition. That says nothing about the tenant.
+4. `ScopedTx::insert` finds the table's number by the row's table name. Tested.
+5. **`tenant_row` returns the row, or refuses it. Proved. The proof stops here, at the row it returns.**
+6. `ScopedTx::insert` looks up the references whose target table the `Tenancy` declares owned, and sends the row
+   from step 5 on. Tested.
+7. `db_query::store` makes the statement and the backend runs it. Tested.
+
+The next function after step 5 is ordinary code without contracts. An update is the same from step 4 on, with
+the look-up of the stored row before step 5. No statement here is about what a database carries out.
+
+**These are library builds.** The verified build of `scope/rule` checks a library, not a whole program.
+[Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
+says of these ("Unlinked libraries"): "A library may have unproved modules, and some checks only run on a
+whole program, so a library that builds can still have a false contract. Only rely on its contracts from a
+verified program."
+No program in this repository that uses the rule has a proof build of its own.
+
 ## What is proved, tested, trusted
 
 | Claim | Status |
@@ -373,8 +493,8 @@ Rattle to refuse; forging a `Tenant` is also `authz/broken/forge_tenant.rs`.
 | `Allowed` and `Tenant` exist only after `authorize` decided yes, for that subject and target in one account | proved (`cascabel_authz`, its ghost invariant) |
 | A list, get, edit, insert or delete through the table touches only the evidence's account | type (only these methods; each takes evidence) and tested (board self-check, `live-with-rattle.sh`: another account's card answers like a missing one) |
 | `edit` cannot move a row to another account or owner | by construction (account and owner are written back after `change`); shown by this example's step 5 and **tested** (scope/tests/scoped.rs: a changeset that gives the row to the other tenant) |
-| No overflow or out-of-bounds access in `cascabel_scope` itself | **proved** in the sense of the Rust dialect's safety proof: the verified build `bazel build //scope:cascabel_scope` passes (2026-12-19, run through `rb .. bz build //scope:all //scope/rule:all //scope/command:all`); the crate has no contracts of its own |
-| In a scoped transaction, every filter on an owned entity is `And[account = tenant, ..]` with the account a bound value; global and unknown entities are refused; a written row's account is the tenant's; a Ref to an owned entity is checked with the guarded by-id select | **proved** for the rule (`cascabel_scope_rule`: verified build, 8 planted bugs refused); that each `ScopedTx` method applies it is **tested** (scope/tests/scoped.rs: the same checks on memory, on real SQLite and, when a server is configured, on PostgreSQL; which [attempts on another tenant's rows](PROOF-STATUS.md#what-the-self-check-tries-on-another-tenants-rows) are tried and which are not is a table there, with [what is outside it](PROOF-STATUS.md#what-the-self-check-does-not-cover)) |
+| No overflow or out-of-bounds access in `cascabel_scope` itself | **proved** in the sense of the Rust dialect's safety proof: the verified build `bazel build //scope:cascabel_scope` passes (2026-12-31); the crate has no contracts of its own |
+| In a scoped transaction, every filter on an owned entity is `And[account = tenant, ..]` with the account a `Value`; global and unknown entities are refused; `tenant_row` returns exactly the row it was given when the row's account is the tenant's, and else refuses it; a Ref to an owned entity is checked with the guarded by-id select | **proved** for the rule (`cascabel_scope_rule`: verified build, 13 planted bugs refused; [what exactly](#what-is-proved-what-is-tested)); that each `ScopedTx` method applies it is **tested** (scope/tests/scoped.rs: the same checks on memory, on real SQLite and, when a server is configured, on PostgreSQL; which [attempts on another tenant's rows](PROOF-STATUS.md#what-the-self-check-tries-on-another-tenants-rows) are tried and which are not is a table there, with [what is outside it](PROOF-STATUS.md#what-the-self-check-does-not-cover)) |
 | A `Ref` to an owned entity, written in a scoped transaction or view (insert, update, global insert/update), names a row of the same tenant; a Ref to a global entity is allowed | the probe is **proved** (`ref_probe`); that the shell calls it on every write is **tested** (scope/tests/scoped.rs, memory, SQLite and PostgreSQL) and guarded by **planted bugs**: `PLANTED=1 scope/check-with-rattle.sh` drops the check from insert, from update, from global_insert and from global_update, skips the probe, accepts a probe that found nothing, and drops update's stored-row check; the self-check fails for each, on each backend it runs on |
 | `ScopedTx::within` applies the same rules as `scoped_transaction`; the unscoped transaction is unreachable through it; it cannot outlive or commit the outer transaction | same code path (**by construction**: `scoped_transaction` calls `within`); unreachability and lifetime **enforced by types** (three `scope/broken` demos); cross-tenant Ref, direct write, delete and system-table writes through a view, with rollback of the opener's own row, **tested** |
 | A job's tenant key is the same type as a request's | **enforced by types** (`TenantKey::for_job(&JobAccount)` and `TenantKey::of(&Tenant)` return the one `TenantKey`); a WriteRegistry job writing through the view is **tested** (scope/usage/tenant_jobs.rs, output compared) |

@@ -6,9 +6,10 @@ applies is the proved plain-Rattle crate `//scope/rule:cascabel_scope_rule`
 
 | What | Status | Evidence |
 |---|---|---|
-| Verified build of `//scope:cascabel_scope` (the Rust dialect's safety proof; no contracts of its own, no axioms, no unproved module) | **proved** | `bazel build //scope:all //scope/rule:all //scope/command:all` passed on 2026-12-19 (lane tenant-scope, through the build machine's `bz` wrapper), after `ScopedTx::within` was added |
-| Every statement of a `ScopedTx` (from `scoped_transaction` or `ScopedTx::within`) and `ScopedRead` goes through the rule; Refs to owned entities are probed in the tenant on insert and update | **tested** | `scope/check-with-rattle.sh`: `scope/tests/scoped.rs`, 11 checks on the declarations and the same 40115 on each of the in-memory backend, real SQLite and, when a server is configured, PostgreSQL (run on 16.16, 2026-12-29: 120356 checks, 0 failed; without a server 80241, and PostgreSQL is reported as skipped). Which attempts on another tenant's rows are tried and which are not is in the tables [below](#what-the-self-check-tries-on-another-tenants-rows). The tenant behaviour of the shell is tested, not proved; only the rule it calls (`scope/rule`) is proved |
-| The self-check notices a dropped Ref check or stored-row check | **tested** (planted bugs) | `PLANTED=1 scope/check-with-rattle.sh`: the seven bugs of `scope/planted-selfcheck.json` (Ref check dropped from insert, update, global_insert and global_update; probe skipped; empty probe accepted; update's stored-row check dropped) are each planted in a copy of `src/`, rebuilt, and the self-check must run to its end and fail named checks on every backend, the same ones on each (all seven did on 2026-12-29, on memory, SQLite and PostgreSQL 16.16). These bugs are refused by tests, not by a proof: the crate has no proved contract, so its verified build accepts them, and `tools/agent/check scope --planted` finds no proof list to run |
+| Verified build of `//scope:cascabel_scope` (the Rust dialect's safety proof; no contracts of its own, no axioms, no unproved module) | **proved** | `VERIFY_STRICT=1 ./verify.sh //scope:cascabel_scope //scope/rule:cascabel_scope_rule //scope/command:cascabel_command` passed on 2026-12-31, in Bazel's processwrapper-sandbox |
+| Every statement of a `ScopedTx` (from `scoped_transaction` or `ScopedTx::within`) and `ScopedRead` goes through the rule; Refs to owned entities are probed in the tenant on insert and update | **tested** | `scope/check-with-rattle.sh`: `scope/tests/scoped.rs`, 11 checks on the declarations and the same 40194 on each of the in-memory backend, real SQLite and, when a server is configured, PostgreSQL (run on 16.16, 2026-12-31: 120593 checks, 0 failed; without a server 80399, and PostgreSQL is reported as skipped). Which attempts on another tenant's rows are tried and which are not is in the tables [below](#what-the-self-check-tries-on-another-tenants-rows). The tenant behaviour of the shell is tested, not proved; only the rule it calls (`scope/rule`) is proved |
+| `ScopedTx::insert` and `ScopedTx::update` send the row that the proved `tenant_row` returned, for the row's own table and the tenant's account | **tested** | the same suite, parts `contacts` and `expenses`: [one check, two schemas](#one-check-two-schemas). What `tenant_row` returns is proved ([scope/rule](rule/PROOF-STATUS.md)); the proof stops there |
+| The self-check notices a dropped or misused row check, a dropped Ref check and a dropped stored-row check | **tested** (planted bugs) | `PLANTED=1 scope/check-with-rattle.sh`: the fifteen bugs of `scope/planted-selfcheck.json` (in insert, and in update: row check skipped, account taken from the row, number of the first table given, a corrected copy checked and the caller's row sent; Ref check dropped from insert, update, global_insert and global_update; probe skipped; empty probe accepted; update's stored-row check dropped) are each planted in a copy of `src/`, rebuilt, and the self-check must run to its end and fail named checks on every backend, the same ones on each; the eight bugs of the row check must fail the case that is meant for them, such as R1 (all fifteen did on 2026-12-31, on memory, SQLite and PostgreSQL 16.16). These bugs are refused by tests, not by a proof: the crate has no proved contract, so its verified build accepts them, and `tools/agent/check scope --planted` finds no proof list to run |
 | `ScopedTx::within`: no access to the unscoped transaction, no use of it while the view lives, the view cannot outlive the borrow | **enforced by types** | `scope/broken/within_*.rs`, refused by both `scope/check-with-rattle.sh` and the root `check-with-rattle.sh` |
 | The three tenant paths (direct write, Ref, write-capable job) in one program | **tested** | `scope/usage/tenant_jobs.rs`, built and run by `scope/check-with-rattle.sh`, output compared with `scope/usage/tenant_jobs.expected` |
 
@@ -43,18 +44,18 @@ then two to `project`) are owned; `audit` (a Ref to `task`) and `rate_card` are 
 schema of its own has the system entity. `TenantTable` has `memo`, with a Ref to `memo`.
 
 **Ways.** `ScopedRead` is tried through `scoped_read`; `ScopedTx` through `scoped_transaction` and
-`ScopedTx::within`. All five tables run each of these with a request's key and with a job's key, under
+`ScopedTx::within`. The first five tables below run each of these with a request's key and with a job's key, under
 `Tenancy::new` and under `Tenancy::strict`, with two exceptions. Only a strict tenancy can have a system
 entity. And it refuses every write to a global entity (the last column of the first table), so a Ref in an
 `audit` row is judged under `Tenancy::new`. `TenantTable` takes no key and makes its own `Tenancy`; there the evidence names the owner's
 row id in the caller's own account, as a wrong guard could make it.
 
-**The grid.** The checks of the other four tables have names that begin with `grid`. There each tenant makes
-each call. What it must get is taken from a read without a scope: the rows that the same filter matches, less
-those of the other tenant. A case where the other tenant has no matching row is left out, and one check makes
-sure that each form on each column is left for at least one of the two. `In one`, `In two` and `In many` are
-lists of one value, of two, and of more. `global_select` and `global_count` must refuse all of it. An older
-set of filters runs beside the grid.
+**The grid.** The checks of the last four of these five tables have names that begin with `grid`. There each
+tenant makes each call. What it must get is taken from a read without a scope: the rows that the same filter
+matches, less those of the other tenant. A case where the other tenant has no matching row is left out, and
+one check makes sure that each form on each column is left for at least one of the two. `In one`, `In two`
+and `In many` are lists of one value, of two, and of more. `global_select` and `global_count` must refuse
+all of it. An older set of filters runs beside the grid.
 
 ### Ids, written rows and classes
 
@@ -146,6 +147,45 @@ set of filters runs beside the grid.
 | `ScopedTx::delete_where` | NOT APPLICABLE: it takes no order, limit or offset | NOT APPLICABLE: it takes no order, limit or offset | NOT APPLICABLE: it takes no order, limit or offset | NOT APPLICABLE: it takes no order, limit or offset | NOT APPLICABLE: it takes no order, limit or offset | NOT APPLICABLE: it takes no order, limit or offset |
 | `TenantTable::list` | TRIED: `list, no order` | TRIED: `list, order by COLUMN Asc`, `Desc`, for the id and each field | TRIED: `list, order by two columns`, `three columns` | NOT APPLICABLE: it takes no limit and no offset | TRIED: each `list, …` of the tables above: no order, the id `Desc`, two columns | NOT COVERED: only `All` and `id Eq` are tried with each order |
 
+### One check, two schemas
+
+`ScopedTx::insert` and `ScopedTx::update` leave the decision on a row's account to one proved function,
+`cascabel_scope_rule::tenant_row`. The parts `contacts` and `expenses` show it at work, through
+`scoped_transaction`, on two test schemas that share only the idea of an account column. One function of
+`scope/tests/scoped.rs`, `one_check`, takes the description of a schema and runs for both, so no case can be
+left out for one of them (R8 needs a reference column, which only `expenses` has). In V1, V2 and R3 each schema's own `add_` function adds the row.
+
+| | `contacts` | `expenses` |
+|---|---|---|
+| Tables | `contact`, number 0 | `expense_category`, number 0; `expense`, number 1 |
+| Account column | 0 | 1; 6 |
+| Other columns of the table that is tried | integers, texts | also a nullable integer, a Boolean, an enum, a reference |
+| Unique key | account and token | none |
+| Specification, lemma or proof for it | none | none |
+
+ana is account 10 and makes each call; bo is account 20. After each case R1 to R9 (in R7, after the
+deletes) bo reads his rows and finds them as before, and a read of the whole database without a scope finds no
+row changed. The caller keeps each refusal and commits, so a write made before the refusal would show.
+
+| Case | `contacts` | `expenses` | Expected | What decides it |
+|---|---|---|---|---|
+| V1: ana adds a row and reads it back | yes | yes, and a category | stored as sent, account 10 | `tenant_row` accepts |
+| V2: the least a row may hold | empty `detail` | empty `units`, total 0 | stored as sent | `tenant_row` accepts |
+| V3: ana edits her row and keeps the account | yes | yes | changed | `tenant_row` accepts |
+| V4: ana lists, counts and deletes | yes | yes | all of her rows, only hers; `true` | the filter |
+| R1: a new row says account 20 | yes | yes | `NotFound` | `tenant_row` |
+| R2: the same, with 10 in another column | `token` | `units` | `NotFound` | `tenant_row` |
+| R3: the form sends `account=20`, the allowlist is right | yes | yes | `Invalid` | `cast_form`: tested code |
+| R4: the same, the allowlist wrongly holds the account | yes | yes | `NotFound` | `tenant_row` |
+| R5: ana updates her row, the new values say 20 | yes | yes | `NotFound` | `tenant_row`, on the new values |
+| R6: ana updates bo's row, the new values say 10 | yes | yes | `NotFound` | the look-up of the stored row; `tenant_row` would accept |
+| R7: ana gets, lists, counts or deletes bo's row, also with an `Or` | yes | yes | nothing; `false` | the filter |
+| R8: ana's new row, or an edit of her row, names bo's category | no such column | yes | `NotFound` | the look-up of the reference |
+| R9: `global_insert` of a row that is right in every way | yes | yes | `Misuse`, under `Tenancy::strict` and `Tenancy::new` | `global_write_allowed` |
+
+In R1, R2 and R5 the expense names ana's own category, and in R6 the new values do too, so that each of
+these is refused by one check only.
+
 ### How an attempt is judged
 
 - **Refused writes.** An attempt through `ScopedTx` that must be refused with an error (`NotFound` or
@@ -173,13 +213,16 @@ set of filters runs beside the grid.
   row), inserts and edits with a Ref to her own row, and deletes; the caller edits his other row.
 
 Two earlier parts of the suite make single attempts of the same kinds. Those are judged by the answer; only
-some are followed by a re-read, and a refusal there rolls back.
+some are followed by a re-read, and a refusal there rolls back. The parts `contacts` and `expenses` are judged as
+their own section says.
 
 ## What the self-check does not cover
 
 The cells NOT COVERED above, and outside the tables:
 
 - Two tenants at the same moment: each attempt runs alone, with no other transaction open.
+- The parts `contacts` and `expenses` with a job's key or through `ScopedTx::within`: they run through
+  `scoped_transaction`, with a request's key.
 - `scope/command` (`ScopedDb`) and `scope/usage/tenant_jobs.rs` on PostgreSQL: they run on memory or
   SQLite only.
 - The driver over TLS, `PgPool` and its native operations, row-level security, and server versions

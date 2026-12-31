@@ -7,8 +7,8 @@
 //
 //   scoped_check [DIR [PREFIX]]   DIR holds the SQLite files (default $CASCABEL_AGENT_OUT, else
 //                                 build/). The PostgreSQL part makes the schemas PREFIX_run, _refs,
-//                                 _same, _strict and _table, and drops them (default
-//                                 cbt_scope_PID_NANOS)
+//                                 _same, _strict, _table, _contacts and _expenses, and drops them
+//                                 (default cbt_scope_PID_NANOS)
 //   scoped_check --drop PREFIX    only drops those schemas, after a run that did not end, under the
 //                                 same address and database rules as a run
 mod pg_server;
@@ -20,7 +20,7 @@ use cascabel_authz::{authorize, issue_session, open_session, own_collection, All
 use cascabel_scope::{owned_by, scoped_read, scoped_transaction, JobAccount, ScopedRead, ScopedTx, Tenancy, TenantKey, TenantTable};
 use db_query::{describe, Backend, Col, DbError, Dir, Filter, MigratePolicy, Select};
 use db_runtime::{default_config, Db, DbReader, TxError, WriteTx};
-use db_schema::{row_check, row_eq, Changeset, CmpOp, EntityDef, FieldDef, FieldType, OnDelete, Row, Schema, UniqueDef, ValidRow, Value};
+use db_schema::{row_check, row_eq, Changeset, CmpOp, EntityDef, FieldDef, FieldType, IssueCode, OnDelete, Row, Schema, UniqueDef, ValidRow, Value};
 use db_sqlite::{MemBackend, SqliteBackend};
 
 const PROJECT: usize = 0; // owned: name, account
@@ -2261,6 +2261,417 @@ fn memo_change(row: &Row, text: &str, parent: Option<i64>) -> Result<Option<Chan
     Ok(Some(cs))
 }
 
+// ---- One check, two unrelated schemas ------------------------------------------------------
+//
+// `scoped_transaction` asks one function, `cascabel_scope_rule::tenant_row`, whether a row's account is
+// the tenant's, whatever the table is. Two schemas that share only the idea of an account column show it:
+// contacts (one table, the account in column 0) and expenses (a category table with the account in column
+// 1, and a table with the account in column 6, a nullable integer, a Boolean, an enum and a reference).
+// For each of them an application writes what is below, down to its `add_` function, and no proof.
+//
+// `one_check` is the test. It takes the description of a schema and runs for both, so that no case can be
+// left out for one of them (R8 needs a reference column, which only expenses has). Its cases, V1 to V4 and
+// R1 to R9, are listed in scope/PROOF-STATUS.md.
+
+fn number(min: i64) -> FieldType {
+    FieldType::Int { min, max: 1_000_000_000 }
+}
+
+fn chars(min_len: usize, max_len: usize) -> FieldType {
+    FieldType::Text { min_len, max_len }
+}
+
+fn entity(name: &str, fields: Vec<FieldDef>, uniques: Vec<UniqueDef>) -> EntityDef {
+    EntityDef { name: name.to_string(), fields, uniques, checks: Vec::new() }
+}
+
+/// One table, number 0.
+fn contacts() -> Vec<EntityDef> {
+    vec![entity(
+        "contact",
+        vec![
+            field("account", number(1), false), // 0: whose row it is
+            field("token", number(1), false),
+            field("added_by", number(1), false),
+            field("name", chars(1, 200), false),
+            field("detail", chars(0, 2000), false), // 4
+        ],
+        vec![UniqueDef { name: "token_in_account".to_string(), fields: vec![0, 1] }],
+    )]
+}
+
+/// Two tables, numbers 0 and 1.
+fn expenses() -> Vec<EntityDef> {
+    let status = ["unsubmitted", "submitted", "approved"].iter().map(|s| s.to_string()).collect();
+    vec![
+        entity(
+            "expense_category",
+            vec![
+                field("name", chars(1, 255), false),
+                field("account", number(1), false), // 1: whose row it is
+            ],
+            Vec::new(),
+        ),
+        entity(
+            "expense",
+            vec![
+                field("spent_day", number(0), false),   // 0: days since 1970
+                field("units", number(0), true),        // 1: may be empty
+                field("total_minor", number(0), false), // 2: hundredths
+                field("notes", chars(0, 2000), false),
+                field("billable", FieldType::Bool, false),
+                field("status", FieldType::Enum { names: status }, false),
+                field("account", number(1), false), // 6: whose row it is
+                field("category", FieldType::Ref { entity: "expense_category".to_string(), on_delete: OnDelete::Restrict }, false), // 7
+            ],
+            Vec::new(),
+        ),
+    ]
+}
+
+fn add_contact<C: db_query::Connection>(tx: &mut ScopedTx<C>, by: i64, token: i64, form: &[(String, String)]) -> Result<i64, DbError> {
+    let mut row = tx.new_row(0)?; // the account comes from the session
+    row.cast_form(form, &[3, 4]); // the form may set name and detail
+    row.put(1, Value::Int(token));
+    row.put(2, Value::Int(by));
+    tx.insert(&row.validate().map_err(DbError::Invalid)?)
+}
+
+fn add_expense<C: db_query::Connection>(tx: &mut ScopedTx<C>, form: &[(String, String)]) -> Result<i64, DbError> {
+    let mut row = tx.new_row(1)?; // the account comes from the session
+    row.cast_form(form, &[0, 1, 2, 3, 4, 7]); // all but status and account
+    row.put(5, Value::Text("unsubmitted".to_string()));
+    tx.insert(&row.validate().map_err(DbError::Invalid)?)
+}
+
+/// What `one_check` has to know about a schema.
+struct Described<C: db_query::Connection> {
+    entities: Vec<EntityDef>,
+    /// Each table and its account column, as the application declares them.
+    owned: Vec<(&'static str, &'static str)>,
+    /// The table whose rows are tried, and its account column.
+    table: usize,
+    account: usize,
+    /// What a full form sends, and the least it may send (without a reference).
+    form: Vec<(&'static str, &'static str)>,
+    least: Vec<(&'static str, &'static str)>,
+    /// The columns that the form may set, and what the server sets (`n`: a number of its own for each row).
+    allowed: Vec<usize>,
+    server: fn(i64) -> Vec<(usize, Value)>,
+    /// A text column to edit, and an integer column that is not the account.
+    edited: usize,
+    other_number: usize,
+    /// The table that a reference of `table` points at, with a row for it (without the account).
+    parent: Option<(usize, usize, Vec<(usize, Value)>)>,
+    /// The application's own function that adds a row.
+    add: fn(&mut ScopedTx<C>, i64, &[(String, String)]) -> Result<i64, DbError>,
+}
+
+fn contact_server(n: i64) -> Vec<(usize, Value)> {
+    vec![(1, Value::Int(n)), (2, Value::Int(1))]
+}
+
+fn contact_add<C: db_query::Connection>(tx: &mut ScopedTx<C>, n: i64, form: &[(String, String)]) -> Result<i64, DbError> {
+    add_contact(tx, 1, n, form)
+}
+
+fn described_contacts<C: db_query::Connection>() -> Described<C> {
+    Described {
+        entities: contacts(),
+        owned: vec![("contact", "account")],
+        table: 0,
+        account: 0,
+        form: vec![("name", "Kim"), ("detail", "met at the fair")],
+        least: vec![("name", "K"), ("detail", "")],
+        allowed: vec![3, 4],
+        server: contact_server,
+        edited: 3,
+        other_number: 1,
+        parent: None,
+        add: contact_add::<C>,
+    }
+}
+
+fn expense_server(_n: i64) -> Vec<(usize, Value)> {
+    vec![(5, Value::Text("unsubmitted".to_string()))]
+}
+
+fn expense_add<C: db_query::Connection>(tx: &mut ScopedTx<C>, _n: i64, form: &[(String, String)]) -> Result<i64, DbError> {
+    add_expense(tx, form)
+}
+
+fn described_expenses<C: db_query::Connection>() -> Described<C> {
+    Described {
+        entities: expenses(),
+        owned: vec![("expense_category", "account"), ("expense", "account")],
+        table: 1,
+        account: 6,
+        form: vec![("spent_day", "20000"), ("units", "4"), ("total_minor", "1250"), ("notes", "taxi"), ("billable", "true")],
+        least: vec![("spent_day", "0"), ("units", ""), ("total_minor", "0"), ("notes", ""), ("billable", "false")],
+        allowed: vec![0, 1, 2, 3, 4, 7],
+        server: expense_server,
+        edited: 3,
+        other_number: 1,
+        parent: Some((0, 1, vec![(0, Value::Text("travel".to_string()))])),
+        add: expense_add::<C>,
+    }
+}
+
+/// `pairs` as a form sends them, with the reference to `parent` if the table has one.
+fn sent(pairs: &[(&str, &str)], reference: &Option<(usize, String)>, parent: i64) -> Vec<(String, String)> {
+    let mut form: Vec<(String, String)> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    if let Some((_, name)) = reference {
+        form.push((name.clone(), parent.to_string()));
+    }
+    form
+}
+
+/// `start` with a form, what the server sets, and then `puts`.
+fn filled(start: Changeset, form: &[(String, String)], allowed: &[usize], server: Vec<(usize, Value)>, puts: &[(usize, Value)]) -> Result<ValidRow, DbError> {
+    let mut row = start;
+    row.cast_form(form, allowed);
+    for (column, value) in server.iter().chain(puts.iter()) {
+        row.put(*column, value.clone());
+    }
+    row.validate().map_err(DbError::Invalid)
+}
+
+/// A row that the test itself makes, without the scoped layer: it has to be valid.
+fn valid(row: Result<ValidRow, DbError>) -> ValidRow {
+    match row {
+        Ok(row) => row,
+        Err(e) => stop(&format!("a row of the test: {}", describe(&e))),
+    }
+}
+
+/// Writes `row` without any scope, as data that was there before the test, and reads it back.
+fn stored_before<B: Backend>(db: &mut Db<B>, entity: usize, row: ValidRow) -> Row {
+    let read = db.transaction(move |tx| {
+        let id = tx.insert(&row)?;
+        tx.get(entity, id)
+    });
+    match read {
+        Ok(Some(row)) => row,
+        Ok(None) => stop("a row from before is not there"),
+        Err(e) => stop(&format!("a row from before: {}", describe(&e))),
+    }
+}
+
+/// Runs `work` in the tenant of `key`, keeps its answer and commits, so that a write made before a refusal
+/// would stay.
+fn answer<B, F>(db: &mut Db<B>, rule: &Arc<Tenancy>, key: &TenantKey, work: F) -> Result<u64, DbError>
+where
+    B: Backend,
+    F: Fn(&mut ScopedTx<B::Conn>) -> Result<u64, DbError> + Send + 'static,
+{
+    match scoped_transaction(db, rule, key, move |tx| Ok::<_, DbError>(work(tx))) {
+        Ok(answer) => answer,
+        Err(e) => Err(e),
+    }
+}
+
+fn of_account(rows: &[Row], table: &str, account: usize, whose: i64) -> Vec<Row> {
+    rows.iter().filter(|r| r.def().name == table && r.int(account) == whose).cloned().collect()
+}
+
+/// After a refusal: bo reads the same rows as before, and no row of the database changed.
+fn nothing_changed<B: Backend>(c: &mut Checks, db: &Db<B>, rule: &Arc<Tenancy>, bo: &TenantKey, at: (usize, usize), before: &mut Vec<Row>, case: &str) {
+    let (table, account) = at;
+    let reader = db.reader();
+    let name = db.schema().entity(table).expect("the described table").name.clone();
+    let his = scoped_read(&reader, rule, bo, move |tx| tx.select(query(table, Filter::All)));
+    let expected = of_account(before, &name, account, 20);
+    c.check(&format!("{}: bo reads his rows unchanged", case), matches!(&his, Ok(rows) if !rows.is_empty() && same_rows(rows, &expected)));
+    let after = whole(&reader, db.schema().len());
+    c.check(&format!("{}: no row of the database changed", case), same_rows(&after, before));
+    *before = after; // only when one of these failed: judge the next case by what is stored now
+}
+
+/// The one test for both schemas. ana (account 10) is the caller; bo (account 20) is the other account.
+fn one_check<B: Backend>(c: &mut Checks, backend: B, d: Described<B::Conn>) {
+    let schema = match Schema::new(d.entities.clone()) {
+        Ok(s) => s,
+        Err(_) => panic!("described schema"),
+    };
+    let mut declared = Tenancy::strict(&schema);
+    let mut marked = Vec::new();
+    for (table, account) in d.owned.iter() {
+        declared = declared.owned(table, account);
+        marked.push(owned_by(table, account));
+    }
+    let strict = match declared.finish() {
+        Ok(t) => Arc::new(t),
+        Err(e) => panic!("described tenancy: {}", e),
+    };
+    let loose = match Tenancy::new(&schema, &marked) {
+        Ok(t) => Arc::new(t),
+        Err(issues) => panic!("described tenancy: {}", issues.join("; ")),
+    };
+    let def = Arc::clone(schema.entity(d.table).expect("the described table"));
+    // From the definition, not from the description: a schema with a reference cannot skip R8.
+    let reference = def.fields.iter().enumerate().find(|(_, f)| matches!(f.ty, FieldType::Ref { .. })).map(|(i, f)| (i, f.name.clone()));
+    let mut db = match Db::open(backend, schema, Vec::new(), default_config()) {
+        Ok(db) => db,
+        Err(e) => stop(&format!("open: {}", describe(&e))),
+    };
+    if let Err(e) = db.migrate(MigratePolicy::Safe) {
+        stop(&format!("migrate: {}", describe(&e)));
+    }
+    let ana = TenantKey::of(&tenant(1, 10));
+    let bo = TenantKey::of(&tenant(2, 20));
+    let (table, account, server) = (d.table, d.account, d.server);
+    let (ten, twenty) = ((account, Value::Int(10)), (account, Value::Int(20)));
+
+    // What each of them has already, written without a scope.
+    let (mut hers, mut his) = (0, 0); // the row of the other table that a reference may name
+    if let Some((parent, whose, values)) = &d.parent {
+        let parent_def = Arc::clone(db.schema().entity(*parent).expect("the other table"));
+        for (n, id) in [(10, &mut hers), (20, &mut his)] {
+            let mut puts = values.clone();
+            puts.push((*whose, Value::Int(n)));
+            *id = stored_before(&mut db, *parent, valid(filled(Changeset::for_insert(&parent_def), &[], &[], Vec::new(), &puts))).id();
+        }
+    }
+    let ana_row = stored_before(&mut db, table, valid(filled(Changeset::for_insert(&def), &sent(&d.form, &reference, hers), &d.allowed, server(101), &[ten.clone()])));
+    let bo_row = stored_before(&mut db, table, valid(filled(Changeset::for_insert(&def), &sent(&d.form, &reference, his), &d.allowed, server(201), &[twenty.clone()])));
+
+    // V1, V2: the application's own function adds a row, and it is stored as it was sent.
+    if let Some((parent, whose, values)) = &d.parent {
+        let (parent, whose, values) = (*parent, *whose, values.clone());
+        let added = scoped_transaction(&mut db, &strict, &ana, move |tx| {
+            let id = tx.insert(&filled(tx.new_row(parent)?, &[], &[], Vec::new(), &values)?)?;
+            tx.get(parent, id)
+        });
+        c.check("V1: ana adds a row to the other table, with her account", matches!(&added, Ok(Some(row)) if row.int(whose) == 10));
+    }
+    let mut last = 0;
+    for (case, pairs, n) in [("V1: ana adds a row", &d.form, 102), ("V2: ana adds the least a row may hold", &d.least, 103)] {
+        let form = sent(pairs, &reference, hers);
+        let expected = valid(filled(Changeset::for_insert(&def), &form, &d.allowed, server(n), &[ten.clone()]));
+        let add = d.add;
+        let added = scoped_transaction(&mut db, &strict, &ana, move |tx| add(tx, n, &form));
+        c.check(&format!("{}: accepted", case), added.is_ok());
+        last = added.unwrap_or(0);
+        let id = last;
+        let read = scoped_read(&db.reader(), &strict, &ana, move |tx| tx.get(table, id));
+        let as_sent = match &read {
+            Ok(Some(row)) => row.int(account) == 10 && matches!(row_check(&def, id, expected.values().to_vec()), Ok(want) if row_eq(row, &want)),
+            _ => false,
+        };
+        c.check(&format!("{}: she reads it back as she sent it, with her account", case), as_sent);
+    }
+
+    // V3: an edit that keeps the account.
+    let new_text = Value::Text("edited".to_string());
+    let edit = valid(changed(&ana_row, &[(d.edited, new_text.clone())]));
+    let edited = answer(&mut db, &strict, &ana, move |tx| tx.update(&edit).map(|_| 1));
+    let id = ana_row.id();
+    let read = scoped_read(&db.reader(), &strict, &ana, move |tx| tx.get(table, id));
+    let mut want = ana_row.values().to_vec();
+    want[d.edited] = new_text;
+    let as_edited = matches!((&read, row_check(&def, id, want)), (Ok(Some(row)), Ok(want)) if row_eq(row, &want));
+    c.check("V3: ana edits her row and keeps the account", edited.is_ok() && as_edited);
+
+    // The refusals. In R1, R2 and R5 a reference names ana's own row, so that only the account is wrong.
+    let mut before = whole(&db.reader(), db.schema().len());
+    let form = sent(&d.form, &reference, hers);
+    let mut wrong = form.clone();
+    wrong.push((def.fields[account].name.clone(), "20".to_string()));
+
+    // R1, R2, R4: a new row of the other account.
+    let mut wide = d.allowed.clone();
+    wide.push(account);
+    let cases = [
+        ("R1: a new row says account 20", &form, &d.allowed, 104, vec![twenty.clone(), (d.other_number, Value::Int(77))]),
+        ("R2: the same, with 10 in another column", &form, &d.allowed, 105, vec![twenty.clone(), (d.other_number, Value::Int(10))]),
+        ("R4: the form sends account 20 and the allowlist wrongly holds it", &wrong, &wide, 106, Vec::new()),
+    ];
+    for (case, form, allowed, n, puts) in cases {
+        let (form, allowed) = (form.clone(), allowed.clone());
+        let refused = answer(&mut db, &strict, &ana, move |tx| tx.insert(&filled(tx.new_row(table)?, &form, &allowed, server(n), &puts)?).map(|_| 1));
+        c.check(&format!("{}: refused", case), is_not_found(&refused));
+        nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+    }
+
+    // R3: the same form with the right allowlist, through the application's own function.
+    let add = d.add;
+    let refused = answer(&mut db, &strict, &ana, move |tx| add(tx, 107, &wrong).map(|_| 1));
+    let not_allowed = match &refused {
+        Err(DbError::Invalid(issues)) => issues.len() == 1 && matches!(issues[0].target, db_schema::Target::Field(f) if f == account) && matches!(issues[0].code, IssueCode::NotAllowed),
+        _ => false,
+    };
+    let case = "R3: the form sends account 20 and the allowlist is right";
+    c.check(&format!("{}: refused", case), not_allowed);
+    nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+
+    // R5, R6: two updates, each refused by one check only. In R6 the new values are ana's in every way.
+    let mut claim = vec![ten.clone()];
+    if let Some((column, _)) = &reference {
+        claim.push((*column, Value::Int(hers)));
+    }
+    let cases = [
+        ("R5: ana updates her row, new values say 20", valid(changed(&ana_row, &[twenty.clone()]))),
+        ("R6: ana updates bo's row, new values say 10", valid(changed(&bo_row, &claim))),
+    ];
+    for (case, row) in cases {
+        let refused = answer(&mut db, &strict, &ana, move |tx| tx.update(&row).map(|_| 1));
+        c.check(&format!("{}: refused", case), is_not_found(&refused));
+        nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+    }
+
+    // R7: reads, counts and deletes that name bo's row, also with an Or.
+    let bo_id = bo_row.id();
+    let of_bo = cmp(Col::Field(account), 20);
+    let or = Filter::Or(vec![cmp(Col::Id, bo_id), of_bo.clone()]);
+    let found = scoped_read(&db.reader(), &strict, &ana, {
+        let (of_bo, or) = (of_bo.clone(), or.clone());
+        move |tx| {
+            let got = tx.get(table, bo_id)?.is_some();
+            let listed = tx.select(query(table, of_bo.clone()))?.len() + tx.select(query(table, or.clone()))?.len();
+            Ok((got, listed, tx.count(table, of_bo)? + tx.count(table, or)?))
+        }
+    });
+    c.check("R7: ana gets, lists and counts bo's row: nothing", matches!(found, Ok((false, 0, 0))));
+    let hers_only = scoped_read(&db.reader(), &strict, &ana, move |tx| tx.select(query(table, Filter::Or(vec![Filter::All, of_bo]))));
+    let expected = of_account(&before, &def.name, account, 10);
+    c.check("R7: an Or with everything gives ana her rows only", matches!(&hers_only, Ok(rows) if same_rows(rows, &expected)));
+    let case = "R7: ana deletes bo's row, by id and by an Or";
+    let deleted = scoped_transaction(&mut db, &strict, &ana, move |tx| Ok::<_, DbError>((tx.delete(table, bo_id)?, tx.delete_where(table, or.clone())?)));
+    c.check(&format!("{}: false, none", case), matches!(deleted, Ok((false, 0))));
+    nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+
+    // R8: a reference to bo's row, for the schema that has one.
+    if let Some((column, _)) = &reference {
+        let case = "R8: ana's new row names bo's row of the other table";
+        let (named, allowed) = (sent(&d.form, &reference, his), d.allowed.clone());
+        let refused = answer(&mut db, &strict, &ana, move |tx| tx.insert(&filled(tx.new_row(table)?, &named, &allowed, server(108), &[])?).map(|_| 1));
+        c.check(&format!("{}: refused", case), is_not_found(&refused));
+        nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+        let case = "R8: ana's edit of her row names bo's row of the other table";
+        let row = valid(changed(&ana_row, &[(*column, Value::Int(his))]));
+        let refused = answer(&mut db, &strict, &ana, move |tx| tx.update(&row).map(|_| 1));
+        c.check(&format!("{}: refused", case), is_not_found(&refused));
+        nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+    }
+
+    // R9: a row that is right in every way, on the way round the check.
+    for (case, rule) in [("R9: global_insert, Tenancy::strict", &strict), ("R9: global_insert, Tenancy::new", &loose)] {
+        let row = valid(filled(Changeset::for_insert(&def), &form, &d.allowed, server(109), &[ten.clone()]));
+        let refused = answer(&mut db, rule, &ana, move |tx| tx.global_insert(&row).map(|_| 1));
+        c.check(&format!("{}: refused", case), is_misuse(&refused));
+        nothing_changed(c, &db, &strict, &bo, (table, account), &mut before, case);
+    }
+
+    // V4: ana lists and counts all her rows and only hers, and deletes one.
+    let expected = of_account(&before, &def.name, account, 10);
+    let listed = scoped_read(&db.reader(), &strict, &ana, move |tx| Ok((tx.select(query(table, Filter::All))?, tx.count(table, Filter::All)?)));
+    c.check("V4: ana lists and counts her rows, all and only hers", matches!(&listed, Ok((rows, n)) if rows.len() == 3 && same_rows(rows, &expected) && *n == 3));
+    let gone = scoped_transaction(&mut db, &strict, &ana, move |tx| tx.delete(table, last));
+    let left: Vec<Row> = before.iter().filter(|r| r.def().name != def.name || r.id() != last).cloned().collect();
+    c.check("V4: ana deletes her row, and only that row is gone", matches!(gone, Ok(true)) && left.len() + 1 == before.len() && same_rows(&whole(&db.reader(), db.schema().len()), &left));
+    db.shutdown();
+}
+
 fn tenancy_refusals(c: &mut Checks) {
     let s = schema();
     let bad = |owned: Vec<cascabel_scope::OwnedBy>| match Tenancy::new(&s, &owned) {
@@ -2347,6 +2758,10 @@ fn suite<B: Backend>(c: &mut Checks, on: &str, open: &dyn Fn(&str) -> B) {
     same_row_id(c, open("strict"), true);
     c.enter(format!("table {}", on));
     table_same_row_id(c, open("table"));
+    c.enter(format!("contacts {}", on));
+    one_check(c, open("contacts"), described_contacts());
+    c.enter(format!("expenses {}", on));
+    one_check(c, open("expenses"), described_expenses());
     let failed = c.failed - failed;
     println!("scoped transactions on {}: {} checks, {} failed", on, c.passed - passed + failed, failed);
 }

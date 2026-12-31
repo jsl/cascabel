@@ -6,9 +6,10 @@
 //! (`Mark::Global`). For an owned entity the rule decides:
 //!
 //! - every filter a scoped select, count or delete uses is `And[account = ?, the caller's]`
-//!   (`scope_filter`, `scope_select`): the tenant's account is a `Value` inside a `Cmp`, so
-//!   db_query's renderer binds it as a parameter (its Q2/Q3), never as SQL text;
-//! - a row may be written only if its account column holds the tenant's account (`in_tenant`);
+//!   (`scope_filter`, `scope_select`): the tenant's account is a `Value` inside a `Cmp`, not
+//!   text. That a driver binds it as a parameter is the driver's part (PROOF-STATUS.md);
+//! - a row is handed on for writing exactly when its account column holds the tenant's account
+//!   (`tenant_row`, which returns the row it checked; `in_tenant` decides on its values);
 //! - a `Ref` value that points at an owned entity is checked with a guarded by-id select
 //!   (`ref_probe`), so it can only name a row of the same tenant.
 //!
@@ -18,7 +19,7 @@
 #![targets("x86_64-linux")]
 
 use db_query::{Col, Filter, Select};
-use db_schema::{CmpOp, Value};
+use db_schema::{CmpOp, ValidRow, Value};
 
 /// How a scoped transaction reaches an entity.
 #[derive(Drop, Clone, Copy)]
@@ -182,7 +183,22 @@ pub fn in_tenant(marks: &[Mark], entity: usize, account: &Account, values: &[Val
         → (a : ℕ) × (specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a))
           × (specs.value_at values.now a ≡ Some (specs.int account.now.id))
     }
+    ensures accepts {
+        (a : ℕ) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at values.now a ≡ Some (specs.int account.now.id)
+        → result ≡ Ok tt
+    }
+    ensures other {
+        (a : ℕ) (v : _) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at values.now a ≡ Some v → v ≢ specs.int account.now.id
+        → result ≡ Err types.Refusal.OtherTenant
+    }
+    ensures short {
+        (a : ℕ) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at values.now a ≡ None → result ≡ Err types.Refusal.OutOfRange
+    }
     ensures global { specs.mark_at marks.now entity ≡ Some types.Mark.Global → result ≡ Err types.Refusal.Global }
+    ensures missing { specs.mark_at marks.now entity ≡ None → result ≡ Err types.Refusal.OutOfRange }
 {
     let a = match mark_at(marks, entity) {
         Some(&Mark::Owned(a)) => a,
@@ -201,6 +217,42 @@ pub fn in_tenant(marks: &[Mark], entity: usize, account: &Account, values: &[Val
             }
         }
         _ => Err(Refusal::OtherTenant),
+    }
+}
+
+/// `row`, handed back when it may be written in this tenant. Write what this returns.
+///
+/// `Ok` holds exactly the row given: `entity` is owned and its account column in `row` holds the
+/// tenant's account. Every other row is refused with one fixed reason. `entity` is an argument:
+/// that it is the row's own table is the caller's part.
+#[total]
+pub fn tenant_row<'r>(marks: &[Mark], entity: usize, account: &Account, row: &'r ValidRow) -> Result<&'r ValidRow, Refusal>
+    ensures accepted {
+        (r : _) → result ≡ Ok r
+        → (a : ℕ) × (specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a))
+          × (specs.value_at r.now.values a ≡ Some (specs.int account.now.id))
+          × (r.now ≡ row.now)
+    }
+    ensures accepts {
+        (a : ℕ) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at row.now.values a ≡ Some (specs.int account.now.id)
+        → (r : _) × (result ≡ Ok r) × (r.now ≡ row.now)
+    }
+    ensures other {
+        (a : ℕ) (v : _) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at row.now.values a ≡ Some v → v ≢ specs.int account.now.id
+        → result ≡ Err types.Refusal.OtherTenant
+    }
+    ensures short {
+        (a : ℕ) → specs.mark_at marks.now entity ≡ Some (types.Mark.Owned a)
+        → specs.value_at row.now.values a ≡ None → result ≡ Err types.Refusal.OutOfRange
+    }
+    ensures global { specs.mark_at marks.now entity ≡ Some types.Mark.Global → result ≡ Err types.Refusal.Global }
+    ensures missing { specs.mark_at marks.now entity ≡ None → result ≡ Err types.Refusal.OutOfRange }
+{
+    match in_tenant(marks, entity, account, row.values()) {
+        Ok(()) => Ok(row),
+        Err(why) => Err(why),
     }
 }
 
@@ -391,6 +443,7 @@ pub fn global_write_allowed(classes: &[EntityClass], entity: usize, strict: bool
     ensures non_strict_global {
         strict ≡ false → specs.class_at classes.now entity ≡ Some types.EntityClass.Global → result ≡ Ok tt
     }
+    ensures owned { (a : ℕ) → specs.class_at classes.now entity ≡ Some (types.EntityClass.Owned a) → result ≡ Err types.Refusal.OtherTenant }
     ensures system { specs.class_at classes.now entity ≡ Some types.EntityClass.System → result ≡ Err types.Refusal.Global }
     ensures missing { specs.class_at classes.now entity ≡ None → result ≡ Err types.Refusal.OutOfRange }
 {

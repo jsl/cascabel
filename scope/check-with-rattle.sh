@@ -4,7 +4,8 @@
 # examples/board do). The proved rule has its own check: tools/agent/check scope/rule --planted.
 # PLANTED=1 also plants each bug of scope/planted-selfcheck.json in a copy of scope/src (the tested shell),
 # rebuilds the self-check against it, and requires the self-check to FAIL for every one, on every
-# backend that the unchanged self-check passed on in this run.
+# backend that the unchanged self-check passed on in this run, with the checks that the bug's "fails"
+# names (if it has any) among those that fail.
 #
 # PostgreSQL: with CASCABEL_PG_HOST, CASCABEL_PG_PORT, CASCABEL_PG_USER, CASCABEL_PG_DATABASE and
 # CASCABEL_PG_PASSWORD (or CASCABEL_PG_PASSWORD_FILE) set, as for db/postgres/check-with-rattle.sh,
@@ -202,7 +203,14 @@ PY
             cmp -s "$m/memory.failed" "$m/$b.failed" || { echo "FAIL: on $b other checks fail than on memory: $name" >&2; diff "$m/memory.failed" "$m/$b.failed" >&2; exit 1; }
             echo "  $b: $(wc -l < "$m/$b.failed") failing checks"
         done
-        sed 's/^: //; s/ : /: /; s/^/    /; 9,$d' "$m/memory.failed"
+        sed -i 's/^: //; s/ : /: /' "$m/memory.failed"
+        # The checks that the bug's "fails" names must be among them.
+        python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))[int(sys.argv[2])].get("fails", []), sep="\n")' "$here/planted-selfcheck.json" "$i" > "$m/must-fail"
+        while read -r want; do
+            [ -z "$want" ] || grep -qxF -- "$want" "$m/memory.failed" || { echo "FAIL: this check passes with the planted bug \"$name\": $want" >&2; exit 1; }
+            [ -z "$want" ] || echo "    as required, fails: $want"
+        done < "$m/must-fail"
+        sed 's/^/    /; 9,$d' "$m/memory.failed"
         more=$(($(wc -l < "$m/memory.failed") - 8))
         [ "$more" -le 0 ] || echo "    and $more more"
     done

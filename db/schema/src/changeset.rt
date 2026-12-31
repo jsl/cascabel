@@ -244,6 +244,7 @@ impl ValidRow {
 
     #[total]
     pub fn values(&self) -> &[Value]
+        ensures { result.now ≡ self.now.values }
     {
         &self.values
     }

@@ -15,7 +15,7 @@ use db_query::{describe, DbError};
 const DATABASE: &str = "cascabel_disposable";
 
 /// Each part of the suite has a schema of its own, `PREFIX_PART`.
-const PARTS: [&str; 5] = ["run", "refs", "same", "strict", "table"];
+const PARTS: [&str; 7] = ["run", "refs", "same", "strict", "table", "contacts", "expenses"];
 
 fn need(name: &str) -> Result<String, String> {
     setting(name).ok_or_else(|| format!("{} is not set", name))
