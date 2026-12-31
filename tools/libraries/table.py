@@ -104,22 +104,29 @@ def tested(status):
         refused = number(t.get(key))
         if refused is not None:
             break
-    checks = 0
+    checks = None
     for k, v in t.items():
+        if k == "selfcheck_binaries":
+            continue
         n = number(v)
         if n is None:
             continue
         if not re.search(r"broken|must_not|refused|planted|mutants|failed|mismatch|rows|lines|runs|restart|total|live_sink", k):
-            checks += n   # each counted run; a subset (reference lines, live cases) is not added again
+            checks = (checks or 0) + n   # each counted run; a subset (reference lines, live cases) is not added again
+
+    planted = t.get("planted_refused")
+    if type(planted) is int:
+        return checks, refused, planted
+
     planted = None
     for k in ("planted_bugs_refused", "mutants_refused", "planted_bugs_refused_by_verified_build"):
-        if isinstance(status.get(k), int):
+        if type(status.get(k)) is int:
             planted = status[k]
-        if isinstance(t.get(k), int):
+        if type(t.get(k)) is int:
             planted = t[k]
     pb = t.get("planted_bugs")
-    if isinstance(pb, dict):
-        planted = pb.get("refused", planted)
+    if isinstance(pb, dict) and type(pb.get("refused")) is int:
+        planted = pb["refused"]
     elif isinstance(pb, str):
         m = re.match(r"(\d+) of", pb)
         planted = int(m.group(1)) if m else planted
@@ -134,7 +141,9 @@ def main():
         status = json.load(open(os.path.join(ROOT, folder, "status.json")))
         crates = "; ".join("`%s` %s" % (t.split(":")[-1], short(v.get(t, "not in the run"))) for t in targets)
         checks, refused, planted = tested(status)
-        bits = ["%s checks" % format(checks, ",")]
+        bits = []
+        if checks is not None:
+            bits.append("%s checks" % format(checks, ","))
         if refused is not None:
             bits.append("%d must-not-compile refused" % refused)
         if planted is not None:
