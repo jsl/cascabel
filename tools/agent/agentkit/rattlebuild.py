@@ -65,16 +65,17 @@ class Builder:
 
     def step_crate(self, table: bt.Table, name: str) -> list:
         c = table.crates[name]
-        below = []
+        # build.sh handles the standard library. Every other crate gets both build --unproved defaults.
+        front = ["--lossy-casts", name, "--checks", name]
         for d in c.deps:
-            below += ["--interface", f"{self.crates_dir}/{d}.rti", "--codegen-interface", f"{self.crates_dir}/{d}.rtc"]
+            front += ["--interface", f"{self.crates_dir}/{d}.rti", "--codegen-interface", f"{self.crates_dir}/{d}.rtc"]
         common = ["--library-crates", LIBRARY_CRATES, "--crate-name", name]
         results = []
         steps = [
             ("interface", [self.rattle, "interface", *common, "--output", f"{self.crates_dir}/{name}.rti",
-                           "--codegen-output", f"{self.crates_dir}/{name}.rtc", *below, c.root]),
+                           "--codegen-output", f"{self.crates_dir}/{name}.rtc", *front, c.root]),
             ("bodies", [self.rattle, "bodies", *common, "--output", f"{self.crates_dir}/{name}.rtb",
-                        "--export-output", f"{self.crates_dir}/{name}.rtg", *below, c.root]),
+                        "--export-output", f"{self.crates_dir}/{name}.rtg", *front, c.root]),
         ]
         objects = [f"{self.crates_dir}/{d}.rtg" for d in bt.closure(table, c.deps)]
         steps.append(("object", [self.rattle, "object", *common, "--output", f"{self.crates_dir}/{name}.rts",

@@ -60,11 +60,14 @@ ALL_BINARIES="wasm_check wasm_run wasm_spec_self_check"
 crates=$out/crates
 # The interface, bodies and object steps for one crate (as Rattle's bazel/rules.bzl does).
 step_crate() {
-    local name=$1 d below=() objects=()
-    for d in ${DEPS[$name]}; do below+=(--interface "$crates/$d.rti" --codegen-interface "$crates/$d.rtc"); done
+    local name=$1 d objects=()
+    # Match build --unproved while reading source. The final build cannot add checks to a built crate.
+    local front=(--lossy-casts "$name")
+    [[ " $STD_NAMES " == *" $name "* ]] || front+=(--checks "$name")
+    for d in ${DEPS[$name]}; do front+=(--interface "$crates/$d.rti" --codegen-interface "$crates/$d.rtc"); done
     local common=(--library-crates "$LIBRARY_CRATES" --crate-name "$name")
-    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${below[@]}" "${ROOT[$name]}"
-    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${below[@]}" "${ROOT[$name]}"
+    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${front[@]}" "${ROOT[$name]}"
+    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${front[@]}" "${ROOT[$name]}"
     if [[ " $STD_NAMES " == *" $name "* ]]; then
         for d in ${CLOSURE[$name]}; do objects+=("$crates/$d.rtb"); done
         "$RATTLE" object "${common[@]}" -O3 --output "$crates/$name.rts" "$crates/$name.rtb" "${objects[@]}"
@@ -78,7 +81,7 @@ targets=("$@")
 [ ${#targets[@]} -gt 0 ] || read -r -a targets <<< "$ALL_BINARIES"
 for t in "${targets[@]}"; do binary_root "$t" > /dev/null || { echo "unknown binary $t (known: $ALL_BINARIES)" >&2; exit 2; }; done
 
-stamp="$(stat -L -c '%s %Y' "$RATTLE") $RATTLE $(find "$lib" -name '*.rt' -o -name '*.rs' | sort | xargs cat | cksum)"
+stamp="$(stat -L -c '%s %Y' "$RATTLE") $RATTLE --lossy-casts $(find "$lib" -name '*.rt' -o -name '*.rs' | sort | xargs cat | cksum)"
 if [ "$(cat "$crates/std.stamp" 2>/dev/null)" != "$stamp" ]; then
     echo "== standard library crates (once per compiler and library): $STD_NAMES"
     rm -f "$crates/std.stamp"

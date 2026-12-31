@@ -114,10 +114,11 @@ for name in "${tls_crates[@]}"; do
     echo "== crate $name"
     crate_list="$BELOW"
     [ "$name" = cascabel_tls_client ] && crate_list="$ALL_BELOW"
-    mapfile -t below < <(interfaces "$name" "$crate_list")
+    mapfile -t front < <(interfaces "$name" "$crate_list")
+    front+=(--lossy-casts "$name" --checks "$name")
     common=(--library-crates "$LIBRARY_CRATES" --crate-name "$name")
-    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${below[@]}" "${ROOT[$name]}"
-    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${below[@]}" "${ROOT[$name]}"
+    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${front[@]}" "${ROOT[$name]}"
+    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${front[@]}" "${ROOT[$name]}"
     exports=()
     for d in $crate_list; do [ "$d" = "$name" ] && break; exports+=("$crates/$d.rtg"); done
     "$RATTLE" object "${common[@]}" --output "$crates/$name.rts" "$crates/$name.rtb" "${exports[@]}"
@@ -148,7 +149,8 @@ for binary in "${targets[@]}"; do
         all_objects+=("$crates/$d.rts")
     done
     common=(--library-crates "$LIBRARY_CRATES" --crate-name "$binary")
-    "$RATTLE" bodies "${common[@]}" --output "$dir/$binary.rtb" --export-output "$dir/$binary.rtg" "${all_interfaces[@]}" "${ROOT[$binary]}"
+    "$RATTLE" bodies "${common[@]}" --lossy-casts "$binary" --checks "$binary" \
+        --output "$dir/$binary.rtb" --export-output "$dir/$binary.rtg" "${all_interfaces[@]}" "${ROOT[$binary]}"
     "$RATTLE" object "${common[@]}" --output "$dir/$binary.rts" "$dir/$binary.rtb" "${all_exports[@]}"
     # 4. The adapters for every import of every crate in the program, and `main`.
     "$RATTLE" imports "${common[@]}" --output "$dir/imports.o" "${all_objects[@]}" "$dir/$binary.rts"

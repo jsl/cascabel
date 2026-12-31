@@ -12,7 +12,8 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/run.XXXXXXXX")
 cd "$work"
-common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+library_crates=core,os,access,global,alloc,heap,std
+common=(--library-crates "$library_crates" --feature db_sqlite/sqlite)
 declare -A below=()
 objects=()
 compile() {
@@ -26,7 +27,9 @@ compile() {
     closure=$(tr ' ' '\n' <<< "$closure" | sort -u | tr '\n' ' ')
     below[$name]=$closure
     for d in $closure; do exports+=("$d.rtg"); done
-    local args=("${common[@]}" --crate-name "$name" "${interfaces[@]}")
+    # Match build --unproved when the compiler reads the source.
+    local args=("${common[@]}" --crate-name "$name" --lossy-casts "$name" "${interfaces[@]}")
+    [[ ",$library_crates," == *",$name,"* ]] || args+=(--checks "$name")
     "$compiler" interface "${args[@]}" --output "$name.rti" --codegen-output "$name.rtc" "$source"
     "$compiler" bodies "${args[@]}" --output "$name.rtb" --export-output "$name.rtg" "$source"
     "$compiler" object "${common[@]}" --crate-name "$name" --output "$name.rto" "$name.rtb" "${exports[@]}"
@@ -60,7 +63,7 @@ refuse() {
     local file=$1 want text dep
     want=$(sed -n 's|^// expect: *||p' "$here/broken/$file")
     [ -n "$want" ] || { echo "$file has no // expect: line" >&2; exit 1; }
-    local args=()
+    local args=(--lossy-casts wrong --checks wrong)
     for dep in "${deps[@]}"; do
         args+=(--interface "$dep.rti" --codegen-interface "$dep.rtc")
     done

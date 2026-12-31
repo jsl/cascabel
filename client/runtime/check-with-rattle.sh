@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The client_runtime lane's real-Rattle check (DESIGN-SERVER-CALLS.md §11). Unproved builds
-# only (`rattle build --unproved`: no Bazel, no proofs; the type checker, and so linearity,
-# still runs; plain-Rattle code has no run-time bounds checks). Every crate from source.
+# only. `rattle build --unproved` checks types and linearity without Bazel or proofs.
+# Every crate builds from source. Outside the standard library, Rattle checks bounds
+# at run time by default.
 #
 #   OUT=${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/features/client_runtime ./client/runtime/check-with-rattle.sh
 #

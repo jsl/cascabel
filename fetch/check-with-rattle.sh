@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds cascabel_fetch, cascabel_webhook and cascabel_fetch_shell with real Rattle, unproved
-# (`rattle build --unproved`: types and linearity only; contracts are not read, and plain
-# Rattle has no run-time bounds checks), runs the self-check (`fetch_check`, which also runs
+# (`rattle build --unproved` checks types and linearity and enables run-time bounds checks
+# in these crates by default), runs the self-check (`fetch_check`, which also runs
 # a local HTTP sink on 127.0.0.1), builds and runs the USAGE example, checks that every demo
 # in broken/ is refused with its expected error, and writes status.json from the results.
 #

@@ -35,8 +35,10 @@ marked=$(sed -n 's/^<!-- check: \(.*\) -->$/\1/p' "$page" | paste -sd' ')
 for name in $names; do
     [ -n "$(block "$name")" ] || { echo "check: no commands for '$name' in the page" >&2; exit 2; }
 done
-pin=$(sed -n 's/^ *commit = "\([0-9a-f]\{40\}\)".*/\1/p' "$root/MODULE.bazel")
-[[ -n $pin && $(block rattle) == *"$pin"* ]] || { echo "check: the page does not fetch the Rattle commit in MODULE.bazel" >&2; exit 2; }
+# The page builds Cascabel v0.2.2. Its Rattle pin can differ from the one on main.
+pin=3237c1496bb7566637d2bacf51c67d8c984d4e56
+grep -Eq "^git -C rattle fetch .* $pin$" <<< "$(block rattle)" || {
+    echo "check: the page does not fetch the Rattle commit for Cascabel v0.2.2" >&2; exit 2; }
 
 # The compiler step must end with these lines, and must not call chmod before them.
 compiler=rattle/rattle/build/rattle
@@ -74,6 +76,15 @@ for step in $names; do
     echo "== $step"
     echo "$commands" | sed 's/^/$ /'
     case $step in
+        rattle)
+            eval "$commands"
+            [[ $(git -C rattle rev-parse HEAD) == "$pin" ]] || {
+                echo "check: wrong Rattle checkout for Cascabel v0.2.2" >&2; exit 2; } ;;
+        cascabel)
+            eval "$commands"
+            release_pin=$(sed -n 's/^ *commit = "\([0-9a-f]\{40\}\)".*/\1/p' MODULE.bazel)
+            [[ $release_pin == "$pin" ]] || {
+                echo "check: the cloned Cascabel MODULE.bazel pins a different Rattle commit" >&2; exit 2; } ;;
         serve)
             port_free
             eval "$commands &"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds crate `client_wasm` and its test binaries with real Rattle, `rattle build --unproved`
-# (no Bazel, no proofs: types and linearity are checked, contracts only layout-checked; plain
-# Rattle code has NO run-time bounds or overflow checks in such a build, see
-# ../../RATTLE-FINDINGS.md). Every binary is one `rattle build` with every crate from source,
+# Builds `client_wasm` and its test binaries with `rattle build --unproved` without Bazel.
+# Rattle checks types, linearity and contract layout, and skips proofs.
+# By default, Rattle checks bounds and overflow at run time in client_wasm.
+# Every binary is one `rattle build` with every crate from source,
 # the shape the per-crate scripts of client/js use. The root build.sh is NOT edited by this
 # lane; the CRATES lines to add at merge are in README.md ("Merging").
 #

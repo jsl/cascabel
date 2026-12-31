@@ -42,18 +42,21 @@ if [ "${SQLITE:-1}" = 1 ]; then
     [ -f "$so" ] || { echo "missing $so (set LIBSQLITE3, or SQLITE=0)" >&2; exit 2; }
     ffi=$out/accounts-sqlite
     mkdir -p "$ffi"
-    common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+    library_crates=core,os,access,global,alloc,heap,std
+    common=(--library-crates "$library_crates" --feature db_sqlite/sqlite)
     declare -A below=()
     declare -A object=()
     order=()
     while read -r name rootfile deps; do
-        ifaces=(); closure=""
-        for d in $deps; do ifaces+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc"); closure+=" $d ${below[$d]}"; done
+        # Match build --unproved when reading source, before the link step.
+        front=(--lossy-casts "$name"); closure=""
+        [[ ,$library_crates, == *",$name,"* ]] || front+=(--checks "$name")
+        for d in $deps; do front+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc"); closure+=" $d ${below[$d]}"; done
         closure=$(tr ' ' '\n' <<< "$closure" | grep . | sort -u | tr '\n' ' ' || true)
         below[$name]=$closure
-        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${ifaces[@]}" "$rootfile"
-        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${ifaces[@]}" "$rootfile"
-        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${ifaces[@]}" "$rootfile"
+        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${front[@]}" "$rootfile"
+        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${front[@]}" "$rootfile"
+        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${front[@]}" "$rootfile"
         exports=(); for d in $closure; do exports+=("$ffi/$d.rtg"); done
         "$RATTLE" object "${common[@]}" --crate-name "$name" --output "$ffi/$name.rto" "$ffi/$name.rtb" "${exports[@]}"
         object[$name]=$ffi/$name.rto

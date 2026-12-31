@@ -780,13 +780,17 @@ fn check_codes(c: &mut Checks) {
 /// hangs like one to a host that does not answer.
 /// Both parts have to be kept.
 fn silent_server() -> (std::net::TcpListener, Vec<std::net::TcpStream>, bool) {
+    use std::os::fd::AsRawFd;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // The default backlog can exceed the process's file limit. Linux admits up to
+    // backlog + 1 connections, so a backlog of one needs at most three probes.
+    assert_eq!(std::os::linux::listen(listener.as_raw_fd() as u32, 1), 0);
     let address = listener.local_addr().unwrap();
     let mut held = Vec::new();
-    for _ in 0..5000 {
+    for _ in 0..3 {
         match std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_millis(200)) {
             Ok(s) => held.push(s),
-            Err(_) => return (listener, held, true),
+            Err(e) => return (listener, held, e.kind() == std::io::ErrorKind::TimedOut),
         }
     }
     (listener, held, false)

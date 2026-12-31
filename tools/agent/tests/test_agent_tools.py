@@ -166,6 +166,37 @@ class Tables(unittest.TestCase):
         self.assertEqual(bt.default_args(t.binaries["board"], ROOT), ["--self-check"])
         self.assertFalse(bt.is_selfcheck(t.binaries["json_bench"], ROOT))
 
+    def test_reused_crates_get_unproved_build_defaults(self):
+        """Record the source steps from build.sh (std and cascabel_core) and the agent (probe)."""
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            compiler, log = os.path.join(d, "rattle"), os.path.join(d, "commands")
+            with open(compiler, "w") as fh:
+                fh.write(f"#!{sys.executable}\nimport json, sys\n"
+                         f"with open({log!r}, 'a') as out: print(json.dumps(sys.argv[1:]), file=out)\n")
+            os.chmod(compiler, 0o755)
+            src = os.path.join(d, "lib.rt")
+            open(src, "w").close()
+            table = bt.Table({"probe": bt.Crate("probe", src, [])}, {}, d)
+            with mock.patch.dict(os.environ, RATTLE=compiler, RATTLE_LIBRARY=d, RATTLE_FLAGS="", REUSE="1", WITH_TLS="0"):
+                b = rb.Builder(ROOT, d, CHECKOUT)
+                std = b.ensure_std()
+                self.assertEqual(std["exit"], 0, std["output"])
+                for step in b.step_crate(table, "probe"):
+                    self.assertEqual(step["exit"], 0, step["output"])
+            with open(log) as fh:
+                calls = [json.loads(line) for line in fh]
+        seen = []
+        for args in calls:
+            if args[0] not in ("interface", "bodies"):
+                continue
+            name = args[args.index("--crate-name") + 1]
+            seen.append((args[0], name))
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--lossy-casts"], [name], args)
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--checks"],
+                             [] if name in bt.STD else [name], args)
+        self.assertCountEqual(seen, [(step, name) for name in [*bt.STD, "cascabel_core", "probe"]
+                                     for step in ("interface", "bodies")])
+
     def test_crates_txt(self):
         d = os.path.join(TMP, "cratestxt")
         shutil.rmtree(d, ignore_errors=True)
@@ -3048,6 +3079,18 @@ class EndToEnd(unittest.TestCase):
         for f in os.listdir(ROOT):
             if f in (".git", "build") or f.startswith("bazel-") or f == "MODULE.bazel.lock":
                 continue
+            if f == "tools":
+                # The verifier resolves tools/evidence/check.py to find the module root.
+                # A symlink there would run Bazel in ROOT, which has no scratch e2e crate.
+                for tool in os.listdir(os.path.join(ROOT, f)):
+                    source = os.path.join(ROOT, f, tool)
+                    dest = os.path.join(mod, f, tool)
+                    if tool == "evidence":
+                        shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
+                    else:
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        os.symlink(source, dest)
+                continue
             os.symlink(os.path.join(ROOT, f), os.path.join(mod, f))
         self.assertEqual(new.main(["crate", "e2e", "--root", mod]), 0)
         env = dict(os.environ, CASCABEL_AGENT_OUT=os.path.join(SCRATCH_ROOT, "e2e-out"))
@@ -3058,7 +3101,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rep["proof"][0]["verdict"], "proved")
         planted = next(s for s in rep["steps"] if s["name"] == "planted")
         self.assertEqual([x["status"] for x in planted["results"]], ["refused"] * 3)
-        st = json.load(open(os.path.join(mod, "e2e", "status.json")))
+        with open(os.path.join(mod, "e2e", "status.json")) as status_file:
+            st = json.load(status_file)
         self.assertEqual(st["verdict"], "proved")
         self.assertEqual(len(st["proved"]), 5)
         subprocess.run([hp.bazel(), "shutdown"], cwd=mod, capture_output=True)

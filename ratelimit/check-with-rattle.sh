@@ -12,8 +12,8 @@
 #   OUT=/some/scratch/dir ./check-with-rattle.sh
 #
 # RATTLE (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle), RATTLE_LIBRARY, RATTLE_FLAGS as in
-# ../build.sh. In an unproved build contracts are not read and plain Rattle has no run-time
-# bounds checks: only step 3 is evidence for the contracts.
+# ../build.sh. By default, Rattle checks bounds at run time in cascabel_ratelimit.
+# Only step 3 checks the contracts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)

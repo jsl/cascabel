@@ -38,10 +38,10 @@ LIBRARY_CRATES=core,os,access,heap,global,alloc,std
 # The two crates of this library: NAME ROOT DEPS... (also listed in crates.txt).
 step() {
     local name=$1 rootfile=$2; shift 2
-    local below=() objects=() d closure
-    for d in "$@"; do below+=(--interface "$crates/$d.rti" --codegen-interface "$crates/$d.rtc"); done
-    "$RATTLE" interface --library-crates "$LIBRARY_CRATES" --crate-name "$name" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${below[@]}" "$rootfile"
-    "$RATTLE" bodies --library-crates "$LIBRARY_CRATES" --crate-name "$name" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${below[@]}" "$rootfile"
+    local front=(--lossy-casts "$name" --checks "$name") objects=() d closure
+    for d in "$@"; do front+=(--interface "$crates/$d.rti" --codegen-interface "$crates/$d.rtc"); done
+    "$RATTLE" interface --library-crates "$LIBRARY_CRATES" --crate-name "$name" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${front[@]}" "$rootfile"
+    "$RATTLE" bodies --library-crates "$LIBRARY_CRATES" --crate-name "$name" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${front[@]}" "$rootfile"
     closure=" $* "
     for d in core os access heap global alloc std; do objects+=("$crates/$d.rtg"); done
     for d in cascabel_json cascabel_authz cascabel_observe db_schema db_query db_runtime cascabel_jobs; do
@@ -128,17 +128,19 @@ if [ "${SQLITE:-1}" = 1 ]; then
     [ -f "$so" ] || { echo "missing $so (set LIBSQLITE3, or SQLITE=0)" >&2; exit 2; }
     ffi=$out/jobs/ffi
     mkdir -p "$ffi"
-    common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+    sqlite_library_crates=core,os,access,global,alloc,heap,std
+    common=(--library-crates "$sqlite_library_crates" --feature db_sqlite/sqlite)
     declare -A below=()
     objects=()
     while read -r name rootfile deps; do
-        ifaces=(); closure=""
-        for d in $deps; do ifaces+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc"); closure+=" $d ${below[$d]}"; done
+        front=(--lossy-casts "$name"); closure=""
+        [[ ",$sqlite_library_crates," == *",$name,"* ]] || front+=(--checks "$name")
+        for d in $deps; do front+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc"); closure+=" $d ${below[$d]}"; done
         closure=$(tr ' ' '\n' <<< "$closure" | grep . | sort -u | tr '\n' ' ' || true)
         below[$name]=$closure
-        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${ifaces[@]}" "$rootfile"
-        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${ifaces[@]}" "$rootfile"
-        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${ifaces[@]}" "$rootfile"
+        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${front[@]}" "$rootfile"
+        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${front[@]}" "$rootfile"
+        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${front[@]}" "$rootfile"
         exports=(); for d in $closure; do exports+=("$ffi/$d.rtg"); done
         "$RATTLE" object "${common[@]}" --crate-name "$name" --output "$ffi/$name.rto" "$ffi/$name.rtb" "${exports[@]}"
         objects+=("$ffi/$name.rto")

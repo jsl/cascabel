@@ -26,8 +26,7 @@
 #
 # RATTLE (default build/rattle, else build/stage2/rattle), RATTLE_LIBRARY and
 # RATTLE_FLAGS (e.g. "--threads 8" or -O3) override the defaults.
-# Note: plain-Rattle code (src/lib.rt) built unproved has NO run-time bounds or
-# overflow checks (see ../RATTLE-COMPILE.md).
+# By default, Rattle checks bounds and overflow at run time in client_js.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
