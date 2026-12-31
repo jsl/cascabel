@@ -299,7 +299,8 @@ distinctive part of it, the part that names the guarantee, never a file path or 
   names filled in. They are kept small and are checked end to end (tests, samples), but a
   generator that adds one declaration (an entity, a route) to an existing app does not exist.
 - **The verified build needs a Bazel module** above the folder (`MODULE.bazel` and
-  `verify.sh`); a scratch module of symlinks to the checkout works (the end-to-end test does
+  `verify.sh`): without one, `check` fails for a folder with `rattle_*` rules, unless `--fast` is
+  given or `--only` keeps none of them. A scratch module of symlinks to the checkout works (the end-to-end test does
   this; there a `#! link` or `#! fixture` script is refused when a link leads it out of both the module and
   the checked folder, as in `tls/client`). Planted bugs are built in a copy under `MODULE/build/agent-planted/`, removed after.
 - **Not covered**: `live-with-rattle.sh` (servers and browsers), Node checks, the rustc
