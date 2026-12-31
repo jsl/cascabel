@@ -73,6 +73,11 @@ source revision. They do not include this hash. The check identifies the
 bytes before the build. It assumes the compiler stays unchanged during
 the build and trusts how it was built.
 
+After the build and each query, the evidence tools check that Bazel's
+`external/rattle+` points to that same checkout. Use one Bazel output base
+throughout the run. A `BAZEL` wrapper must preserve the Rattle override.
+Avoid concurrent builds that change the module in that output base.
+
 ## Local release check
 
 Run from the Cascabel root with the same pinned checkout as above.

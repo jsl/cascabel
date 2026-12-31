@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import release
 import test_verify
@@ -53,8 +53,8 @@ class VerdictTests(unittest.TestCase):
             outputs = [executable.resolve(), (Path(directory) / inventory).resolve()]
 
             def collect(target="//sub-dir/pkg:app", reported=outputs):
-                with patch.object(release.check, "output", side_effect=[inventory + "\n" + path, directory]):
-                    return release.foreign_verdict("bazel", "", target, reported)
+                query = Mock(side_effect=[inventory + "\n" + path, directory])
+                return release.foreign_verdict(query, target, reported)
 
             self.assertEqual(collect(), {"sha256": hashlib.sha256(data).hexdigest(),
                                          "symbols": ["ffi::read", "ffi::write"]})
@@ -80,9 +80,9 @@ class VerdictTests(unittest.TestCase):
         for files in ([inventory], [inventory, app, other], [inventory, app, inventory],
                       [inventory, other], [other, other + ".verdict.axioms"],
                       [parent, parent + ".verdict.axioms"]):
-            with self.subTest(files=files), patch.object(release.check, "output", return_value="\n".join(files)), \
-                    self.assertRaisesRegex(ValueError, "missing (unique|matching) verdict"):
-                release.foreign_verdict("bazel", "", "//pkg:app", [])
+            query = Mock(return_value="\n".join(files))
+            with self.subTest(files=files), self.assertRaisesRegex(ValueError, "missing (unique|matching) verdict"):
+                release.foreign_verdict(query, "//pkg:app", [])
 
     def test_collect_checks_the_entire_conditional_executable(self):
         target = "//pkg:app"
@@ -105,8 +105,8 @@ class VerdictTests(unittest.TestCase):
         files = f"{app.relative_to(root)}\n{inventory.relative_to(root)}"
 
         def collect():
-            with patch.object(release.check, "build", return_value=("bazel", "", "rev", [app, inventory])), \
-                    patch.object(release.check, "output", side_effect=[xml, json.dumps(graph), files, str(root)]):
+            query = Mock(side_effect=[xml, json.dumps(graph), files, str(root)])
+            with patch.object(release.check, "build", return_value=(query, "rev", [app, inventory])):
                 return release.collect(target)
 
         self.assertEqual(collect()["foreign_verdict"],
@@ -137,9 +137,8 @@ class ReleaseTests(unittest.TestCase):
             release.inventory("//a:a", xml, data)
 
     def test_missing_binary_artifact_is_unavailable(self):
-        with patch.object(release.check, "output", return_value="bazel-out/bin/example"):
-            with self.assertRaisesRegex(ValueError, "assumptions"):
-                release.foreign_verdict("bazel", "", "//a:a", [])
+        with self.assertRaisesRegex(ValueError, "assumptions"):
+            release.foreign_verdict(Mock(return_value="bazel-out/bin/example"), "//a:a", [])
 
     def test_tls_baseline_requires_the_complete_reviewed_inventory(self):
         target = "//tls/verdict:tls_verdict"

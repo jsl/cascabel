@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import check
 import metadata
+import release
 
 
 def rules():
@@ -47,7 +48,23 @@ class BuildTests(unittest.TestCase):
                     ("rev-parse", "--show-prefix"): "rattle/",
                     ("status", "--porcelain"): ""}
 
-        def output(command, operation, option, *args, cwd):
+        self.module = root / "external/rattle+"
+        self.module.parent.mkdir()
+        self.module.symlink_to(self.checkout)
+        self.base = str(root.resolve())
+        self.switch = None
+        self.enterContext(patch.dict(os.environ, BAZEL="bazel"))
+
+        def output(command, operation, option, *args, cwd=None):
+            if command == "bazel":
+                self.assertEqual(option, f"--override_module=rattle={self.checkout}")
+                if operation == "info":
+                    self.assertEqual(args, ("output_base",))
+                    return self.base
+                if operation == self.switch:
+                    self.module.unlink()
+                    self.module.symlink_to(root)
+                return {"query": rules(), "aquery": json.dumps(graph()), "cquery": "unused"}[operation]
             self.assertEqual((command, cwd), ("git", self.checkout))
             return self.git[operation, option]
 
@@ -91,13 +108,41 @@ class BuildTests(unittest.TestCase):
                     patch.object(check.subprocess, "run", return_value=done) as run:
                 if accepted:
                     override = f"--override_module=rattle={self.checkout}"
-                    self.assertEqual(check.build("//a:a")[1:], (override, self.pin, [(directory / "a/a").resolve()]))
+                    self.assertEqual(check.build("//a:a")[1:], (self.pin, [(directory / "a/a").resolve()]))
                     args = run.call_args.args[0]
                     self.assertIn("--build", args)
                     self.assertEqual([a for a in args if a.startswith("--override_module=rattle=")], [override])
                 else:
                     with self.assertRaisesRegex(ValueError, "without building"):
                         check.build("//a:a")
+
+    def test_build_requires_the_module_under_an_absolute_output_base(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        with patch.object(check.subprocess, "check_output", return_value=self.version), \
+                patch.object(check.subprocess, "run", return_value=done):
+            self.module.unlink()
+            with self.assertRaises(FileNotFoundError):
+                check.build("//a:a")
+            self.module.mkdir()
+            with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                check.build("//a:a")
+            self.base = "."
+            with self.assertRaisesRegex(ValueError, "absolute Bazel output base"):
+                check.build("//a:a")
+
+    def test_a_wrapper_cannot_switch_modules_after_a_successful_build(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        for collect, command in [(check.collect, "aquery"), (release.collect, "query"),
+                                 (release.collect, "aquery"), (release.collect_executable, "cquery")]:
+            self.switch = command
+            self.module.unlink()
+            self.module.symlink_to(self.checkout)
+            with self.subTest(collect=collect, command=command), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version), \
+                    patch.object(check.subprocess, "run", return_value=done), \
+                    patch.object(release, "inventory", return_value={"proof_targets": {"//a:a": {"kind": "_binary"}}}):
+                with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                    collect("//a:a")
 
     def test_check_rejects_target_output_from_a_failed_build(self):
         done = subprocess.CompletedProcess([], 1, "", "Target //a:a up-to-date:\n  bazel-bin/a/a\n")

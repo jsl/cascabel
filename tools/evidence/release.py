@@ -80,8 +80,8 @@ def inventory(target, xml, graph):
     }
 
 
-def foreign_verdict(bazel, override, target, outputs):
-    files = check.output(bazel, "cquery", override, "--output=files", target).splitlines()
+def foreign_verdict(query, target, outputs):
+    files = query("cquery", "--output=files", target).splitlines()
     suffix = ".verdict.axioms"
     paths = [p for p in files if p.endswith(suffix)]
     if len(paths) != 1:
@@ -96,7 +96,7 @@ def foreign_verdict(bazel, override, target, outputs):
             or parts[2:] != ["bin", *package.split("/"), name]
             or any(part in ("", ".", "..") for part in parts)):
         raise ValueError(f"{target} missing matching verdict executable")
-    root = Path(check.output(bazel, "info", override, "execution_root"))
+    root = Path(query("info", "execution_root"))
     # A wrapper can select a different configuration for build than for cquery.
     if sorted(outputs) != sorted((root / path).resolve() for path in files):
         raise ValueError(f"{target} conditional verdict files differ between build and cquery")
@@ -112,17 +112,17 @@ def foreign_verdict(bazel, override, target, outputs):
 
 
 def _collect(target):
-    bazel, override, revision, outputs = check.build(target)
+    query, revision, outputs = check.build(target)
     scope = f'filter("^(//|@@?rattle.*//library/)", kind("{RULES}", deps({target})))'
-    xml = check.output(bazel, "query", override, "--output=xml", "--xml:default_values", scope)
+    xml = query("query", "--output=xml", "--xml:default_values", scope)
     actions = f'mnemonic("Rattle.*", deps({target}))'
-    graph = json.loads(check.output(bazel, "aquery", override, "--output=jsonproto", actions))
+    graph = json.loads(query("aquery", "--output=jsonproto", actions))
     result = inventory(target, xml, graph)
     result["contract_locks"] = check.locks_for(result["proof_targets"])
     if result["proof_targets"][target]["kind"] == "_conditional_binary":
-        result["foreign_verdict"] = foreign_verdict(bazel, override, target, outputs)
+        result["foreign_verdict"] = foreign_verdict(query, target, outputs)
     result["rattle"] = revision
-    return result, bazel, override, outputs
+    return result, query, outputs
 
 
 def collect(target):
@@ -131,13 +131,13 @@ def collect(target):
 
 def collect_executable(target):
     """Return the inventory and the strict executable to run from this build."""
-    result, bazel, override, outputs = _collect(target)
-    files = check.output(bazel, "cquery", override, "--output=files", target).splitlines()
+    result, query, outputs = _collect(target)
+    files = query("cquery", "--output=files", target).splitlines()
     suffix = "/" + target[2:].replace(":", "/")
     if (result["proof_targets"][target]["kind"] != "_binary" or len(files) != 1
             or not files[0].endswith(suffix) or ".." in Path(files[0]).parts):
         raise ValueError(f"{target} expected a single application executable")
-    root = Path(check.output(bazel, "info", override, "execution_root"))
+    root = Path(query("info", "execution_root"))
     binary = (root / files[0]).resolve()
     if outputs != [binary]:
         raise ValueError(f"{target} executable differs between build and cquery")

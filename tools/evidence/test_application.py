@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import application
 import check
@@ -108,13 +108,12 @@ class ExecutableTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.build = self.enterContext(patch.object(check, "build"))
-        self.query = self.enterContext(patch.object(check, "output"))
         self.inventory = self.enterContext(patch.object(release, "inventory"))
         self.enterContext(patch.object(check, "locks_for", return_value={}))
 
     def collect(self, target, outputs, files, kind="_binary"):
-        self.build.return_value = "bazel", "override", "pin", outputs
-        self.query.side_effect = ["xml", "{}", "\n".join(files), str(self.root)]
+        query = Mock(side_effect=["xml", "{}", "\n".join(files), str(self.root)])
+        self.build.return_value = query, "pin", outputs
         self.inventory.return_value = {"target": target, "proof_targets": {target: {"kind": kind}}}
         return release.collect_executable(target)
 

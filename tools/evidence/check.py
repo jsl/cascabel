@@ -169,6 +169,7 @@ def checked_checkout(checkout):
 
 
 def build(target):
+    """Build once and bind all subsequent Bazel queries to the same Rattle checkout."""
     if not re.fullmatch(r"//[a-zA-Z0-9_./-]+:[a-zA-Z0-9_-]+", target):
         raise ValueError("expected a single label //package:name")
     checkout = Path(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle"))).resolve()
@@ -176,6 +177,20 @@ def build(target):
     check_release_compiler(checkout / "build/rattle", revision)
     bazel = os.environ.get("BAZEL", "bazel")
     override = f"--override_module=rattle={checkout}"
+    base = Path(output(bazel, "info", override, "output_base"))
+    if not base.is_absolute():
+        raise ValueError("expected an absolute Bazel output base")
+    module = base / "external/rattle+"
+
+    def same_checkout():
+        if not module.samefile(checkout):
+            raise ValueError(f"Bazel selected a different Rattle module than {checkout} (see {module})")
+
+    def query(command, *args):
+        result = output(bazel, command, override, *args)
+        same_checkout()
+        return result
+
     # A bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.
     done = subprocess.run([bazel, "build", override, "--color=no", "--curses=no",
                            "--build", "--build_tag_filters=", "--nobuild_tests_only",
@@ -193,13 +208,14 @@ def build(target):
             break
         # Save the destination now, before another Bazel command can update bazel-bin.
         outputs.append((ROOT / line[2:]).resolve())
-    return bazel, override, revision, outputs
+    same_checkout()
+    return query, revision, outputs
 
 
 def collect(target):
-    bazel, override, revision, _ = build(target)
-    query = f'mnemonic("Rattle.*", deps({target}))'
-    graph = json.loads(output(bazel, "aquery", override, "--output=jsonproto", query))
+    query, revision, _ = build(target)
+    actions = f'mnemonic("Rattle.*", deps({target}))'
+    graph = json.loads(query("aquery", "--output=jsonproto", actions))
     result = inventory(graph, target)
     return dict(result, target=target, rattle=revision, contract_locks=locks_for(result["libraries"]))
 
