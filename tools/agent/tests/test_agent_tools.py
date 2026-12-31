@@ -2318,8 +2318,9 @@ class CheckRun(unittest.TestCase):
         shutil.copytree(os.path.join(mod, "foreign"), place)
 
     @contextlib.contextmanager
-    def standins(self, mod, during=lambda n, copy: None, build=lambda: None, axioms=()):
-        """DURING(n, copy) runs in the build number n of a copy, BUILD() in the unproved build that comes first."""
+    def standins(self, mod, during=lambda n, copy: None, axioms=(), out="out", **steps):
+        """DURING(n, copy) runs in the build number n of a copy; build=, verify= and contracts= in the step of that name.
+        OUT is the output folder, from the checkout."""
         self.builds = []   # the names in the copy, for each build
 
         def bazel(argv, cwd, **_):
@@ -2335,17 +2336,26 @@ class CheckRun(unittest.TestCase):
             return {"exit": int(bad), "output": text.replace("{target}", target).replace("{pkg}", pkg), "seconds": 0}
 
         def unproved(s, *_, **__):
-            build()
+            steps.get("build", int)()
             s.update(status="passed", summary="ok")
             return {"status": "passed", "crates": [], "own_crates": [], "binaries": [], "own_binaries": [], "commands": [],
                     "diagnostics": [], "table": bt.Table({}, {}, "")}
 
-        def verified(s, *_):
+        def verified(s, *args):
+            steps.get("verify", int)()
+            if args[-1] or not self.read(mod, "c/BUILD.bazel"):   # the real function finds no target
+                return run_verified(s, *args)
             s.update(status="passed", summary="1 of 1 targets proved", crates=[
                 {"crate": "c", "target": "//c:c", "verdict": "proved", "failed_step": None, "blocked_by": [], "axioms": list(axioms),
                  "unproved_modules": [], "open_goals": {}, "log": ""}])
+
+        def contracts(*args):
+            steps.get("contracts", int)()
+            run_contracts(*args)
+        run_verified, run_contracts = ak_check.run_verified, ak_check.run_contracts
         with mock.patch.object(rb, "run", bazel), mock.patch.object(ak_check, "run_build", unproved), \
-                mock.patch.object(ak_check, "run_verified", verified), mock.patch.dict(os.environ, CASCABEL_AGENT_OUT=os.path.join(mod, "out")):
+                mock.patch.object(ak_check, "run_verified", verified), mock.patch.object(ak_check, "run_contracts", contracts), \
+                mock.patch.dict(os.environ, CASCABEL_AGENT_OUT=os.path.join(mod, out)):
             yield
 
     def check(self, mod, *args, crate="c", **standins):
@@ -2596,6 +2606,92 @@ class PlantedCopy(CheckRun):
             acts = [{"action": "fix-selfcheck"}, {"action": advice}]   # a step that failed earlier is still named first
             ak_check.add_blocking(acts, "tool-error", "")
             self.assertEqual([a["action"] for a in acts], ["fix-selfcheck", "tool-error", advice])
+
+
+class NothingChecked(CheckRun):
+    """What was asked for and did not happen is no pass."""
+
+    def test_a_total_of_0_checks_fails(self):
+        out = os.path.join(self.crate(), "out")
+        for text, passed, failures in (("0 checks, 0 failed", False, ["it says that it made 0 checks, exit 0"]), ("x: 0 passed, 0 failed", False, ["it says that it made 0 checks, exit 0"]),
+                                       ("3 checks, 0 failed", True, []), ("0 checks, 0 failed; 3 checks, 0 failed", True, []), ("all passed", True, []), ("", True, [])):
+            with self.subTest(text):
+                self.write(out, {"agent-logs/x": "", "t_check": f"#!/bin/sh\necho '{text}'\n"})
+                os.chmod(os.path.join(out, "t_check"), 0o755)
+                s = ak_check.step("selfcheck")
+                ak_check.run_selfchecks(s, out, out, bt.Table({}, {"t_check": bt.Binary("t_check", os.path.join(out, "t.rs"), [])}, ""), ["t_check"])
+                self.assertEqual((s["status"], s["results"][0]["passed"], s["results"][0]["failures"]), ("passed" if passed else "failed", passed, failures))
+
+    def test_planted_bugs_that_were_asked_for_and_not_built_fail(self):
+        for bugs, args, why in ((self.BUGS, ["--fast"], "skipped by --fast"), (None, [], "no planted.json"),
+                                (self.BUGS, ["--only", "c_check"], "--only chooses no Bazel target of this folder")):
+            with self.subTest(why):
+                code, report, planted = self.check(self.crate(bugs), "--planted", *args, axioms=["a"])
+                self.assertEqual((code, planted["status"], report["gate"]["passed"], report["gate"]["failed_steps"]), (1, "skipped", False, ["planted"]))
+                self.assertEqual(report["next_actions"][0]["action"], "step-fails")   # before review-trust
+                self.assertIn(why, report["next_actions"][0]["text"])
+                code, report, _ = self.check(self.crate(bugs), *args)
+                self.assertEqual((code, report["gate"]["passed"], report["gate"]["failed_steps"]), (0, True, []))
+        code, report, _ = self.check(self.crate(files={"c/BUILD.bazel": ""}), "--planted")   # nothing to prove, but not for --only
+        self.assertEqual((code, report["next_actions"][0]["text"]), (1, "--planted was asked for, but no planted bug was built: "
+                                                                        "skipped: the unmutated crate must pass its verified build first"))
+        for bugs, args in ((self.BUGS, ["--fast", "--only", "c"]), (None, ["--only", "c"])):   # --only is given, but is not the reason
+            code, report, _ = self.check(self.crate(bugs), "--planted", *args)
+            self.assertEqual(code, 1)
+            self.assertIn("no planted bug was built", str(report["next_actions"]))
+            self.assertNotIn("--only chooses", str(report["next_actions"]))
+        code, doc = self.cascabel(self.crate(None), "--planted", axioms=["a"])
+        self.assertEqual((code, doc["ok"], doc["code"]), (1, False, "step-fails"))
+
+    def test_a_source_that_changes_during_the_run(self):
+        """Edited, new or gone, in a step before the planted one, which reads the sources later, or in the last step: what was
+        proved is not what is there now. There is no report, and `cascabel` says why."""
+        path = "dep/src/lib.rt"
+        changes = {path: lambda mod: self.write(mod, {path: "other\n"}), "dep/src/new.antt": lambda mod: self.write(mod, {"dep/src/new.antt": ""}),
+                   "dep/BUILD.bazel": lambda mod: os.unlink(os.path.join(mod, "dep/BUILD.bazel")),
+                   "outer/x.c": lambda mod: self.write(mod, {"outer/x.c": "other\n"})}   # beside the output folder out/, not in it
+        for step, args in (("build", ["--planted"]), ("build", ["--write-status"]), ("build", ["--fast", "--write-status"]), ("verify", ["--planted"]),
+                           ("verify", ["--write-status"]), ("contracts", ["--planted"]), ("contracts", ["--write-status"])):
+            for name, change in changes.items():
+                with self.subTest(step=step, args=args, name=name):
+                    mod, out, err = self.crate(files={"dep/BUILD.bazel": "", "outer/x.c": ""}), io.StringIO(), io.StringIO()
+                    with self.standins(mod, **{step: lambda: change(mod)}), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = ak_check.main([os.path.join(mod, "c"), "--out", os.path.join(mod, "old.json"), *args])
+                    self.assertEqual((code, out.getvalue(), self.read(mod, "old.json"), self.read(mod, "c/status.json")), (2, "", "", "old status"))
+                    self.assertIn(f"a source changed during this run, so its results count for nothing: '{name}'", err.getvalue())
+        mod = self.crate()
+        code, doc = self.cascabel(mod, "--write-status", build=lambda: self.write(mod, {"dep/src/lib.rt": "other\n"}))
+        self.assertEqual((code, doc["ok"], doc["code"], self.read(mod, "c/status.json")), (2, False, "check-error", "old status"))
+        self.assertIn("'dep/src/lib.rt'", doc["message"])
+
+    def test_an_output_folder_that_holds_the_checkout(self):
+        """The parent of the checkout, or the checkout itself: a source that changes is still seen, and a run that nobody
+        disturbs still passes, also if it writes the source of a demo into its logs."""
+        for out in ("..", "."):
+            with self.subTest(out):
+                mod = self.crate()
+                top = os.path.join(mod, "top")   # the checkout, so that its parent is ours
+                shutil.copytree(mod, top, ignore=shutil.ignore_patterns("top"))
+                log = os.path.normpath(os.path.join(out, "agent-logs/broken-x.rt"))
+                self.assertEqual(self.check(top, "--planted", "--write-status", out=out, build=lambda: self.write(top, {log: "demo\n"}))[0], 0)
+                self.write(top, {"c/status.json": "old status"})
+                with self.assertRaises(json.JSONDecodeError):   # no report
+                    self.check(top, "--write-status", out=out, verify=lambda: self.write(top, {"dep/src/lib.rt": "other\n"}))
+                self.assertIn("a source changed during this run, so its results count for nothing: 'dep/src/lib.rt'", self.stderr)
+                self.assertEqual(self.read(top, "c/status.json"), "old status")
+
+    def test_what_is_no_change_of_a_source(self):
+        """A run that writes nothing down goes on as before, and what a run makes in its output folder is its own."""
+        mod = self.crate()
+        self.assertEqual(self.check(mod, build=lambda: self.write(mod, {"dep/src/lib.rt": "other\n"}))[0], 0)
+        mod = self.crate()
+        self.assertEqual(self.check(mod, "--planted", "--write-status", build=lambda: self.write(mod, {"out/made.rs": "", "c/README.md": ""}))[0], 0)
+        mod = self.crate()   # also if the checkout is named through a link
+        os.rename(mod, mod + "-real")
+        os.symlink(mod + "-real", mod)
+        self.addCleanup(shutil.rmtree, mod + "-real", True)
+        self.addCleanup(os.unlink, mod)
+        self.assertEqual(self.check(mod, "--planted", "--write-status", build=lambda: self.write(mod, {"out/made.rs": ""}))[0], 0)
 
 
 @unittest.skipUnless(os.environ.get("AGENTKIT_E2E") == "1", "set AGENTKIT_E2E=1 for the end-to-end verified-build test")
