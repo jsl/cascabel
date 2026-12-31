@@ -194,6 +194,38 @@ fn suite<B: Backend>(backend: B) {
     check_state(&db, &bob, second, 1, 0);
 }
 
+fn repeated_owned<B: Backend>(raw: &mut Db<B>) {
+    let card = || table("card", 1);
+    let ownerless = || Table { owner: None, ..card() };
+    let mut repeat = |first, second| ScopedDb::strict(raw.split(), policy())
+        .owned(first)
+        .owned(second)
+        .global("country")
+        .system("sys")
+        .finish();
+    assert!(repeat(card(), card()).is_ok());
+    assert!(repeat(ownerless(), ownerless()).is_ok());
+
+    let binding = "strict command: card declared twice with different owner, resource or actions";
+    let class = "strict command: card classified twice with conflicting kinds";
+    for changed_first in [false, true] {
+        for (field, changed, expected) in [
+            ("account", Table { account: "lane", ..card() }, class),
+            ("owner presence", ownerless(), binding),
+            ("owner column", Table { owner: Some("lane"), ..card() }, binding),
+            ("resource", table("card", 2), binding),
+            ("read", Table { read: 2, ..card() }, binding),
+            ("create", Table { create: 3, ..card() }, binding),
+            ("update", Table { update: 4, ..card() }, binding),
+            ("delete", Table { delete: 1, ..card() }, binding),
+        ] {
+            let result = if changed_first { repeat(changed, card()) } else { repeat(card(), changed) };
+            assert!(matches!(result, Err(e) if e == expected),
+                    "expected {} conflict, changed first = {}", field, changed_first);
+        }
+    }
+}
+
 fn strict_suite<B: Backend>(backend: B) {
     let country = EntityDef {
         name: "country".to_string(),
@@ -216,6 +248,8 @@ fn strict_suite<B: Backend>(backend: B) {
     let schema = Schema::new(vec![card, country, sys]).ok().unwrap();
     let mut raw = Db::open(backend, schema, Vec::new(), default_config()).ok().unwrap();
     assert!(raw.migrate(MigratePolicy::Safe).is_ok());
+
+    repeated_owned(&mut raw);
 
     // Unclassified refused
     assert!(ScopedDb::strict(raw.split(), policy())

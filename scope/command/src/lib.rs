@@ -29,6 +29,16 @@ struct Bound {
     owner: Option<usize>,
 }
 
+// The entity selects the slot and assign_class checks the account column.
+fn same_policy_binding(a: &Bound, b: &Bound) -> bool {
+    a.owner == b.owner
+        && a.table.resource == b.table.resource
+        && a.table.read == b.table.read
+        && a.table.create == b.table.create
+        && a.table.update == b.table.update
+        && a.table.delete == b.table.delete
+}
+
 struct Rules {
     policy: Policy,
     tables: Vec<Option<Bound>>,
@@ -135,6 +145,7 @@ pub struct StrictScopedDb<B: Backend> {
 }
 
 impl<B: Backend> StrictScopedDb<B> {
+    /// Repeated declarations must agree on both columns, the resource and every action.
     pub fn owned(mut self, table: Table) -> Self {
         let idx = match self.db.schema().find(table.entity) {
             Some(i) => i,
@@ -159,7 +170,13 @@ impl<B: Backend> StrictScopedDb<B> {
                     self.issues.push(format!("strict command: {} classified twice with conflicting kinds", name));
                 }
                 self.slots[idx] = next;
-                if self.tables[idx].is_none() {
+                if let Some(previous) = &self.tables[idx] {
+                    if !matches!(next, ClassSlot::Conflict) && !same_policy_binding(previous, &b) {
+                        self.issues.push(format!(
+                            "strict command: {} declared twice with different owner, resource or actions", name
+                        ));
+                    }
+                } else {
                     self.tables[idx] = Some(b);
                 }
             }
