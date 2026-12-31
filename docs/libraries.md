@@ -18,8 +18,9 @@ The planted bugs are those of the last recorded run, in the folder's `status.jso
 `PROOF-STATUS.md`. Reruns include `observe` (2026-12-29) and `money`, `civil`, `fetch`, `files`,
 `lists`, `mail` and `accounts` (2026-12-31).
 `python3 tools/libraries/table.py VERIFY_OUTPUT.md` prints the proof column from captured
-`./verify.sh` output. Do not paste its whole output here: it has no rows for `deploy`, `assets`,
-`api` and `tools/cli`, and its test counts are not the ones in this table.
+`./verify.sh` output. It reads test counts from each library's `status.json`. Some counts
+differ because this table also uses results recorded elsewhere. The script omits the
+rows for `deploy`, `assets`, `api` and `tools/cli`. Do not paste its whole output here.
 For a crate written in the Rust dialect (`.rs`), which includes the shells, "proved" means memory safety
 and that each call meets its callee's `requires`. It does not cover behaviour, termination or panics.
 See [project status](status.md) for the complete target count and

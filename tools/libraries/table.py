@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""The table at the top of docs/libraries.md, generated from what the runs wrote.
+"""Draft selected rows for the table in docs/libraries.md.
 
     python3 tools/libraries/table.py VERIFY_OUTPUT.md > table.md
+    python3 -m unittest discover -s tools/libraries
 
-VERIFY_OUTPUT.md is what ./verify.sh printed (its Markdown table). Each library's
-status.json gives the counts (written by that folder's check-with-rattle.sh from its last
-run with its verified build; the root check puts it back after its own unproved run). The
-Proved column is ONLY verify.sh's verdict per crate in this repository: a lane's own
-verified build in a scratch module is not counted here.
+Proved uses only the per-crate verdicts in VERIFY_OUTPUT.md, the Markdown table
+from ./verify.sh. Tested uses counts from each library's status.json. For demos
+and planted bugs it shows only the number refused, omitting totals and unchecked
+demos. The table in the docs also uses results recorded elsewhere.
 """
 import json
 import os
@@ -97,25 +97,36 @@ def number(v):
 def tested(status):
     """Self-check counts (the keys that name checks), must-not-compile and planted bugs."""
     t = status.get("tested", {})
-    checks = 0
+    # The agent report records refusals separately from the total and the unchecked demos.
+    # Library check scripts can use one of the older names for the refusal count.
     refused = None
+    for key in ("must_not_compile_refused", "broken_demos_refused", "broken_refused", "must_not_compile"):
+        refused = number(t.get(key))
+        if refused is not None:
+            break
+    checks = None
     for k, v in t.items():
+        if k == "selfcheck_binaries":
+            continue
         n = number(v)
         if n is None:
             continue
-        if re.search(r"broken|must_not", k) and "planted" not in k:
-            refused = n
-        elif not re.search(r"refused|planted|mutants|failed|mismatch|rows|lines|runs|restart|total|live_sink", k):
-            checks += n   # each counted run; a subset (reference lines, live cases) is not added again
+        if not re.search(r"broken|must_not|refused|planted|mutants|failed|mismatch|rows|lines|runs|restart|total|live_sink", k):
+            checks = (checks or 0) + n   # each counted run; a subset (reference lines, live cases) is not added again
+
+    planted = t.get("planted_refused")
+    if type(planted) is int:
+        return checks, refused, planted
+
     planted = None
     for k in ("planted_bugs_refused", "mutants_refused", "planted_bugs_refused_by_verified_build"):
-        if isinstance(status.get(k), int):
+        if type(status.get(k)) is int:
             planted = status[k]
-        if isinstance(t.get(k), int):
+        if type(t.get(k)) is int:
             planted = t[k]
     pb = t.get("planted_bugs")
-    if isinstance(pb, dict):
-        planted = pb.get("refused", planted)
+    if isinstance(pb, dict) and type(pb.get("refused")) is int:
+        planted = pb["refused"]
     elif isinstance(pb, str):
         m = re.match(r"(\d+) of", pb)
         planted = int(m.group(1)) if m else planted
@@ -130,7 +141,9 @@ def main():
         status = json.load(open(os.path.join(ROOT, folder, "status.json")))
         crates = "; ".join("`%s` %s" % (t.split(":")[-1], short(v.get(t, "not in the run"))) for t in targets)
         checks, refused, planted = tested(status)
-        bits = ["%s checks" % format(checks, ",")]
+        bits = []
+        if checks is not None:
+            bits.append("%s checks" % format(checks, ","))
         if refused is not None:
             bits.append("%d must-not-compile refused" % refused)
         if planted is not None:
