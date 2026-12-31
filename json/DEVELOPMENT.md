@@ -99,7 +99,7 @@ Each limit has a `with_*` setter.
 
 - `"` and `\` are escaped.
 - Control bytes are escaped. `\n`, `\r` and `\t` use their short forms; the rest use `\u00XX`.
-- `<`, `>`, `&` and DEL are escaped as `\u00XX`, so the output is safe inside HTML.
+- `<`, `>`, `&` and DEL are escaped as `\u00XX`. HTML attribute values still need attribute escaping.
 - Every other byte passes through.
 
 The spec's `json_escape` is a copy of core's `specs.json_escape`.

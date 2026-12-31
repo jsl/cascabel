@@ -97,7 +97,7 @@ may be proved while its shell is blocked by `json/`: read the Proved column ther
 | Outbound HTTP, webhooks | `OutboundDecl`, `Endpoint`, `WebhookDecl` | [fetch/USAGE.md](fetch/USAGE.md) | in tree (TLS connector: `TlsConnector` in `tls/client`) |
 | Uploads and storage | `UploadDecl`, `receive`, `Files` | [files/USAGE.md](files/USAGE.md) | in tree |
 | Limits per route; sign-in lockout | `LimitsDecl`, `SignInGate` | [ratelimit/USAGE.md](ratelimit/USAGE.md) | in tree (not yet wired into the router) |
-| Pages, escaping, links | `Html`, `Attrs`, `Href`, `view::*` | `core/`, `server/` | in tree (proved: escaping) |
+| Pages, escaping, links | `Html`, `Attrs`, `Href`, `view::*` | `core/`, `server/` | in tree (see [core escaping proofs](core/PROOF-STATUS.md#escaping-priority-2)) |
 | JSON | decoder/encoder | `json/` | in tree |
 | Push | `Channel`, WebSockets | `server/`, `ws/` | in tree (codec proved) |
 
@@ -109,8 +109,8 @@ may be proved while its shell is blocked by `json/`: read the Proved column ther
 2. **Never add an axiom, `proved = False`, or an `unproved` module** to get a pass, and never
    delete a test or a `broken/` demo because it fails.
 3. **No raw strings for HTML, SQL, headers or URLs.** Use `Html`/`view::*`, the query tree,
-   `HeaderValue`, routes' `href()`. There is no escape hatch; if you need one, a building
-   block is missing (section 9).
+   `HeaderValue`, routes' `href()`. Keep `Html::dangerous_raw_html` out of app code. If a
+   building block is missing, follow section 9.
 4. **Say what is proved.** Label every claim as type, proved (with the command), tested (with
    the check), or trusted. An unproved build checks types and linearity only: it does not
    read contracts, has no bounds or overflow checks in plain Rattle, and ignores `requires`.
