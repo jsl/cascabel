@@ -41,11 +41,20 @@ if [ "$status" != 0 ]; then
     exit 1
 fi
 
+command_failed() {
+    echo "verdict-report: $1 failed (exit $2). No report written. Scratch files in $scratch." >&2
+    exit "$2"
+}
+
 # Old outputs can survive a skipped target. Check each target's own result block,
 # since db_sqlite can also list db_query's proof as a dependency.
 # A wrapper can also select another configuration just for build. Require
 # Bazel's reported output directory to be the one we will read and run from.
-bin=$("$bazel" info bazel-bin 2>/dev/null)
+bin=$("$bazel" info bazel-bin 2>"$scratch/bazel-info.log") || {
+    status=$?
+    tail -40 "$scratch/bazel-info.log" >&2
+    command_failed "bazel info bazel-bin" "$status"
+}
 require_output() {
     local target=$1 output=$2 file
     while IFS= read -r file; do
@@ -122,9 +131,9 @@ EOF
 )
 
 # Run the verified executables on fresh files.
-app_out=$("$bin/$app" "$scratch/app.sqlite3")
-app_out2=$("$bin/$app" "$scratch/app.sqlite3")
-check_out=$(CASCABEL_DB_SCRATCH=$scratch "$bin/$suite" | tail -1)
+app_out=$("$bin/$app" "$scratch/app.sqlite3") || command_failed "$app (first run)" "$?"
+app_out2=$("$bin/$app" "$scratch/app.sqlite3") || command_failed "$app (second run)" "$?"
+check_out=$(CASCABEL_DB_SCRATCH=$scratch "$bin/$suite" | tail -1) || command_failed "$suite" "$?"
 case "$check_out" in "self-check: all passed ("*) ;; *) echo "verdict-report: self-check failed: $check_out" >&2; exit 1 ;; esac
 
 rattle_pin=$(sed -n 's/^ *commit = "\([0-9a-f]*\)".*/\1/p' MODULE.bazel | head -1)

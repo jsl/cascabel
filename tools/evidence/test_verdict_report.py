@@ -12,7 +12,7 @@ import verdict
 
 class VerdictReportTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix=".sqlite report ", dir=check.ROOT)
+        temporary = tempfile.TemporaryDirectory(prefix=".sqlite report ")
         self.root = Path(self.enterContext(temporary))
         self.bin = self.root / "bazel-out/k8-fastbuild/bin"
         self.trace = self.root / "trace"
@@ -28,7 +28,7 @@ class VerdictReportTests(unittest.TestCase):
         bazel = self.root / "bazel"
         bazel.write_text("""#!/bin/sh
 case "$1" in
-    build) echo "$OUTPUT" >&2 ;;
+    build) echo "$OUTPUT" >&2; exit "$BUILD_STATUS" ;;
     info) echo "$BIN" ;;
     *) exit 2 ;;
 esac
@@ -44,6 +44,7 @@ Target //db/query:db_query up-to-date:
         body = (check.ROOT / "db/sqlite/verdict/sqlite_verdict.verdict.axioms").read_bytes()
         if not body.startswith(verdict.HEADING):
             body = verdict.body(body)
+        self.inventories = []
         # Fixed header vectors for the two shell scripts below.
         for target, message, digest in (
             ("db/sqlite/verdict:sqlite_verdict", "opened", "78a8ea14f346edf284527c5424876513"),
@@ -60,14 +61,17 @@ echo '{message}'
             program.write_bytes(code)
             program.chmod(0o700)
             header = f"executable: {len(code)} bytes, hash {digest}\n".encode()
-            program.with_suffix(".verdict.axioms").write_bytes(header + body)
+            inventory = program.with_suffix(".verdict.axioms")
+            inventory.write_bytes(header + body)
+            self.inventories.append(inventory)
             self.output += f"Target //{target} up-to-date:\n  {program}\n  {program}.verdict.axioms\n"
 
-    def report(self, output, *args):
+    def report(self, output, *args, build_status=0):
         self.trace.unlink(missing_ok=True)
         return subprocess.run(["bash", self.script, *args], cwd=self.root, capture_output=True, text=True,
                               env={"PATH": "/usr/bin:/bin", "BAZEL": str(self.root / "bazel"), "OUTPUT": output,
-                                   "BIN": str(self.bin), "SCRATCH": str(self.root / "scratch"), "TRACE": str(self.trace)})
+                                   "BUILD_STATUS": str(build_status), "BIN": str(self.bin),
+                                   "SCRATCH": str(self.root / "scratch"), "TRACE": str(self.trace)})
 
     def test_report_uses_only_the_outputs_bazel_built(self):
         for output, args in [(self.output, []), (self.output.replace(str(self.bin), "bazel-bin"), ["--check"])]:
@@ -79,6 +83,7 @@ echo '{message}'
         for case, output in (
             ("other configuration", self.output.replace("k8-fastbuild", "k8-opt")),
             ("missing target", self.output.replace("Target //db/query:db_query up-to-date:", "")),
+            ("unreported check inventory", self.output.replace(f"  {self.inventories[1]}\n", "")),
             ("mixed configurations", self.output.replace("k8-fastbuild/bin/db/sqlite/check",
                                                          "k8-opt/bin/db/sqlite/check")),
         ):
@@ -88,3 +93,71 @@ echo '{message}'
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("Bazel did not report", result.stderr)
                     self.assertFalse(self.trace.exists())
+
+    def assert_stopped(self, message, build_status=0):
+        report = self.root / "db/sqlite/VERDICT.txt"
+        report.unlink(missing_ok=True)
+        result = self.report(self.output, build_status=build_status)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+        self.assertFalse(self.trace.exists())
+        self.assertFalse(report.exists())
+
+    def test_failed_build_even_with_all_outputs(self):
+        self.assert_stopped("bazel build failed (exit 7)", build_status=7)
+
+    def test_each_inventory_must_match_its_executable_before_either_runs(self):
+        app, suite = self.inventories
+        for path, other in ((app, suite), (suite, app)):
+            original = path.read_bytes()
+            with self.subTest(inventory=path.name):
+                path.write_bytes(other.read_bytes())
+                self.assert_stopped("verdict executable size or hash mismatch")
+            path.write_bytes(original)
+
+    def test_inventory_bodies_must_agree_byte_for_byte(self):
+        _, suite = self.inventories
+        data = suite.read_bytes()
+        clause = b"requires { 0 < stmt }"
+        self.assertIn(clause, data)
+        suite.write_bytes(data.replace(clause, b"requires { 0 <= stmt }", 1))
+        self.assert_stopped("rest on different axioms")
+
+    def test_both_inventories_must_list_each_sqlite_axiom_once(self):
+        app, suite = self.inventories
+        body = verdict.body(app.read_bytes())
+        headers = [path.read_bytes().removesuffix(body) for path in self.inventories]
+        heading, first, second, rest = body.split(b"\n\n", 3)
+        reordered = b"\n\n".join((heading, second, first, rest))
+        for case, changed, message in (
+            ("logical", body + b"\nits proofs may use these axioms\n", "lists logical axioms"),
+            ("missing", body.replace(first, b"", 1), "differ from SQLITE_AXIOMS"),
+            ("duplicate", body + b"\n" + first + b"\n", "differ from SQLITE_AXIOMS"),
+            ("wrong path", body.replace(b"db_sqlite::ffi::", b"other::ffi::", 1), "differ from SQLITE_AXIOMS"),
+        ):
+            with self.subTest(case=case):
+                for path, header in zip(self.inventories, headers):
+                    path.write_bytes(header + changed)
+                self.assert_stopped(message)
+        # Order must agree between programs, but need not match axioms.bzl.
+        app.write_bytes(headers[0] + reordered)
+        suite.write_bytes(headers[1] + body)
+        self.assert_stopped("rest on different axioms")
+        suite.write_bytes(headers[1] + reordered)
+        result = self.report(self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.trace.read_text(), "ran\n" * 3)
+
+    def test_check_reports_each_stale_file_without_rewriting_it(self):
+        result = self.report(self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for file in [Path("db/sqlite/VERDICT.txt"), *(path.relative_to(self.bin) for path in self.inventories)]:
+            path = self.root / file
+            original = path.read_bytes()
+            with self.subTest(file=file):
+                path.write_bytes(b"stale\n")
+                result = self.report(self.output, "--check")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{file} is stale", result.stderr)
+                self.assertEqual(path.read_bytes(), b"stale\n")
+            path.write_bytes(original)
