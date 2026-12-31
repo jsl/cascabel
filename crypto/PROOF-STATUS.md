@@ -5,8 +5,9 @@
 (`random.rt`, marked `#![dialect(Rust)]`: getrandom and settings; `vectors.rs`: the published
 vectors). The contracts are against `crypto/specs/Lib.antt`; the answers are in
 `crypto/proofs/` (four files, about 400 lines) with no axioms, no postulates, no holes and
-nothing marked unproved. `status.json` lists every clause and is generated from the results
-below by `scripts/status.py`.
+nothing marked unproved. The committed `status.json` is written by `tools/agent/check crypto --write-status`
+and lists every function. `check-with-rattle.sh` overwrites it with the output of `scripts/status.py`, which lists every
+clause and takes the proof from the results below.
 
 ## What the checker accepted
 
@@ -37,7 +38,7 @@ bazel aquery 'mnemonic("RattleTheorem", //crypto:cascabel_crypto)'
 ## Planted bugs: the build must refuse each
 
 `crypto/scripts/mutate.py` copies the crate into a second lane module, applies one change, runs
-`bazel build`, restores, and writes `mutants.json` (copied into `proof-results.json`):
+`bazel build`, restores, and writes `mutants.json` (a full run of `prove.sh` copies it into `proof-results.json`):
 
 ```
 REFUSED  ct_eq misses bytes that differ by 128             grind finds no proof (ct_eq loop step)
@@ -130,6 +131,17 @@ public text and on configured keys at start-up.
 
 ```
 cd $CASCABEL_SCRATCH/lanes/lib-crypto/proof/module   # MODULE.bazel etc. + symlink crypto -> the worktree's crypto/
-crypto/scripts/prove.sh                                 # trial, build, aquery, 14 mutants -> proof-results.json
+crypto/scripts/prove.sh                                 # trial, build, aquery, planted bugs -> proof-results.json
+SKIP_MUTANTS=1 crypto/scripts/prove.sh                  # without the planted bugs; proof-results.json stays as it is
 OUT=/some/scratch crypto/check-with-rattle.sh           # unproved build, self-check, example, broken/, status.json
 ```
+
+`check-with-rattle.sh` proves nothing itself: `scripts/status.py` takes the proof from `proof-results.json`, and only if
+
+- the `sources` there, a hash of `BUILD.bazel` and the source files in `src/`, `specs/`, `lemmas/` and `proofs/`, is
+  that of the files that are here now. The committed file is older than this rule and names no sources, so until the
+  result of a new full run is committed, the status that this script writes lists nothing as proved.
+  `tools/agent/check crypto` does not read that file;
+- there is no `proof-failed.json`. `prove.sh` writes it, in either kind of run, when the build fails or the proof has an
+  axiom or an unproved module, and removes it in the next run that proves the crate without them. Git does not
+  ignore it, so it shows in `git status`. It is not to be committed.
