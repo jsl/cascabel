@@ -9,6 +9,7 @@ from RattleGenerated.Prelude use
     Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
     inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
     ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use length-append
 from std.List use append-nil, append_assoc
 from Rattle.cascabel_core.specs use
     escape_text, escape_text_byte, escape_attribute, escape_attribute_byte, encode, encode_byte,
@@ -140,3 +141,13 @@ json_escape-script_safe (x ∷ xs) ok =
            free_of-append 62 (json_escape_byte x) (json_escape xs),
            free_of-append 38 (json_escape_byte x) (json_escape xs),
            json_escape_byte-script_safe x small, json_escape-script_safe xs (grind (ok)))
+
+-- A byte of HTML text expands most for ampersand, rendered as &amp;.
+pub escape_text_byte-bound : (b : ℕ) → length (escape_text_byte b) ≤ 5
+escape_text_byte-bound b = grind
+
+pub escape_text-bound : (xs : List ℕ) → length (escape_text xs) ≤ 5 * length xs
+escape_text-bound [] = omega
+escape_text-bound (x ∷ xs) =
+    omega (length-append (escape_text_byte x) (escape_text xs),
+           escape_text_byte-bound x, escape_text-bound xs)
