@@ -19,7 +19,7 @@ and the self-check. At `3237c1496` the two programs shared one headerless file.
 | `bazel build //db/sqlite:db_sqlite` | The crate's theorem: every function of `db_sqlite` is memory safe (Rust-dialect proof: it may still panic or loop), and every call of a foreign function meets that function's `requires`. No axiom, no `unproved` module, no `proved = False`, no hole in `proofs/`. |
 | `bazel build //db/query:db_query` | The same for `db_query`, now including `backend`, `store` and `selfcheck` (the `unproved` exclusion is gone; see `db/query/PROOF-STATUS.md`). |
 | `bazel build //db/sqlite/verdict:sqlite_verdict` | A conditional verdict for the minimal application in `db/sqlite/verdict/src/main.rs` (open, migrate, insert, read back), on exactly the 26 axioms below. |
-| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Run it with `bazel run //db/sqlite/check:check`. The report at `3237c1496` recorded `self-check: all passed (7540 checks)`. |
+| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Run it with `bazel run //db/sqlite/check:check`. The saved report records `self-check: all passed (7540 checks)`. |
 
 The targets need the SQLite amalgamation in `db/sqlite/vendor/`: run
 `db/sqlite/scripts/fetch-sqlite.sh` (3.55.0, checked against the SHA3-256 that sqlite.org
@@ -273,8 +273,9 @@ Nothing in the list below is covered by any proof.
    (unproved scripts and the rustc proxy) use the prototypes declared in the file, copied from
    `sqlite3.h` 3.55.0. It uses POSIX threads (`pthread_mutex_*`) from libc.
 4. **The C compiler and the linkers.** Bazel's auto-configured host C toolchain compiles
-   `sqlite3.c` and `cascabel_sqlite.c` (`rules_cc`, no hermetic toolchain is registered; on this
-   host GCC 13.3.0 and GNU ld 2.42, Ubuntu 24.04). `//db/sqlite:sqlite3_c` passes only `-D` and `-I`
+   `sqlite3.c` and `cascabel_sqlite.c` via `rules_cc`. No hermetic toolchain is registered.
+   The saved inventories were built on Ubuntu 26.10 with GCC 15.3.0, GNU ld 2.47 and glibc 2.44.
+   `//db/sqlite:sqlite3_c` passes only `-D` and `-I`
    copts, so the Bazel C objects are built with `rules_cc`'s default compilation-mode flags; the
    unproved scripts use `-O2`, so the C code they test is compiled differently from the verified one. The verified executables are dynamically linked
    x86-64 PIEs that load `libc.so.6`, `libgcc_s.so.1` and `ld-linux-x86-64.so.2` (from `ldd`), so

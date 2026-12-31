@@ -32,6 +32,11 @@ libraries and their test variants. They are `ptr-unproved` in `core` and
 for the full lists. A matching baseline acknowledges these limits. It does
 not establish transaction semantics.
 
+The five modules cover volatile pointer access and process launching, both
+new in preview.4. Cascabel's Rattle sources use neither. A library theorem
+would not flag a later call into these modules. A runtime call would prevent
+a program from receiving a verdict.
+
 The check builds the requested library, then reads Bazel's JSON action graph
 for its dependencies, including test variants. It checks the planned theorem
 arguments for axioms and excluded modules. A library verdict requires a
@@ -140,10 +145,11 @@ drift). A missing or unreadable file, symlink or nonregular file gives exit 2.
 `--candidate` checks the build independently of the committed file.
 Review the [TLS assumptions](../../tls/AXIOMS.md) alongside any change.
 
-For TLS and SQLite, a different host C compiler, linker or libc can change
-the executable and its header at the same source pin. Investigate header
-differences even when the clauses match. Keep the header in every comparison
-against a baseline.
+The committed inventories were built on Ubuntu 26.10 with GCC 15.3.0,
+GNU ld 2.47 and glibc 2.44. For TLS and SQLite, a different host C compiler,
+linker or libc can change the executable and its header at the same source
+pin. Investigate header differences even when the clauses match. Keep the
+header in every comparison against a baseline.
 
 The gate compares Bazel's declared graph with configured proof actions at
 the pinned rule version. A library build covers its own default checks.
