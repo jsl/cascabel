@@ -8,6 +8,7 @@
     bin NAME PATH DEP...       a binary (build.sh's `binary_line`)
     # comment
 
+A name stands in one line of the file only, though it may be one of build.sh's (see merged()).
 Without `crate`/`bin`, a line whose PATH ends in `src/lib.rt` or `src/lib.rs` is a crate and
 any other is a binary. Directives for the tools (ignored by an integrator copying lines):
 
@@ -124,7 +125,8 @@ def read_crates_txt(directory: str, root: str, library: str = "") -> tuple:
     if not os.path.exists(path):
         return crates, binaries
     args, expect, counted, scripts = {}, {}, set(), {k: {} for k in SCRIPT_DIRECTIVES}
-    for raw in open(path, encoding="utf-8").read().splitlines():
+    seen = {}   # name -> line
+    for no, raw in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
         ln = raw.strip()
         if ln.startswith("#!"):
             words = ln[2:].split()
@@ -148,6 +150,9 @@ def read_crates_txt(directory: str, root: str, library: str = "") -> tuple:
         if len(words) < 2:
             raise ValueError(f"{path}: a line needs NAME PATH DEP...: {raw!r}")
         name, rel, deps = words[0], words[1], words[2:]
+        if name in seen:   # as in cascabel; of two crates or two binaries only the last would be built
+            raise ValueError(f"{path}:{no}: `{name}` is declared twice (first on line {seen[name]})")
+        seen[name] = no
         rel = _subst(rel, root, library, os.path.join(root, "db"))   # crates.txt may copy build.sh's `$here/...`
         absolute = rel if os.path.isabs(rel) else os.path.join(root, rel)
         if kind is None:

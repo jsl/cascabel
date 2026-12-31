@@ -26,7 +26,7 @@ Other flags of `check`: `--only NAME` (a crate or binary, repeatable), `--md`, `
 - **`crates.txt`**: the lines the root `build.sh` would need, one per line, so a new crate or
   app is checked before an integrator merges it: `crate NAME PATH DEP...` and
   `bin NAME PATH DEP...` (paths from the repository root; without the keyword, a path ending
-  in `src/lib.rt`/`src/lib.rs` is a crate). Tool directives: `#! selfcheck NAME ARG...`
+  in `src/lib.rt`/`src/lib.rs` is a crate). Two lines of one file with the same NAME are an error. Tool directives: `#! selfcheck NAME ARG...`
   (arguments; `skip` to only build), `#! expect NAME TEXT` (the self-check must print TEXT).
   Folders already in `build.sh` need none, unless a binary's self-check needs arguments: repeat
   its `bin` line and add `#! selfcheck` (`server/crates.txt` does this for `server_check`; a
