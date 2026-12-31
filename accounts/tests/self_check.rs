@@ -205,7 +205,7 @@ fn main() {
     c.check(std::mem::size_of::<cascabel_accounts::Ack>() == 1, "Ack is one byte (proved always 0)");
     c.check(Plan::NoAccount.code() == "no_account" && Outcome::Spent.code() == "spent", "codes");
 
-    println!("cascabel_accounts self-check: {} checks, {} failed", c.passed + c.failed, c.failed);
+    // Print one total. tools/agent/check sums every matching line.
     println!("{} checks, {} failed", c.passed + c.failed, c.failed);
     if c.failed > 0 {
         std::process::exit(1);

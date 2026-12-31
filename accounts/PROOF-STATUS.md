@@ -23,6 +23,17 @@ accounts/check-with-rattle.sh        # tools/agent/check accounts --planted --wr
 | `accounts_example FILE.sqlite3` (the three flows on real SQLite) | all steps as stated |
 | USAGE.md's example is `examples/minimal.rs` | byte for byte |
 
+### Self-check counts (2026-12-31)
+
+The 2026-12-19 run predates both the fix for the duplicate total and `accounts_web_check`.
+The reported total of 243 is consistent with counting 81 model checks twice and 81 in-memory
+flow checks once. Together the two suites had 162 checks.
+
+With `accounts_check` printing its total once, the 2026-12-31 agent run counted 188 checks
+across five binaries. The model contributed 81, the in-memory flows 81 and
+`accounts_web_check` 26. The two examples print no counts. All 188 checks passed,
+and the run refused 9 of 9 demos and 19 of 19 planted bugs. SQLite runs separately.
+
 ## What the model proves (`src/lib.rt`)
 
 | Item | Contract |
@@ -81,7 +92,7 @@ returns-clause-accepted`, #3 by `returns-clause-revokes`, #10 by `acknowledge: r
 
 | What | Where |
 |---|---|
-| The model over every combination of 3 epochs × 3×3 serials × verified × purpose × 4 states × 3×3 token counters × 2 users × asked purpose × matched × 2 times (62,208 cases) against a reference | `accounts_check` (162 checks) |
+| The model over every combination of 3 epochs × 3×3 serials × verified × purpose × 4 states × 3×3 token counters × 2 users × asked purpose × matched × 2 times (62,208 cases) against a reference | `accounts_check` (81 checks) |
 | The flows end to end: sign-up (normalized address, one token, one parcel, nothing sent in the transaction), unverified sign-in refused, a second sign-up supersedes the first link and keeps the password, tampered / uppercase / short / wrong-purpose / superseded / expired / used links refused, verification, resend, reset (supersede, rule check first, revoker called, epoch, outstanding tokens superseded, old password refused, single use, expiry), enumeration (same reply and one parcel per request for free, pending, taken and unknown addresses; password rules before lookup), rollback (no account, token or mail), sealed parcel (no address or link in the stored bytes), transient retry, wrong key fails without sending, limits per address across IPs and per IP for redeeming, Retry-After, the log has no address or token | `accounts_flows_check` (memory, 81) and `accounts_sqlite` (SQLite, 81) |
 | The three flows through the adapters, as an app wires them | `accounts_example_memory`, `accounts_example` (SQLite), `accounts_minimal` |
 
