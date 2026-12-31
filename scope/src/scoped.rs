@@ -7,8 +7,9 @@
 //!
 //! - `get`, `select`, `count`, `delete`, `delete_where` run with `And[account = ?, filter]`;
 //! - `new_row` starts a changeset with the account already put; `insert` and `update` refuse a
-//!   row whose account is not the tenant's (`update` also finds the old row only in the tenant,
-//!   so another account's row is `NotFound`);
+//!   row whose account is not the tenant's, and send the row that the rule's `tenant_row`
+//!   returned (`update` also finds the old row only in the tenant, so another account's row is
+//!   `NotFound`);
 //! - on `insert` and `update`, every `Ref` value that points at an owned entity must name a row
 //!   of the same tenant (a guarded by-id select must find it), else `NotFound`;
 //! - a global entity is reached only through the `global_*` methods, which refuse an owned one.
@@ -25,8 +26,8 @@ use std::sync::Arc;
 
 use cascabel_authz::Tenant;
 use cascabel_scope_rule::{
-    assign_class, class_at, global_read_allowed, global_write_allowed, in_tenant, mark_at, ref_probe,
-    scope_filter, scope_select, verify_classifications, Account, ClassSlot, EntityClass, Mark, Refusal,
+    assign_class, class_at, global_read_allowed, global_write_allowed, mark_at, ref_probe,
+    scope_filter, scope_select, tenant_row, verify_classifications, Account, ClassSlot, EntityClass, Mark, Refusal,
 };
 use db_query::{by_id, Backend, Connection, DbError, Filter, Select};
 use db_runtime::{Db, DbReader, ReadTx, TxError, WriteTx};
@@ -561,9 +562,7 @@ impl<'t, 'a, C: Connection> ScopedTx<'t, 'a, C> {
         if row.id().is_some() {
             return Err(DbError::Misuse(String::from("insert: the row has an id (use update)")));
         }
-        if let Err(why) = in_tenant(&self.rule.marks, entity, &self.account, row.values()) {
-            return Err(refused(why, entity));
-        }
+        let row = tenant_row(&self.rule.marks, entity, &self.account, row).map_err(|why| refused(why, entity))?;
         refs_in_tenant(self.tx, self.rule, &self.account, entity, row.values())?;
         self.tx.insert(row)
     }
@@ -579,9 +578,7 @@ impl<'t, 'a, C: Connection> ScopedTx<'t, 'a, C> {
         if scoped_get(self.tx, self.rule, &self.account, entity, id)?.is_none() {
             return Err(DbError::NotFound);
         }
-        if let Err(why) = in_tenant(&self.rule.marks, entity, &self.account, row.values()) {
-            return Err(refused(why, entity));
-        }
+        let row = tenant_row(&self.rule.marks, entity, &self.account, row).map_err(|why| refused(why, entity))?;
         refs_in_tenant(self.tx, self.rule, &self.account, entity, row.values())?;
         self.tx.update(row)
     }

@@ -14,5 +14,20 @@
   {"name": "in_tenant reads the first column instead of the account column", "file": "src/lib.rt",
    "old": "    match &values[a] {", "new": "    match &values[0] {"},
   {"name": "ref_probe looks the target up without the tenant guard", "file": "src/lib.rt",
-   "old": "filter: guard(a, account, by_id),", "new": "filter: by_id,"}
+   "old": "filter: guard(a, account, by_id),", "new": "filter: by_id,"},
+  {"name": "in_tenant refuses every row", "file": "src/lib.rt",
+   "old": "            if *n == account.id {\n                Ok(())\n", "new": "            if *n == account.id {\n                Err(Refusal::OtherTenant)\n",
+   "refused_by": "in_tenant"},
+  {"name": "in_tenant gives OutOfRange for another account", "file": "src/lib.rt",
+   "old": "            } else {\n                Err(Refusal::OtherTenant)\n            }\n        }\n        _ =>", "new": "            } else {\n                Err(Refusal::OutOfRange)\n            }\n        }\n        _ =>",
+   "refused_by": "in_tenant"},
+  {"name": "tenant_row skips the check", "file": "src/lib.rt",
+   "old": "    match in_tenant(marks, entity, account, row.values()) {\n        Ok(()) => Ok(row),\n        Err(why) => Err(why),\n    }\n", "new": "    Ok(row)\n",
+   "refused_by": "tenant_row"},
+  {"name": "tenant_row checks a made-up list that holds the account, then hands on the row", "file": "src/lib.rt",
+   "old": "    match in_tenant(marks, entity, account, row.values()) {\n        Ok(()) => Ok(row),\n        Err(why) => Err(why),\n    }\n", "new": "    let made = [Value::Int(account.id)];\n    let owned = match mark_at(marks, entity) {\n        Some(&Mark::Owned(_)) => Mark::Owned(0),\n        Some(&Mark::Global) => Mark::Global,\n        None => return Err(Refusal::OutOfRange),\n    };\n    match in_tenant(&[owned], 0, account, &made) {\n        Ok(()) => Ok(row),\n        Err(why) => Err(why),\n    }\n",
+   "refused_by": "tenant_row"},
+  {"name": "global_write_allowed lets an owned table through when not strict", "file": "src/lib.rt",
+   "old": "    global_read_allowed(classes, entity)\n", "new": "    match class_at(classes, entity) {\n        Some(&EntityClass::Owned(_)) => Ok(()),\n        _ => global_read_allowed(classes, entity),\n    }\n",
+   "refused_by": "global_write_allowed"}
 ]

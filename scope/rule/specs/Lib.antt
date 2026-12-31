@@ -1,8 +1,9 @@
 -- Specs for crate `cascabel_scope_rule`. Contracts in src/lib.rt name these as `specs.NAME`.
 --
 -- The vocabulary is db_query's statement model (its generated types): a scoped filter is the
--- db_query `Filter` value `And[Cmp(Field account, Eq, Int tenant), caller's filter]`, so what
--- db_query has proved about rendering (the value is a bound parameter, never SQL text) applies.
+-- db_query `Filter` value `And[Cmp(Field account, Eq, Int tenant), caller's filter]`. What db_query
+-- has proved about rendering (the value is a bound parameter, never SQL text) is about the text that
+-- its `render` makes (../PROOF-STATUS.md).
 
 from Prim.Native.Nat use suc, zero, ℕ
 from RattleGenerated.Prelude use ℤ, Option, None, Some, Bool, true, false, eqb, ◌&&◌

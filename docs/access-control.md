@@ -160,9 +160,9 @@ Each statement of `ScopedTx` on an owned entity goes through the proved rule
 
 | Statement | Rule (proved) | Shell (tested) |
 |---|---|---|
-| `get`, `select`, `count`, `delete`, `delete_where` | `scope_filter`/`scope_select`: `And[Cmp(account, Eq, Int tenant), filter]`; the account is a `Value`, so db_query renders it as a bound parameter; global or unknown entity refused | every method calls it |
+| `get`, `select`, `count`, `delete`, `delete_where` | `scope_filter`/`scope_select`: `And[Cmp(account, Eq, Int tenant), filter]`; the account is a `Value`, which the drivers bind as a parameter (proved for db_query's `render`, tested for the text that the PostgreSQL driver makes itself); global or unknown entity refused | every method calls it |
 | `new_row` | | `Changeset` with the account put |
-| `insert`, `update` | `in_tenant`: the row's account column is `Int tenant` | `update` first finds the stored row with the guarded by-id select (another account's row is `NotFound`) |
+| `insert`, `update` | `tenant_row`: returns exactly the row it was given when its account column is `Int tenant`, and else refuses it with a fixed reason ([both directions](../scope/USAGE.md#what-is-proved-what-is-tested)) | both send the row that `tenant_row` returned; `update` first finds the stored row with the guarded by-id select (another account's row is `NotFound`) |
 | a `Ref` value on insert/update to an owned entity | `ref_probe`: the guarded by-id select on the target | each Ref field is probed; it must find exactly one row, else `NotFound` |
 | global entity | refused by every rule function | reachable only through `global_get`/`global_select`/`global_count`/`global_insert`/`global_update`/`global_delete`, which refuse an owned entity; `global_insert`/`global_update` probe Refs to owned entities too |
 

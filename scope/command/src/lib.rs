@@ -3,7 +3,7 @@
 
 use cascabel_authz::{decide, own_collection, Allowed, Policy, Subject, Target};
 use cascabel_scope_rule::{
-    assign_class, global_read_allowed, in_tenant, ref_probe, scope_filter, scope_select,
+    assign_class, global_read_allowed, ref_probe, scope_filter, scope_select, tenant_row,
     verify_classifications, Account, ClassSlot, EntityClass, Mark, Refusal,
 };
 use db_query::{by_id, by_ref, by_unique, Backend, Col, Connection, DbError, Filter, Select};
@@ -478,8 +478,6 @@ impl<'a, 'db, C: Connection> ScopedWrite<'a, 'db, C> {
             changes.put(*field, value.clone());
         }
         let valid = changes.validate().map_err(DbError::Invalid)?;
-        in_tenant(&self.rules.marks, entity, &self.account, valid.values())
-            .map_err(|why| rule_refusal(why, entity))?;
         let targets = match self.rules.refs.get(entity) {
             Some(t) => t.clone(),
             None => return Err(misuse("unknown scoped entity")),
@@ -519,14 +517,16 @@ impl<'a, 'db, C: Connection> ScopedWrite<'a, 'db, C> {
             changes.put(owner, Value::Int(self.who.principal() as i64));
         }
         let valid = self.validate(entity, changes, fields)?;
-        self.tx.insert(&valid)
+        let valid = tenant_row(&self.rules.marks, entity, &self.account, &valid).map_err(|why| rule_refusal(why, entity))?;
+        self.tx.insert(valid)
     }
 
     pub fn update(&mut self, entity: usize, id: i64, fields: &[(usize, Value)]) -> Result<(), DbError> {
         let action = self.rules.bound(entity)?.table.update;
         let row = self.existing(entity, id, action)?;
         let valid = self.validate(entity, Changeset::for_update(&row), fields)?;
-        self.tx.update(&valid)
+        let valid = tenant_row(&self.rules.marks, entity, &self.account, &valid).map_err(|why| rule_refusal(why, entity))?;
+        self.tx.update(valid)
     }
 
     pub fn delete(&mut self, entity: usize, id: i64) -> Result<bool, DbError> {

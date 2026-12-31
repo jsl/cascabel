@@ -175,6 +175,7 @@ fn suite<B: Backend>(backend: B) {
         assert!(matches!(tx.insert(HISTORY, &[(LINK, Value::Int(first)), (LANE, Value::Int(1))]), Err(DbError::NotFound)));
         assert!(matches!(tx.update(CARD, second, &[(OWNER, Value::Int(22))]), Err(DbError::Misuse(_))));
         assert!(matches!(tx.insert(CARD, &[(ACCOUNT, Value::Int(1))]), Err(DbError::Misuse(_))));
+        assert!(matches!(tx.update(CARD, second, &[(ACCOUNT, Value::Int(1))]), Err(DbError::Misuse(_))));
         Ok(())
     });
     success(result);
@@ -267,6 +268,81 @@ fn strict_suite<B: Backend>(backend: B) {
     assert!(matches!(w, Err(CommandError::Database(DbError::Misuse(_)))));
 }
 
+/// Two tables that hold the account in different columns. A row is right only when the check looks at the
+/// account column of the row's own table, so another table's number refuses it.
+fn moved_account<B: Backend>(backend: B) {
+    let (near, far) = (0, 1);
+    let def = |name: &str, columns: [&str; 2]| EntityDef {
+        name: name.to_string(),
+        fields: columns.iter().map(|c| number(c)).collect(),
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    let schema = Schema::new(vec![def("near", ["account", "lane"]), def("far", ["lane", "account"])]).ok().unwrap();
+    let mut raw = Db::open(backend, schema, Vec::new(), default_config()).ok().unwrap();
+    assert!(raw.migrate(MigratePolicy::Safe).is_ok());
+    let table = |entity, resource| Table { entity, account: "account", owner: None, resource,
+                                           read: 1, create: 2, update: 3, delete: 4 };
+    let mut rules = Vec::new();
+    for resource in [1, 2] {
+        for action in [1, 2, 3] {
+            rules.push(Rule { resource, action, role: 1, owner_only: false });
+        }
+    }
+    let mut db = ScopedDb::new(raw, Policy::new(rules), vec![table("near", 1), table("far", 2)]).unwrap();
+    let alice = grant(1, 10, 1);
+    for (entity, account, lane) in [(near, 0, 1), (far, 1, 0)] {
+        let id = success(db.command(&alice, move |tx| Ok(tx.insert(entity, &[(lane, Value::Int(5))])?)));
+        success(db.command(&alice, move |tx| Ok(tx.update(entity, id, &[(lane, Value::Int(6))])?)));
+        let kept = db.read(&alice, move |tx| {
+            Ok(matches!(tx.get(entity, id)?, Some(row) if row.int(account) == 1 && row.int(lane) == 6))
+        });
+        assert!(matches!(kept, Ok(true)));
+    }
+}
+
+/// No rule here is owner-only and the table names no owner, so only the account keeps bob from alice's row.
+fn other_account<B: Backend>(backend: B) {
+    let def = EntityDef {
+        name: "note".to_string(),
+        fields: vec![number("account"), number("lane")],
+        uniques: Vec::new(),
+        checks: Vec::new(),
+    };
+    let schema = Schema::new(vec![def]).ok().unwrap();
+    let mut raw = Db::open(backend, schema, Vec::new(), default_config()).ok().unwrap();
+    assert!(raw.migrate(MigratePolicy::Safe).is_ok());
+    let mut rules = Vec::new();
+    for action in [1, 2, 3, 4] {
+        rules.push(Rule { resource: 1, action, role: 1, owner_only: false });
+    }
+    let table = Table { entity: "note", account: "account", owner: None, resource: 1,
+                        read: 1, create: 2, update: 3, delete: 4 };
+    let mut db = ScopedDb::new(raw, Policy::new(rules), vec![table]).unwrap();
+    let alice = grant(1, 10, 1);
+    let colleague = grant(1, 30, 1);
+    let bob = grant(2, 20, 1);
+    let id = success(db.command(&alice, |tx| Ok(tx.insert(0, &[(1, Value::Int(5))])?)));
+
+    let updated: Outcome<()> = db.command(&bob, move |tx| Ok(tx.update(0, id, &[(1, Value::Int(6))])?));
+    assert!(matches!(updated, Err(CommandError::Database(DbError::NotFound))), "bob's update of alice's row");
+    // 0 is no valid lane. The answer must still be "not found": the stored row is looked up first.
+    let invalid: Outcome<()> = db.command(&bob, move |tx| Ok(tx.update(0, id, &[(1, Value::Int(0))])?));
+    assert!(matches!(invalid, Err(CommandError::Database(DbError::NotFound))), "bob's invalid update of alice's row");
+    let deleted: Outcome<bool> = db.command(&bob, move |tx| Ok(tx.delete(0, id)?));
+    assert!(matches!(deleted, Err(CommandError::Database(DbError::NotFound))), "bob's delete of alice's row");
+    let kept = db.read(&alice, move |tx| {
+        Ok(matches!(tx.get(0, id)?, Some(row) if row.int(0) == 1 && row.int(1) == 5))
+    });
+    assert!(matches!(kept, Ok(true)), "alice's row is unchanged");
+
+    // The same calls work for another principal of alice's account.
+    let own: Outcome<()> = db.command(&colleague, move |tx| Ok(tx.update(0, id, &[(1, Value::Int(0))])?));
+    assert!(matches!(own, Err(CommandError::Database(DbError::Invalid(_)))), "a colleague's invalid update");
+    success(db.command(&colleague, move |tx| Ok(tx.update(0, id, &[(1, Value::Int(6))])?)));
+    assert!(success(db.command(&colleague, move |tx| Ok(tx.delete(0, id)?))), "a colleague's delete");
+}
+
 fn text() -> FieldType {
     FieldType::Text { min_len: 1, max_len: 100 }
 }
@@ -276,8 +352,12 @@ fn main() {
     invalid_schema(OnDelete::Restrict, vec![3]);
     suite(MemBackend::new());
     strict_suite(MemBackend::new());
+    moved_account(MemBackend::new());
+    other_account(MemBackend::new());
     println!("scoped command: memory passed");
     suite(SqliteBackend::file("board.sqlite3"));
     strict_suite(SqliteBackend::file("strict.sqlite3"));
+    moved_account(SqliteBackend::file("moved.sqlite3"));
+    other_account(SqliteBackend::file("other.sqlite3"));
     println!("scoped command: SQLite passed");
 }

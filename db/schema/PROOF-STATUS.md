@@ -31,6 +31,7 @@ Status key:
 | Claim | Where | Status |
 |---|---|---|
 | S1 `Changeset::validate` returns a conforming `ValidRow` | changeset.rt | checked |
+| `ValidRow::values` returns the values the row holds (`cascabel_scope_rule::tenant_row` rests on it) | changeset.rt | checked |
 | S2 `row_check` ensures conforms, and keeps the values and id; the Row invariant | row.rt | checked |
 | Typed accessors' `requires field_has`; `Row::def`, `values` and `id` return their fields | row.rt | checked |
 | S4 `check_eval` agrees with `check_sem`; `check_holds`, `operand_eval`, `cmp_holds` | check.rt | checked |
