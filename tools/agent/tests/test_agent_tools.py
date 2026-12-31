@@ -2347,9 +2347,9 @@ class CheckRun(unittest.TestCase):
         shutil.copytree(os.path.join(mod, "foreign"), place)
 
     @contextlib.contextmanager
-    def standins(self, mod, during=lambda n, copy: None, axioms=(), out="out", **steps):
+    def standins(self, mod, during=lambda n, copy: None, axioms=(), out="out", build_table=None, **steps):
         """DURING(n, copy) runs in the build number n of a copy; build=, verify= and contracts= in the step of that name.
-        OUT is the output folder, from the checkout."""
+        OUT is the output folder, from the checkout. BUILD_TABLE describes any crates the unproved build lists."""
         self.builds = []   # the names in the copy, for each build
 
         def bazel(argv, cwd, **_):
@@ -2367,8 +2367,9 @@ class CheckRun(unittest.TestCase):
         def unproved(s, *_, **__):
             steps.get("build", int)()
             s.update(status="passed", summary="ok")
-            return {"status": "passed", "crates": [], "own_crates": [], "binaries": [], "own_binaries": [], "commands": [],
-                    "diagnostics": [], "table": bt.Table({}, {}, "")}
+            table = build_table if build_table is not None else bt.Table({}, {}, "")
+            return {"status": "passed", "crates": list(table.crates), "own_crates": list(table.crates),
+                    "binaries": [], "own_binaries": [], "commands": [], "diagnostics": [], "table": table}
 
         def verified(s, *args):
             steps.get("verify", int)()
@@ -2418,6 +2419,84 @@ class CheckRun(unittest.TestCase):
         self.assertEqual(report["next_actions"][0]["action"], "tool-error")
         self.assertEqual(self.read(mod, "c", "status.json"), "old status")
         self.assertEqual(self.read(mod, "build", "agent-planted", "mine"), "keep\n")
+
+
+class StatusWrite(CheckRun):
+    @staticmethod
+    def proof(name, directory, verdict, **evidence):
+        return {"crate": name, "dir": directory, "verdict": verdict, "failed_step": None, "blocked_by": [],
+                "proved": [], "open": [], "axioms": [], "unproved_modules": [], "open_goals": {}, "contracted": [],
+                **evidence}
+
+    def write_status(self, mod, proofs, mode="full"):
+        verify = {"name": "verify", "command": ["verify.sh", "//c:main"]} if mode == "full" else {"name": "verify"}
+        report = {"proof": proofs, "mode": mode, "target": "c", "commit": "test", "started": "2026-01-01T00:00:00Z",
+                  "steps": [{"name": "selfcheck", "results": [{"checks": 3, "failed": 0}]},
+                            {"name": "broken", "results": [{"status": "refused"}, {"status": "unchecked"}]},
+                            {"name": "planted", "results": [{"status": "refused"}]}, verify]}
+        ak_check.write_status_json(report, os.path.join(mod, "c"), [os.path.join(mod, p["dir"]) for p in proofs], mod)
+        return self.read(mod, "c", "status.json")
+
+    def test_the_checked_folder_supplies_the_status_in_any_order(self):
+        dep = self.proof("c", "c/dep", "not_run")
+        main = self.proof("main", "c", "proved", proved=["handle"], axioms=["main_axiom"],
+                          unproved_modules=["main_module"], target="//c:main")
+        other = self.proof("other", "c/other", "blocked", open=["a dependency failed"])
+        for proofs in ([dep, main, other], [main, dep, other], [dep, other, main]):
+            with self.subTest(order=[p["dir"] for p in proofs]):
+                doc = json.loads(self.write_status(self.crate(), proofs))
+                self.assertEqual(doc, {
+                    "crate": "main", "verdict": "proved", "proved": ["handle"], "open": [], "axioms": ["main_axiom"],
+                    "unproved_modules": ["main_module"], "commit": "test", "generated": "2026-01-01T00:00:00Z",
+                    "generated_by": "tools/agent/check --write-status",
+                    "tested": {"selfcheck_binaries": 1, "selfcheck_checks": 3, "selfcheck_failed": 0,
+                               "must_not_compile_refused": 1, "must_not_compile_total": 1, "must_not_compile_unchecked": 1,
+                               "planted_refused": 1, "planted_total": 1},
+                    "other_crates": [{"crate": p["crate"], "verdict": p["verdict"], "proved": [], "open": p["open"],
+                                      "axioms": [], "unproved_modules": []} for p in (dep, other)],
+                })
+
+    def test_check_writes_the_requested_status_with_a_dependency_first(self):
+        mod = self.crate(files={"c/dep/src/lib.rt": "", "c/dep/BUILD.bazel": 'rattle_library(name = "dep")\n'})
+        table = bt.Table({"dep": bt.Crate("dep", os.path.join(mod, "c", "dep", "src", "lib.rt"), []),
+                          "c": bt.Crate("c", os.path.join(mod, "c", "src", "lib.rt"), ["dep"])}, {}, "")
+        os.symlink("c", os.path.join(mod, "alias"))
+        for crate in ("c", "alias"):
+            with self.subTest(crate=crate):
+                self.write(mod, {"c/status.json": "old status"})
+                code, report, _ = self.check(mod, "--write-status", crate=crate, build_table=table)
+                self.assertEqual(code, 0)
+                self.assertEqual([(p["crate"], p["verdict"]) for p in report["proof"]], [("dep", "not_run"), ("c", "proved")])
+                doc = json.loads(self.read(mod, "c", "status.json"))
+                self.assertEqual((doc["crate"], doc["verdict"]), ("c", "proved"))
+                self.assertEqual([(p["crate"], p["verdict"]) for p in doc["other_crates"]], [("dep", "not_run")])
+
+    def test_the_status_says_the_checked_crate_did_not_run(self):
+        main = self.proof("main", "c", "not_run")
+        cases = (("full", "verify.sh printed no row for this crate", self.proof("dep", "c/dep", "proved", proved=["dep_claim"])),
+                 ("fast", "run tools/agent/check without --fast", self.proof("dep", "c/dep", "not_run")))
+        for mode, why, dep in cases:
+            with self.subTest(mode=mode):
+                doc = json.loads(self.write_status(self.crate(), [dep, main], mode))
+                self.assertEqual((doc["crate"], doc["verdict"], doc["proved"], doc["open"]),
+                                 ("main", "not_run", [], [f"(verified build not run in this report: {why})"]))
+                self.assertEqual(doc["other_crates"][0]["proved"], dep["proved"])
+
+    def test_a_proved_dependency_does_not_hide_the_checked_crates_failure(self):
+        dep = self.proof("dep", "c/dep", "proved", proved=["dep_claim"])
+        main = self.proof("main", "c", "fails", proved=["ready"], open=["handle: expected result"], failed_step="theorem")
+        doc = json.loads(self.write_status(self.crate(), [dep, main]))
+        self.assertEqual((doc["crate"], doc["verdict"], doc["proved"], doc["open"]),
+                         ("main", "fails", ["ready"], ["handle: expected result"]))
+
+    def test_no_unique_proof_for_the_requested_folder_leaves_its_status_in_place(self):
+        dep = self.proof("dep", "c/dep", "proved")
+        other = self.proof("other", "c/other", "proved")
+        first = self.proof("first", "c", "proved")
+        second = self.proof("second", "c", "not_run")
+        for proofs in ([], [dep], [dep, other], [first, second], [second, first]):
+            with self.subTest(proofs=[p["crate"] for p in proofs]):
+                self.assertEqual(self.write_status(self.crate(), proofs), "old status")
 
 
 class PlantedCopy(CheckRun):

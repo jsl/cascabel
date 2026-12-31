@@ -960,10 +960,12 @@ def write_whole(path, text):
 
 
 def write_status_json(report, directory, crate_dirs, root):
-    """DIR/status.json from this run's real results (never hand-written)."""
-    if not report["proof"]:
+    """Write DIR/status.json when the run reported a single proof entry for DIR."""
+    checked = os.path.realpath(directory)
+    matches = [p for p in report["proof"] if os.path.realpath(os.path.join(root, p["dir"])) == checked]
+    if len(matches) != 1:
         return
-    main = report["proof"][0]
+    main = matches[0]
     by = {s["name"]: s for s in report["steps"]}
     tested = {"selfcheck_binaries": len(by["selfcheck"].get("results", [])),
               "selfcheck_checks": sum(x["checks"] or 0 for x in by["selfcheck"].get("results", [])),
@@ -986,7 +988,7 @@ def write_status_json(report, directory, crate_dirs, root):
               "generated": report["started"]}
     if len(report["proof"]) > 1:
         status["other_crates"] = [{k: p[k] for k in ("crate", "verdict", "proved", "open", "axioms", "unproved_modules")}
-                                  for p in report["proof"][1:]]
+                                  for p in report["proof"] if p is not main]
     write_whole(os.path.join(directory, "status.json"), json.dumps(status, indent=2, ensure_ascii=False) + "\n")
 
 
