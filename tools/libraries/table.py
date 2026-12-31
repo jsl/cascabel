@@ -97,15 +97,19 @@ def number(v):
 def tested(status):
     """Self-check counts (the keys that name checks), must-not-compile and planted bugs."""
     t = status.get("tested", {})
-    checks = 0
+    # The agent report records refusals separately from the total and the unchecked demos.
+    # Library check scripts can use one of the older names for the refusal count.
     refused = None
+    for key in ("must_not_compile_refused", "broken_demos_refused", "broken_refused", "must_not_compile"):
+        refused = number(t.get(key))
+        if refused is not None:
+            break
+    checks = 0
     for k, v in t.items():
         n = number(v)
         if n is None:
             continue
-        if re.search(r"broken|must_not", k) and "planted" not in k:
-            refused = n
-        elif not re.search(r"refused|planted|mutants|failed|mismatch|rows|lines|runs|restart|total|live_sink", k):
+        if not re.search(r"broken|must_not|refused|planted|mutants|failed|mismatch|rows|lines|runs|restart|total|live_sink", k):
             checks += n   # each counted run; a subset (reference lines, live cases) is not added again
     planted = None
     for k in ("planted_bugs_refused", "mutants_refused", "planted_bugs_refused_by_verified_build"):
