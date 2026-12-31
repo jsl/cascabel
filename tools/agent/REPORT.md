@@ -4,8 +4,12 @@ One JSON document per run (`schema: "cascabel-agent-check/1"`), on stdout by def
 also written with `--out FILE`; `--md` prints the same content as Markdown. The JSON Schema
 is [`report.schema.json`](report.schema.json); real reports are in [`samples/`](samples/).
 The exit status is the gate: **0** passed, **1** a step failed, **2** usage or environment, or the
-`planted` step ended in `error`. An old `FILE` is emptied when the run starts, so a run that is
-stopped leaves no old report.
+`planted` step ended in `error`. With `--planted` or `--write-status` it is also **2**, with a message
+that names the files and without a report or a `status.json`, if a source of the checkout changed
+during the run (`*.rt`, `*.rs`, `*.antt`, `*.bazel`, `*.bzl`, `*.c`, `*.h`, of any crate, but not in a
+folder that is a link). Not looked at: `build/` and `bazel-*` at the top of the checkout, names that
+begin with a dot, and the output folder (only its `agent-logs`, if it holds the checkout). An old `FILE` is emptied when the run starts, so a run that is stopped leaves
+no old report.
 
 Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the details.
 
@@ -31,10 +35,10 @@ Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the d
 | `name` | What runs | `failed` when |
 |---|---|---|
 | `build` | The unproved build: `build.sh core_check` for the standard library, then `interface`/`bodies`/`object` for each crate the folder needs (build.sh's table plus the folder's `crates.txt`) and `rattle build --unproved` (or the script of its `#! link` line) for each binary | any compiler step exits non-zero (`error`: the environment is broken, e.g. no compiler) |
-| `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, a `#! expect` text missing, or no check counted for a binary with `#! count-lines` |
+| `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, a `#! expect` text missing, no check counted for a binary with `#! count-lines`, or a total of 0 checks (a binary that prints no total is judged by its exit status) |
 | `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`: also when a crate it needs does not build). Crates the demos need and the `build` step did not step are stepped first |
 | `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
-| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` (`old` is not exactly once in `file`, or the copy has no such file). `error`, with no results: the run stopped because its copy, a source of the checkout or the module changed meanwhile, a folder of a separate module differs from the checkout at the start, or a file could not be read; `status.json` is not written then |
+| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` (`old` is not exactly once in `file`, or the copy has no such file). `error`, with no results: the run stopped because its copy, a source of the checkout or the module changed meanwhile, a folder of a separate module differs from the checkout at the start, or a file could not be read; `status.json` is not written then. A `skipped` step fails the gate if `--planted` was given (no `planted.json`, no target, `--fast`, or a crate that is not proved, also because `--only` left it out) |
 | `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
 
 Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line
@@ -100,7 +104,8 @@ approve, then `lock.py` re-locks), `lint-warning`, `adopt-lock`.
 
 ## Gate
 
-`gate.passed` is true when the build passed and no step `failed` or ended in `error`.
+`gate.passed` is true when the build passed, no step `failed` or ended in `error`, and `planted` was not
+skipped if `--planted` was given.
 Lint warnings and a missing lock do not fail it (they become next actions) unless
 `--strict-lint`. An `ignored-line` action does not fail it either. In `--fast` mode `gate.meaning` says that no contract was checked: a fast
 pass is evidence of types and linearity only.

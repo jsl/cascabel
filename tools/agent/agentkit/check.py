@@ -11,8 +11,8 @@ tools/agent/REPORT.md and tools/agent/report.schema.json). The exit status is th
     tools/agent/check DIR --write-status  also write DIR/status.json from this run
     tools/agent/check DIR --planted       run DIR/planted.json's bugs through the verified build
 
-Exit status: 0 the gate passed; 1 it did not (a step failed); 2 usage or environment error, or a
-`planted` step that ended in `error`.
+Exit status: 0 the gate passed; 1 it did not (a step failed); 2 usage or environment error, a `planted`
+step that ended in `error`, or a source that changed during a run with --planted or --write-status.
 """
 
 from __future__ import annotations
@@ -138,8 +138,10 @@ def run_selfchecks(s, root, out, table, binaries):
         if nothing:
             parsed["failures"].append(f"it printed no check to count (`#! count-lines`), exit {r['exit']}: "
                                       + (r["output"].strip().splitlines() or ["(no output)"])[-1][:300])
+        elif parsed["checks"] == 0:
+            parsed["failures"].append(f"it says that it made 0 checks, exit {r['exit']}")
         missing = [e for e in b.expect if e not in r["output"]]
-        ok = r["exit"] == 0 and (parsed["failed"] or 0) == 0 and not missing and not nothing
+        ok = r["exit"] == 0 and (parsed["failed"] or 0) == 0 and parsed["checks"] != 0 and not missing and not nothing
         log = os.path.join(out, "agent-logs", f"selfcheck-{name}.log")
         with open(log, "w", encoding="utf-8") as fh:
             fh.write(r["output"])
@@ -806,6 +808,18 @@ def crate_dirs_of(directory, own_crates, table):
     return dirs
 
 
+class SourceChanged(SystemExit):
+    """A source is not what it was when the run began, so there is no report of it."""
+
+
+def source_digests(root, out):
+    """What the results of a run are of, without what the run itself puts into OUT. If OUT holds the checkout, that is only
+    OUT/agent-logs, where run_broken writes sources: a check that left out all of OUT would see no source at all."""
+    out, top = os.path.realpath(out) + os.sep, os.path.realpath(root) + os.sep
+    own = tuple(d for d in (out, out + "agent-logs" + os.sep) if not top.startswith(d))
+    return {p: d for p, d in evidence("sources").digests(["."], root).items() if not (top + p).startswith(own)}
+
+
 def check(directory: str, fast=False, only=None, planted=False, strict_lint=False, write_status=False,
           root: str | None = None, table: bt.Table | None = None) -> dict:
     directory = os.path.abspath(directory)
@@ -815,6 +829,7 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
     checkout = hp.checkout()
     out = out_dir(root)
     started = time.time()
+    before = source_digests(root, out) if planted or write_status else None
     commit = subprocess.run(["git", "-C", root, "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip() or None
     report = {"schema": SCHEMA, "target": rel(directory, root), "root": root, "commit": commit,
               "started": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -873,7 +888,10 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
     report["lint"] = {"warn": sum(1 for p in con.get("crates", []) for f in p.get("lint", []) if f["level"] == "warn"),
                       "info": sum(1 for p in con.get("crates", []) for f in p.get("lint", []) if f["level"] == "info")}
     report["next_actions"] = next_actions(report)
-    failed = [s["name"] for s in report["steps"] if s["status"] in ("failed", "error")]
+    failed = [s["name"] for s in report["steps"] if s["status"] in ("failed", "error") or planted and s is sp and s["status"] == "skipped"]
+    if planted and sp["status"] == "skipped":
+        why = "; --only chooses no Bazel target of this folder" if only and sb["status"] == "passed" and sv["status"] == "skipped" and not fast else ""
+        add_blocking(report["next_actions"], "step-fails", f"--planted was asked for, but no planted bug was built: {sp['summary']}{why}")
     skipped = "; ".join(f"{s['name']} skipped ({s['summary'] or 'not asked for'})" for s in report["steps"]
                         if s["status"] == "skipped" and s["name"] in ("verify", "selfcheck"))
     report["gate"] = {"passed": not failed and sb["status"] == "passed", "failed_steps": failed,
@@ -888,6 +906,11 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
         report["next_actions"].insert(0, {"action": "nothing-to-build",
                                           "text": f"nothing to build: {sb['summary']}; add a crates.txt (tools/agent/new shows the layout)"})
     report["seconds"] = round(time.time() - started, 2)
+    if before is not None and sp["status"] != "error":   # after an error the report says why nothing counts
+        now = source_digests(root, out)
+        changed = sorted(p for p in before.keys() | now.keys() if before.get(p) != now.get(p))
+        if changed:
+            raise SourceChanged("check: a source changed during this run, so its results count for nothing: " + ", ".join(map(ascii, changed[:5])))
     if write_status and sp["status"] != "error":
         write_status_json(report, directory, crate_dirs, root)
     return report
@@ -969,7 +992,11 @@ def main(argv=None) -> int:
     if not os.path.isdir(a.dir):
         print(f"check: no folder {a.dir}", file=sys.stderr)
         return 2
-    report = check(a.dir, fast=a.fast, only=a.only, planted=a.planted, strict_lint=a.strict_lint, write_status=a.write_status)
+    try:
+        report = check(a.dir, fast=a.fast, only=a.only, planted=a.planted, strict_lint=a.strict_lint, write_status=a.write_status)
+    except SourceChanged as e:
+        print(e, file=sys.stderr)
+        return 2
     if a.bazel_shutdown and not a.fast:
         mroot = vf.module_root(a.dir)
         if mroot:
