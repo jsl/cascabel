@@ -49,8 +49,14 @@ that byte yields, `run`/`emitted` their folds over a list.
 
 `tools/agent/check http/stream --planted` applied each to a copy and ran the verified build:
 **21 of 21 refused** (2026-12-19, on the lane branch; again 2026-12-19 on main a9f95bb after
-the `BodyLimit` change). The `feed takes bytes after the body ends` bug was at first
-*accepted*; the `first` clause was added to `feed` to refuse it.
+the `BodyLimit` change). In that run, entry 10 removed the stop at a finished
+decoder. The build had accepted that edit before `feed` gained its `first` clause.
+
+Entry 10 now keeps the stop and changes the count when a call begins with a
+finished decoder. It claims the whole nonempty slice instead of zero bytes.
+The decoder stays finished for every prefix, so the `prefix` clause still holds.
+The `first` clause rules out that count because the decoder was already finished
+before the last byte claimed.
 
 | # | Bug | File |
 |---|---|---|
