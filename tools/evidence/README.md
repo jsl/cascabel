@@ -68,8 +68,10 @@ Before building, `check.py`, `release.py`, `application.py` and `production.py`
 require a clean Rattle checkout at the pin and an executable `build/rattle`
 matching the [published compiler](../../docs/building.md#install-rattle) by
 SHA-256 and exact version string, including commit and target. This applies
-to candidates too. A match identifies the compiler bytes. How the compiler
-was built remains a trust assumption.
+to candidates too. The hash is a rule in `check.py`. The records store the
+source revision. They do not include this hash. The check identifies the
+bytes before the build. It assumes the compiler stays unchanged during
+the build and trusts how it was built.
 
 ## Local release check
 

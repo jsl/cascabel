@@ -167,8 +167,13 @@ With a nonempty `RATTLE_CHECKOUT`, `verify.sh` requires a clean Git checkout
 at the full `MODULE.bazel` pin and an executable `build/rattle`. Untracked
 files count unless ignored. If a check fails, the script exits 2 before
 querying Bazel. If the checks pass, it supplies the override to Bazel.
-An empty or unset variable leaves the override to Bazel without these
-checks. `verify.sh` does not check the compiler's hash.
+An empty or unset variable leaves the choice to Bazel. In that case the
+first build must resolve to a clean, pinned checkout too. In both cases
+`verify.sh` follows `external/rattle+` under Bazel's output base after each
+build and action query. It exits 2 without a table if Bazel uses a different
+directory. It checks the checkout again before printing the table.
+Only the [release evidence checks](../tools/evidence/README.md) require
+the published compiler's exact bytes.
 
 The v0.2.2 run with Rattle `3237c149` proved **109 of 121** targets. Two of them,
 `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, are binaries

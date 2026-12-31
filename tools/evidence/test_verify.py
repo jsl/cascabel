@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -120,12 +121,42 @@ class BuildTests(unittest.TestCase):
 
 
 class VerifyTests(unittest.TestCase):
-    def run_report(self, fault="", xml=None, actions=None, checkout="", expect_bazel=True):
-        with tempfile.TemporaryDirectory(dir=check.ROOT) as directory:
-            stub = Path(directory) / "bazel"
+    def setUp(self):
+        scratch = Path(os.environ.get("CASCABEL_SCRATCH") or Path.home() / ".cache/cascabel")
+        scratch.mkdir(parents=True, exist_ok=True)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=scratch))).resolve()
+        for name in ("verify.sh", "tools/evidence/check.py", "tools/evidence/metadata.py"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(check.ROOT / name, self.root / name)
+        self.repo = self.root / "upstream"
+        self.checkout = self.repo / "rattle"
+        (self.checkout / "build").mkdir(parents=True)
+        (self.checkout / "build/rattle").touch(mode=0o700)
+        self.git("init", "-q")
+        (self.repo / ".gitignore").write_text("rattle/build/\n")
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+                 "commit", "--no-gpg-sign", "-qm", "fixture")
+        self.revision = self.git("rev-parse", "HEAD")
+        self.wrong = self.revision[:-1] + ("0" if self.revision[-1] != "0" else "1")
+        self.module = self.root / "MODULE.bazel"
+        self.module.write_text(f'    commit = "{self.revision}",\n')
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+    def run_report(self, fault="", xml=None, actions=None, checkout="", selected=None, expect_bazel=True):
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            logs = Path(directory)
+            (logs / "external").mkdir()
+            (logs / "external/rattle+").symlink_to(selected or self.checkout)
+            stub = logs / "bazel"
             stub.write_text("""#!/bin/sh
 echo "$1" >> "$LOGS/calls"
+printf '%s\\n' "$@" > "$LOGS/$1.args"
+if [ "$FAULT" = "switch-$1" ]; then ln -sfn "$LOGS" "$LOGS/external/rattle+"; fi
 case "$1" in
+info) [ "$2" = output_base ] || exit 6; echo "$LOGS";;
 query) echo "$RULES";;
 aquery) echo "$ACTIONS";;
 build) for last; do :; done
@@ -139,47 +170,49 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
             env = dict(os.environ, BAZEL=str(stub), RULES=xml or rules(), LOGS=directory,
                        VERIFY_STRICT="1", FAULT=fault, RATTLE_CHECKOUT=str(checkout),
                        ACTIONS=json.dumps(graph() if actions is None else actions))
-            result = subprocess.run(["./verify.sh"], cwd=check.ROOT, env=env,
-                                    text=True, capture_output=True)
-            self.assertEqual((Path(directory) / "calls").exists(), expect_bazel, result.stderr)
+            result = subprocess.run(["./verify.sh"], cwd=self.root, env=env, text=True, capture_output=True)
+            self.assertEqual((logs / "calls").exists(), expect_bazel, result.stderr)
+            if result.returncode == 0:
+                for command in ("query", "build", "aquery"):
+                    args = (logs / f"{command}.args").read_text().splitlines()
+                    overrides = [s for s in args if s.startswith("--override_module=")]
+                    self.assertEqual(overrides, [f"--override_module=rattle={checkout}"] if checkout else [])
             return result.returncode, result.stdout
 
     def test_override_requires_clean_checkout_at_full_pin_before_query(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=check.ROOT)))
-        for name in ("verify.sh", "tools"):
-            (root / name).symlink_to(check.ROOT / name)
-        self.enterContext(patch.object(check, "ROOT", root))
-        repo = root / "upstream"
-        checkout = repo / "rattle"
-        (checkout / "build").mkdir(parents=True)
-        (checkout / "build/rattle").touch(mode=0o700)
-
-        def git(*args):
-            return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
-
-        git("init", "-q")
-        (repo / ".gitignore").write_text("rattle/build/\n")
-        git("add", ".gitignore")
-        git("-c", "user.name=Test", "-c", "user.email=test@example.org",
-            "commit", "--no-gpg-sign", "-qm", "fixture")
-        revision = git("rev-parse", "HEAD")
-        module = root / "MODULE.bazel"
-
         def reject():
-            self.assertEqual(self.run_report(checkout=checkout, expect_bazel=False), (2, ""))
+            self.assertEqual(self.run_report(checkout=self.checkout, expect_bazel=False), (2, ""))
 
-        wrong = revision[:-1] + ("0" if revision[-1] != "0" else "1")
-        module.write_text(f'    commit = "{wrong}",\n')
+        text = self.module.read_text()
+        self.module.write_text(text.replace(self.revision, self.wrong))
         reject()
-        module.write_text(f'    commit = "{revision}",\n')
-        self.assertEqual(self.run_report(checkout=checkout)[0], 0)
-        git("config", "status.showUntrackedFiles", "no")
-        (repo / "extra").touch()
+        self.module.write_text(text)
+        self.assertEqual(self.run_report(checkout=self.checkout)[0], 0)
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "extra").touch()
         reject()
-        git("add", "extra")
+        self.git("add", "extra")
         reject()
-        (repo / ".git/index").write_bytes(b"broken index")  # status fails with empty stdout
+        (self.repo / ".git/index").write_bytes(b"broken index")
         reject()
+
+    def test_implicit_module_must_be_the_clean_pinned_directory(self):
+        text = self.module.read_text()
+        for invalid in ("", text + text, text.replace(self.revision, self.wrong)):
+            self.module.write_text(invalid)
+            self.assertEqual(self.run_report(), (2, ""))
+        self.module.write_text(text)
+        nested = self.checkout / "build/another"
+        (nested / "build").mkdir(parents=True)
+        (nested / "build/rattle").touch(mode=0o700)
+        self.assertEqual(self.run_report(selected=nested), (2, ""))
+        (self.repo / "extra").touch()
+        self.assertEqual(self.run_report(), (2, ""))
+
+    def test_different_build_or_aquery_checkout_never_labels_a_table(self):
+        for phase in ("info", "switch-build", "switch-aquery"):
+            with self.subTest(phase=phase):
+                self.assertEqual(self.run_report(phase, checkout=self.checkout), (2, ""))
 
     def test_partial_output_before_nonzero_exit_never_counts(self):
         for phase in ["query", "aquery"]:
