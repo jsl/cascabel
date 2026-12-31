@@ -1,4 +1,5 @@
 {
+ "sources": "701aec0f214b48bfceba3e85c6e3109034b1d8648d53fcaf12e472ac72f14aff",
  "trial": {
   "command": "bazel run //crypto:cascabel_crypto.dev -- --threads 6",
   "exit": 0
@@ -6,7 +7,7 @@
  "build": {
   "command": "bazel build //crypto:cascabel_crypto",
   "exit": 0,
-  "seconds": 8
+  "seconds": 0
  },
  "axioms": [],
  "unproved_modules": [],
@@ -27,43 +28,43 @@
    "mutant": "base64url writes + for 62",
    "file": "src/codec.rt",
    "refused": true,
-   "evidence": "goal returns, line 95 : \u27e6result \u2261 specs.b64_char url v\u27e7 where url = args.url, v = args.v, result = if-v-lt26.value"
+   "evidence": "goal returns, line 100 : \u27e6result \u2261 specs.b64_char url v\u27e7 where url = args.url, v = args.v, result = if-v-lt26.value"
   },
   {
    "mutant": "base64 decoder skips the canonical re-encoding check",
    "file": "src/codec.rt",
    "refused": true,
-   "evidence": "goal returns-clause-canonical, line 260 : \u27e6(b : List \u2115) \u2192 result \u2261 Some b \u2192 specs.b64 url b \u2261 text.now\u27e7 where url = args.url, text = args.text, result = option-Option-make-Some (vec-Vec-Value \u2115 alloc-"
+   "evidence": "goal returns-clause-canonical, line 265 : \u27e6(b : List \u2115) \u2192 result \u2261 Some b \u2192 specs.b64 url b \u2261 text.now\u27e7 where url = args.url, text = args.text, result = option-Option-make-Some (vec-Vec-Value \u2115 alloc-"
   },
   {
    "mutant": "SealingKey::seal does not advance the counter",
    "file": "src/keys.rt",
    "refused": true,
-   "evidence": "goal returns-clause-advances, line 404 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 self.new.next \u2261 self.old.next + 1\u27e7 where self = args.self, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc-Global-Value) "
+   "evidence": "goal returns-clause-advances, line 414 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 self.new.next \u2261 self.old.next + 1\u27e7 where self = args.self, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc-Global-Value) "
   },
   {
    "mutant": "SealingKey::seal uses the advanced counter as the nonce",
    "file": "src/keys.rt",
    "refused": true,
-   "evidence": "goal returns-clause-nonce, line 405 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 take 12 v \u2261 0 \u2237 0 \u2237 0 \u2237 0 \u2237 specs.le8 self.old.next\u27e7 where self = args.self, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc"
+   "evidence": "goal returns-clause-nonce, line 415 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 take 12 v \u2261 0 \u2237 0 \u2237 0 \u2237 0 \u2237 specs.le8 self.old.next\u27e7 where self = args.self, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc"
   },
   {
    "mutant": "SealingKey::seal without the exhaustion check",
    "file": "src/keys.rt",
    "refused": true,
-   "evidence": "goal overflow_add-next, line 398 : (args.self.old.next + 1) < (2 ^ 64)"
+   "evidence": "goal overflow_add-next, line 408 : (args.self.old.next + 1) < (2 ^ 64)"
   },
   {
    "mutant": "XKey::seal writes a zero nonce in front",
    "file": "src/keys.rt",
    "refused": true,
-   "evidence": "goal returns-clause-nonce, line 294 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 take 24 v \u2261 nonce.bytes\u27e7 where nonce = args.nonce, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc-Global-Value) keys-Crypto"
+   "evidence": "goal returns-clause-nonce, line 304 : \u27e6(v : List \u2115) \u2192 result \u2261 Ok v \u2192 take 24 v \u2261 nonce.bytes\u27e7 where nonce = args.nonce, result = result-Result-make-Ok (vec-Vec-Value \u2115 alloc-Global-Value) keys-Crypto"
   },
   {
    "mutant": "XKey::seal without the message length check",
    "file": "src/keys.rt",
    "refused": true,
-   "evidence": "goal xseal-body-requires, line 287 : \u27e6length key.now \u2261 32; length xnonce.now \u2261 24; length plaintext.now \u2264 274877906880\u27e7 where key = expose.result, xnonce = as_slice.result, plaintext = args.plaintext"
+   "evidence": "goal xseal-body-requires, line 297 : \u27e6length key.now \u2261 32; length xnonce.now \u2261 24; length plaintext.now \u2264 274877906880\u27e7 where key = expose.result, xnonce = as_slice.result, plaintext = args.plaintext"
   },
   {
    "mutant": "chacha20 xor runs one block too many",
@@ -93,7 +94,7 @@
    "mutant": "chacha20 xor reuses block 0's key stream",
    "file": "src/chacha.rt",
    "refused": true,
-   "evidence": "error: as printed, the two types differ only where one has `(known.args.counter + known.loop-b.b)` (expected), right after `known.block-ks.result \u2261 block known.args.key.now`"
+   "evidence": "error: `omega`: the goal does not follow from what it read. All of that holds, and the goal fails, at `known.loop-b.b` = 1, `length (keystream known.args.key.now known.args.counter known.args.nonce.no"
   },
   {
    "mutant": "HChaCha20 takes words 4-7 for 12-15",
@@ -117,7 +118,7 @@
    "mutant": "HKDF expand allows one block more than 255",
    "file": "src/mac.rt",
    "refused": true,
-   "evidence": "goal expand_raw-requires, line 221 : \u27e6len \u2264 8160\u27e7 where len = args.len"
+   "evidence": "goal expand_raw-requires, line 226 : \u27e6len \u2264 8160\u27e7 where len = args.len"
   },
   {
    "mutant": "AEAD open accepts a sealed value shorter than a tag",
@@ -126,5 +127,5 @@
    "evidence": "goal overflow_sub-len, line 97 : 16 \u2264 len.result"
   }
  ],
- "date": "2026-12-18T22:46Z"
+ "date": "2026-12-31T17:05Z"
 }
