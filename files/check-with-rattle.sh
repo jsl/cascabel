@@ -17,7 +17,7 @@
 # passed to every build. In an unproved build, plain-Rattle code has NO run-time bounds or
 # overflow checks: the verified build (3) is what rules those out.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 top=$(cd "$here/.." && pwd)
 : "${RATTLE:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle}"
 : "${RATTLE_LIBRARY:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library}"
@@ -72,7 +72,7 @@ build() {
         "${std_crates[@]}" "$@" "$name=$root"
 }
 
-count() { sed -n "s/^$1: \([0-9]*\) checks, 0 failed$/\1/p" "$2"; }
+count() { sed -n "s/^$1: \([1-9][0-9]*\) checks, 0 failed$/\1/p" "$2"; }
 
 echo "== files_check (pure crate, unproved build)"
 build files_check "$here/tests/self_check.rs,core,std,cascabel_files" "${pure[@]}"
@@ -83,6 +83,7 @@ echo "== files_store_check (shell crate)"
 build files_store_check "$here/store/tests/store_check.rs,$app_deps" "${shell[@]}"
 (cd "$OUT" && ./files_store_check "$OUT/files_store_check.d") | tee "$OUT/files_store_check.log"
 store_checks=$(count files_store_check "$OUT/files_store_check.log")
+[ -n "$pure_checks" ] && [ -n "$store_checks" ] || { echo "FAIL: a self-check without a line that says how many checks passed" >&2; exit 1; }
 
 echo "== examples/receipts"
 build files_example "$here/examples/receipts/main.rs,$app_deps" "${shell[@]}"
@@ -111,24 +112,26 @@ refuse read_by_digest.rs 'expected `&Blob`' core,std,cascabel_files,cascabel_fil
 refuse forge_blob.rs '`Blob` has no visible field' core,std,cascabel_files,cascabel_files_store "${shell[@]}"
 
 proved=false
-mutants_refused=0
-mutants_total=0
+[ "${MUTATE:-0}" != 1 ] || [ "${PROVE:-0}" = 1 ] || { echo "FAIL: MUTATE=1 needs PROVE=1" >&2; exit 1; }
+planted_json='"none run"'
 if [ "${PROVE:-0}" = 1 ]; then
     : "${BAZEL_MODULE:?set BAZEL_MODULE to a lane module with files/, authz/ and ws/}"
     echo "== verified build: bazel build //files:cascabel_files"
-    (cd "$BAZEL_MODULE" && "$BAZEL" build //files:cascabel_files) 2>&1 | tail -5
+    BAZEL="$BAZEL" "$top/tools/evidence/proved-build.sh" "$BAZEL_MODULE" "$OUT/proof.log" //files:cascabel_files || { echo "FAIL: the verified build" >&2; exit 1; }
     proved=true
     if [ "${MUTATE:-0}" = 1 ]; then
         echo "== planted bugs (scripts/mutate.py)"
         python3 "$here/scripts/mutate.py" | tee "$OUT/mutate.log"
         mutants_refused=$(grep -c '^REFUSED' "$OUT/mutate.log" || true)
         mutants_total=$(grep -c '^REFUSED\|^ACCEPTED' "$OUT/mutate.log" || true)
+        planted_json="{\"refused\":$mutants_refused,\"total\":$mutants_total}"
     fi
 fi
 
 axioms=$(cat "$here"/specs/*.antt "$here"/proofs/*.antt | grep -cE '^\s*(pub )?(axiom|postulate)\b' || true)
+[ $proved = false ] || "${PYTHON:-python3}" "$top/tools/evidence/sources.py" check "$OUT/proof.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
 cat > "$here/status.json" <<EOF
-{"crate":"cascabel_files","proved":$proved,"open":["display_name has no functional spec (only the safe_name property)","parse: the sealed clause is proved per part (next_part), not restated over the whole list","encode is not proved to produce what parse accepts (round trip is tested)","cascabel_files_store (Rust dialect) is tested, not proved"],"tested":{"files_check":${pure_checks:-0},"files_store_check":${store_checks:-0},"broken_refused":$refused,"mutants_refused":$mutants_refused,"mutants_total":$mutants_total},"axioms":$axioms,"unproved_modules":["store/src/lib.rs (cascabel_files_store, Rust dialect)"]}
+{"crate":"cascabel_files","proved":$proved,"open":["display_name has no functional spec (only the safe_name property)","parse: the sealed clause is proved per part (next_part), not restated over the whole list","encode is not proved to produce what parse accepts (round trip is tested)","cascabel_files_store (Rust dialect) is tested, not proved"],"tested":{"files_check":${pure_checks:-0},"files_store_check":${store_checks:-0},"broken_refused":$refused,"planted_bugs":$planted_json},"axioms":$axioms,"unproved_modules":["store/src/lib.rs (cascabel_files_store, Rust dialect)"]}
 EOF
 echo "== status.json"
 cat "$here/status.json"

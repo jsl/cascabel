@@ -4,15 +4,16 @@
     status.py OUT_DIR
 
 Reads, all from OUT_DIR:
-  proof.log    output of `bazel build //civil:cascabel_civil //civil/tz:cascabel_civil_tz`, ending
-               with a line `exit=N` (written by check-with-rattle.sh when PROOF=1, or by hand)
-  mutate.log   output of scripts/mutate.py (its last line counts the mutants)
+  proof.log    output of `tools/evidence/proved-build.sh` for //civil:cascabel_civil and
+               //civil/tz:cascabel_civil_tz (read only when PROOF=1, with paired proof.log.sources)
+  mutate.log   output of scripts/mutate.py (its last line counts the mutants; read only when PROOF=1)
   check.log    output of civil_check (its last line counts the checks)
   broken.count how many civil/broken demos the compiler refused
 Contracts are listed from the sources: every `requires`/`ensures` clause of a function in a
-proved crate. They count as proved only when proof.log records exit=0; otherwise they are open.
+proved crate. They count as proved only when PROOF=1 and proof.log is a finished proved-build.sh
+log for both targets; otherwise they are open.
 """
-import json, os, re, sys
+import hashlib, json, os, re, sys
 out = sys.argv[1]
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,14 +64,28 @@ def contracts(crate_dir):
     return found
 
 
-proof = read("proof.log")
-m = re.search(r"^exit=(\d+)", proof, re.M)
-proved_ok = m is not None and m.group(1) == "0"
+fresh = os.environ.get("PROOF") == "1"   # logs of an earlier run say nothing about these sources
+proof_path = os.path.join(out, "proof.log")
+sources_path = proof_path + ".sources"
+raw_proof = open(proof_path, "rb").read() if fresh and os.path.isfile(proof_path) else b""
+proof = raw_proof.decode("utf-8", errors="replace")
+paired_ok = False
+if fresh and raw_proof and os.path.isfile(sources_path):
+    s_lines = open(sources_path, encoding="utf-8", errors="replace").read().splitlines()
+    log_digests = [ln[4:] for ln in s_lines if ln.startswith("log ")]
+    paired_ok = len(log_digests) == 1 and hashlib.sha256(raw_proof).hexdigest() == log_digests[0]
+proved_ok = (fresh
+             and proof.endswith("\nproved-build.sh: bazel build exited 0\n")
+             and paired_ok
+             and "Target //civil:cascabel_civil up-to-date" in proof
+             and "Target //civil/tz:cascabel_civil_tz up-to-date" in proof
+             and "Build completed successfully" in proof)
 items = ["%s %s" % c for c in contracts("") + [(("tz::" + a), b) for a, b in contracts("tz")]]
 specs_ok = "0 not" in read("specs.log")
 lemmas = ["specs/CivilFacts.antt: Hinnant day-number lemmas (leap_split, jan1, years_closed, months_hinnant, march1, days_of_injective, jan1_closed, week_one_closed, ...)"]
-mm = re.search(r"mutants: (\d+) refused, (\d+) accepted", read("mutate.log"))
+mm = re.search(r"mutants: (\d+) refused, (\d+) accepted", read("mutate.log") if fresh else "")
 cm = re.search(r"civil_check: (\d+) passed, (\d+) failed \((\d+) reference lines\)", read("check.log"))
+planted_bugs = {"refused": int(mm.group(1)), "accepted": int(mm.group(2))} if mm else "none run"
 status = {
     "crate": "cascabel_civil",
     "crates": ["cascabel_civil", "cascabel_civil_tz", "cascabel_civil_shell"],
@@ -87,7 +102,7 @@ status = {
         "self_check_failed": int(cm.group(2)) if cm else -1,
         "python_reference_lines": int(cm.group(3)) if cm else 0,
         "broken_refused": int(read("broken.count").strip() or 0),
-        "planted_bugs": {"refused": int(mm.group(1)) if mm else 0, "accepted": int(mm.group(2)) if mm else -1},
+        "planted_bugs": planted_bugs,
         "specs_standalone": "admitted" if specs_ok else "not run",
     },
     "axioms": [],

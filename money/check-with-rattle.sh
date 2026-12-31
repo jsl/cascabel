@@ -19,7 +19,7 @@
 # MUTATE=0 skips 6. SWEEP_N (default 50000 per operation), SWEEP_SEED (default 20261218).
 # PYTHON (default python3; run with -I).
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)
 : "${RATTLE:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle}"
 : "${RATTLE_LIBRARY:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library}"
@@ -28,7 +28,7 @@ root=$(cd "$here/.." && pwd)
 : "${BAZEL:=$(command -v bazel || true)}"
 : "${PYTHON:=python3}"
 lib=$RATTLE_LIBRARY
-mkdir -p "$OUT"
+mkdir -p "$OUT"; rm -f "$OUT/mutants.json"   # of an earlier run
 
 crates=(
     core="$lib/core/src/lib.rt"
@@ -55,7 +55,7 @@ build money_billing "$here/examples/billing.rs,core,std,cascabel_money,cascabel_
 
 echo "== self-check"
 "$OUT/money_check" | tee "$OUT/money_check.out"
-checks=$(sed -n 's/^money_check: \([0-9]*\) checks, 0 failed$/\1/p' "$OUT/money_check.out")
+checks=$(sed -n 's/^money_check: \([1-9][0-9]*\) checks, 0 failed$/\1/p' "$OUT/money_check.out")
 [ -n "$checks" ] || { echo "FAIL: self-check" >&2; exit 1; }
 
 echo "== the USAGE examples"
@@ -93,22 +93,26 @@ refuse any_as_typed.rs 'expected `Money<USD>`, found `AnyMoney`'
 refuse mix_any_and_typed.rs 'expected `AnyMoney`, found `Money<EUR>`'
 
 verdict="not run"; axioms=""; unproved=""
-if [ "${PROVE:-1}" = 1 ] && [ -x "$BAZEL" ] && [ -f "$PROOF_MODULE/MODULE.bazel" ]; then
+[ "${MUTATE:-}" != 1 ] || [ "${PROVE:-1}" = 1 ] || { echo "FAIL: MUTATE=1 needs PROVE=1" >&2; exit 1; }
+if [ "${PROVE:-1}" != 0 ] && { [ -n "${PROVE:-}" ] || { [ -x "$BAZEL" ] && [ -f "$PROOF_MODULE/MODULE.bazel" ]; }; }; then
     echo "== verified build (in $PROOF_MODULE)"
-    if (cd "$PROOF_MODULE" && "$BAZEL" build //money:cascabel_money) > "$OUT/verified.log" 2>&1; then
+    code=0; BAZEL="$BAZEL" "$root/tools/evidence/proved-build.sh" "$PROOF_MODULE" "$OUT/verified.log" //money:cascabel_money || code=$?
+    [ $code != 2 ] || { echo "FAIL: no proof ran, so status.json is not written" >&2; exit 1; }
+    if [ $code = 0 ]; then
         verdict="proved"
     else
-        verdict="fails"; grep -E '^error|goal ' "$OUT/verified.log" | head -20 >&2
+        verdict="fails"; [ ! -f "$OUT/verified.log" ] || grep -E '^error|goal ' "$OUT/verified.log" | head -20 >&2 || true
     fi
+    theorem=$(cd "$PROOF_MODULE" && "$BAZEL" aquery 'mnemonic("RattleTheorem", //money:cascabel_money)' 2>/dev/null) && grep -q 'Mnemonic: RattleTheorem' <<< "$theorem" ||
+        { echo "FAIL: bazel aquery does not show the theorem, so its axioms are not known" >&2; exit 1; }
     words() {
-        (cd "$PROOF_MODULE" && "$BAZEL" aquery 'mnemonic("RattleTheorem", //money:cascabel_money)' 2>/dev/null) |
-            awk -v flag="$1" '$1 == flag { getline; gsub(/[ \\'"'"']/, ""); print }' | sort -u | paste -sd, -
+        awk -v flag="$1" '$1 == flag { getline; gsub(/[ \\'"'"']/, ""); print }' <<< "$theorem" | sort -u | paste -sd, -
     }
     axioms=$(words --axiom); unproved=$(words --unproved-module)
     echo "bazel build //money:cascabel_money: $verdict; axioms: ${axioms:-none}; unproved modules: ${unproved:-none}"
-    if [ "${MUTATE:-1}" = 1 ]; then
+    if [ "${MUTATE:-1}" = 1 ] && [ "$verdict" = proved ]; then
         echo "== planted bugs"
-        "$PYTHON" -I "$here/scripts/mutate.py" "$OUT/mutants.json" || { echo "FAIL: a planted bug was accepted" >&2; exit 1; }
+        "$PYTHON" -I "$here/scripts/mutate.py" "$OUT/mutants.json" || { echo "FAIL: a planted bug was accepted, or could not be tried" >&2; exit 1; }
     fi
 fi
 
@@ -116,6 +120,7 @@ echo "== status.json"
 # Written to $OUT; WRITE_STATUS=1 also copies it over the committed money/status.json
 # (which tools/agent/check --write-status normally owns), so a plain run leaves the
 # checkout clean.
+[ "$verdict" != proved ] || "${PYTHON:-python3}" "$root/tools/evidence/sources.py" check "$OUT/verified.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
 "$PYTHON" -I "$here/scripts/status.py" "$here" "$OUT" "$verdict" "$checks" "$refused" "$axioms" "$unproved" > "$OUT/status.json"
 cat "$OUT/status.json"
 if [ "${WRITE_STATUS:-0}" = 1 ]; then cp "$OUT/status.json" "$here/status.json"; fi

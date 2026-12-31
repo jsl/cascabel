@@ -22,7 +22,7 @@
 # MOD (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/lanes/lib-lists/mod). The last line is
 # `lists check: all passed`, or the script exits non-zero.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 root=$(cd "$here/.." && pwd)
 checkout=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}
 if [ -z "${RATTLE:-}" ]; then
@@ -77,10 +77,10 @@ columns_deps=$check_deps,cascabel_money,cascabel_civil
 # 1
 build lists_check "$here/tests/self_check.rs" "$check_deps"
 "$out/lists_check" "$rows" | tee "$out/lists_check.log"
-grep -q "^lists check: [0-9]* checks, 0 failed$" "$out/lists_check.log"
+grep -q "^lists check: [1-9][0-9]* checks, 0 failed$" "$out/lists_check.log"
 build lists_columns_check "$here/tests/columns_check.rs" "$columns_deps"
 "$out/lists_columns_check" "$entries" | tee "$out/lists_columns_check.log"
-grep -q "^lists columns check: [0-9]* checks, 0 failed$" "$out/lists_columns_check.log"
+grep -q "^lists columns check: [1-9][0-9]* checks, 0 failed$" "$out/lists_columns_check.log"
 
 # 2
 build lists_example "$here/examples/notes.rs" core,std,cascabel_core,cascabel,cascabel_authz,db_schema,db_query,db_sqlite,cascabel_lists,cascabel_lists_web
@@ -89,7 +89,7 @@ build lists_example "$here/examples/notes.rs" core,std,cascabel_core,cascabel,ca
 grep -q "^| status | enum draft / published / archived | yes | yes |" "$out/describe.txt"
 build lists_report "$here/examples/report.rs" core,std,cascabel_core,cascabel,cascabel_authz,db_schema,db_query,db_sqlite,cascabel_lists,cascabel_lists_web
 "$out/lists_report" --self-check | tee "$out/lists_report.log"
-grep -q "^lists report example: [0-9]* checks, 0 failed$" "$out/lists_report.log"
+grep -q "^lists report example: [1-9][0-9]* checks, 0 failed$" "$out/lists_report.log"
 "$out/lists_report" --describe > "$out/describe-report.txt"
 grep -q "^| client_name | client | clients | client | name |" "$out/describe-report.txt"
 
@@ -138,10 +138,10 @@ if [ "${SQLITE:-1}" = 1 ]; then
     }
     link_sqlite lists_check "$here/tests/self_check.rs" "$check_deps"
     LISTS_SCRATCH=$out "$out/lists_check_sqlite" "$rows" | tee "$out/lists_check_sqlite.log"
-    grep -q "^lists check: [0-9]* checks, 0 failed$" "$out/lists_check_sqlite.log"
+    grep -q "^lists check: [1-9][0-9]* checks, 0 failed$" "$out/lists_check_sqlite.log"
     link_sqlite lists_columns_check "$here/tests/columns_check.rs" "$columns_deps"
     LISTS_SCRATCH=$out "$out/lists_columns_check_sqlite" "$entries" | tee "$out/lists_columns_check_sqlite.log"
-    grep -q "^lists columns check: [0-9]* checks, 0 failed$" "$out/lists_columns_check_sqlite.log"
+    grep -q "^lists columns check: [1-9][0-9]* checks, 0 failed$" "$out/lists_columns_check_sqlite.log"
     sqlite_status=passed
 fi
 
@@ -166,14 +166,14 @@ done
 # 5
 sed -n '/^\/\/ usage:begin$/,/^\/\/ usage:end$/p' "$here/examples/notes.rs" | sed '1d;$d' > "$out/usage.from-example"
 sed -n '/^```rust usage$/,/^```$/p' "$here/USAGE.md" | sed '1d;$d' > "$out/usage.from-doc"
-if ! cmp -s "$out/usage.from-example" "$out/usage.from-doc"; then
+if [ ! -s "$out/usage.from-example" ] || ! cmp -s "$out/usage.from-example" "$out/usage.from-doc"; then
     diff "$out/usage.from-example" "$out/usage.from-doc" | head -20 >&2
     echo "FAIL: USAGE.md's example differs from examples/notes.rs" >&2; exit 1
 fi
 echo "USAGE.md example = examples/notes.rs (usage:begin..usage:end)"
 sed -n '/^\/\/ usage-columns:begin$/,/^\/\/ usage-columns:end$/p' "$here/examples/report.rs" | sed '1d;$d' > "$out/usage-columns.from-example"
 sed -n '/^```rust usage-columns$/,/^```$/p' "$here/USAGE.md" | sed '1d;$d' > "$out/usage-columns.from-doc"
-if ! cmp -s "$out/usage-columns.from-example" "$out/usage-columns.from-doc"; then
+if [ ! -s "$out/usage-columns.from-example" ] || ! cmp -s "$out/usage-columns.from-example" "$out/usage-columns.from-doc"; then
     diff "$out/usage-columns.from-example" "$out/usage-columns.from-doc" | head -20 >&2
     echo "FAIL: USAGE.md's columns example differs from examples/report.rs" >&2; exit 1
 fi
@@ -181,9 +181,9 @@ echo "USAGE.md columns example = examples/report.rs (usage-columns:begin..usage-
 
 # 6
 if [ "${VERIFY:-0}" = 1 ]; then
-    bazel=${BAZEL:-$(command -v bazel || true)}
     echo "== bazel build //lists:cascabel_lists (in $mod)"
-    if (cd "$mod" && "$bazel" build //lists:cascabel_lists > "$out/verify.log" 2>&1); then echo "verified build: exit 0"; else
-        grep -E '^error|goal ' "$out/verify.log" | head -20 >&2; exit 1; fi
+    if "$root/tools/evidence/proved-build.sh" "$mod" "$out/verify.log" //lists:cascabel_lists; then echo "verified build: exit 0"; else
+        [ ! -f "$out/verify.log" ] || grep -E '^error|goal ' "$out/verify.log" | head -20 >&2 || true
+        echo "FAIL: the verified build" >&2; exit 1; fi
 fi
 echo "lists check: all passed"

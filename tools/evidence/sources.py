@@ -3,8 +3,9 @@
 changed one in the meantime.
 
     sources.py save LIST FOLDER...   before the proof: LIST gets the SHA-256 of every source file in the folders
-    sources.py check LIST [OWN]      before the result is written: exit 1 if a source file of them is new, gone or changed;
-                                     not looked at: files in the folder OWN, which the caller made for its own copies
+    sources.py bind LIST LOG         after the proof: record SHA-256 of LOG in LIST so a stale or swapped log is refused
+    sources.py check LIST [OWN]      before the result is written: exit 1 if a source file of them is new, gone or changed,
+                                     or if a bound log is missing or changed; not looked at: files in OWN
 
 A folder is a name at the top of this checkout, or `.` for all of it. Source files are *.rt, *.rs, *.antt, *.bazel,
 *.bzl, *.c and *.h. Not looked at: build/ and bazel-* at the top, folders that are links, names that
@@ -35,6 +36,11 @@ def digests(folders, root=ROOT):
     return found
 
 
+def file_digest(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
 def main(args):
     if len(args) >= 3 and args[0] == "save":
         found = digests(args[2:])
@@ -42,13 +48,38 @@ def main(args):
             raise SystemExit("sources: no source file in " + " ".join(args[2:]))
         with open(args[1], "w", encoding="utf-8", errors="surrogateescape") as f:
             f.write("".join("folder %s\n" % x for x in args[2:]) + "".join("%s %s\n" % (d, ascii(p)) for p, d in sorted(found.items())))
+    elif len(args) == 3 and args[0] == "bind":
+        try:
+            with open(args[1], encoding="utf-8", errors="surrogateescape") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            raise SystemExit("sources: no list %s to bind" % args[1])
+        if any(line.startswith("log ") for line in lines):
+            raise SystemExit("sources: %s already has a bound log digest" % args[1])
+        try:
+            digest = file_digest(args[2])
+        except OSError:
+            raise SystemExit("sources: cannot read log %s to bind" % args[2])
+        with open(args[1], "a", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("log %s\n" % digest)
     elif len(args) in (2, 3) and args[0] == "check":
         try:
             with open(args[1], encoding="utf-8", errors="surrogateescape") as f:
                 lines = f.read().splitlines()
         except OSError:
             raise SystemExit("sources: no list %s, so it is not known which sources the proof is of" % args[1])
-        before = dict(reversed(line.split(" ", 1)) for line in lines if not line.startswith("folder "))
+        log_digests = [line[4:] for line in lines if line.startswith("log ")]
+        if log_digests:
+            if len(log_digests) != 1 or not args[1].endswith(".sources"):
+                raise SystemExit("sources: invalid bound log entry in " + args[1])
+            paired = args[1][:-len(".sources")]
+            try:
+                actual = file_digest(paired)
+            except OSError:
+                raise SystemExit("sources: paired log %s is missing or unreadable" % paired)
+            if actual != log_digests[0]:
+                raise SystemExit("sources: paired log %s does not match %s" % (paired, args[1]))
+        before = dict(reversed(line.split(" ", 1)) for line in lines if not line.startswith(("folder ", "log ")))
         now = {ascii(p): d for p, d in digests([line[7:] for line in lines if line.startswith("folder ")]).items()}
         own = ascii(os.path.relpath(os.path.realpath(args[2]), ROOT) + os.sep)[:-1] if len(args) == 3 else None
         changed = sorted(p for p in before.keys() | now.keys() if before.get(p) != now.get(p) and not (own and p.startswith(own)))

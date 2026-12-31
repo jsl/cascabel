@@ -9,9 +9,13 @@
 #
 # RATTLE          the compiler (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/rattle)
 # RATTLE_LIBRARY  the library folder (default ${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library)
-# PROOF_LOG       optional: a log of `bazel build //fetch:cascabel_fetch //fetch/webhook:cascabel_webhook`;
-#                 status.json lists the crates as proved only if that log says the build succeeded
-# MUTANT_LOG      optional: the output of fetch/scripts/mutate.py, counted into status.json
+# PROOF_LOG       optional: the LOG of `tools/evidence/proved-build.sh MODULE LOG //fetch:cascabel_fetch
+#                 //fetch/webhook:cascabel_webhook`; the check fails if that log does not say that both were built, or if
+#                 a source has changed since (LOG.sources)
+# SHELL_LOG       optional: the LOG of `tools/evidence/proved-build.sh MODULE LOG //fetch/shell:cascabel_fetch_shell`;
+#                 must carry a valid paired LOG.sources (untied logs are refused)
+# This script does not run planted bugs (`planted_bugs` is always "none run"; run fetch/scripts/mutate.py or
+# `tools/agent/check fetch --planted`).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -53,9 +57,9 @@ echo "built $out/fetch_check $out/fetch_example $out/fetch_queue_check"
 
 echo "== self-check"
 "$out/fetch_check" | tee "$out/fetch_check.out" | tail -3
-grep -q '^fetch_check: [0-9]* passed, 0 failed' "$out/fetch_check.out"
+grep -q '^fetch_check: [1-9][0-9]* passed, 0 failed' "$out/fetch_check.out"
 "$out/fetch_queue_check" | tee "$out/fetch_queue_check.out" | tail -2
-grep -q '^fetch queue self-check: [0-9]* passed, 0 failed' "$out/fetch_queue_check.out"
+grep -q '^fetch queue self-check: [1-9][0-9]* passed, 0 failed' "$out/fetch_queue_check.out"
 
 echo "== USAGE example (examples/minimal.rs)"
 "$out/fetch_example" | tee "$out/fetch_example.out" | tail -2
@@ -87,29 +91,48 @@ refuse log_url.rs 'a value is dropped while it is borrowed'
 echo "== status.json"
 passed=$(sed -n 's/^fetch_check: \([0-9]*\) passed.*/\1/p' "$out/fetch_check.out")
 live=$(grep -cE '^live (ok|FAIL)' "$out/fetch_check.out" || true)
-# PROOF_LOG: the log of `bazel build //fetch:cascabel_fetch //fetch/webhook:cascabel_webhook`.
-# SHELL_LOG: the log of `bazel run //fetch/shell:cascabel_fetch_shell.dev` (its gate build
-# needs //json:cascabel_json to pass its own build first; see PROOF-STATUS.md).
+# finished LOG TARGET...: LOG is a whole log of tools/evidence/proved-build.sh that names each TARGET as built, and
+# neither it nor a source has changed since. Bazel names what it built only with --show_result, which proved-build.sh sets.
+finished() {
+    local log=$1 target; shift
+    [ -f "$log" ] && [ "$(tail -n 1 -- "$log")" = "proved-build.sh: bazel build exited 0" ] &&
+        grep -q 'INFO: Build completed successfully' "$log" && ! grep -q 'FAILED' "$log" && grep -qs '^log ' "$log.sources" ||
+        { echo "FAIL: $log is not a finished log of proved-build.sh with its list" >&2; return 1; }
+    for target; do
+        grep -qF "Target $target up-to-date:" "$log" || { echo "FAIL: $log does not say that $target was built" >&2; return 1; }
+    done
+    "${PYTHON:-python3}" "$here/../tools/evidence/sources.py" check "$log.sources" || { echo "FAIL: a source or log changed since the proof" >&2; return 1; }
+}
+refused_log=0   # a log that is refused proves nothing: the status file says so, and the check fails
+shell_proved=0
 shell_open='"cascabel_fetch_shell: safety (Rust dialect) not checked"'
-if [ -n "${SHELL_LOG:-}" ] && grep -q 'cascabel_fetch_shell passes its trial' "$SHELL_LOG"; then
-    shell_open='"cascabel_fetch_shell: safety passes its trial (.dev); the gate build waits on //json:cascabel_json, which fails its own build"'
+if [ -n "${SHELL_LOG:-}" ]; then
+    if finished "$SHELL_LOG" //fetch/shell:cascabel_fetch_shell; then shell_proved=1; shell_open=''; else refused_log=1; fi
 fi
-proved='[]'; open="[\"cascabel_fetch: no verified build given (PROOF_LOG)\", \"cascabel_webhook: no verified build given (PROOF_LOG)\", $shell_open]"
-if [ -n "${PROOF_LOG:-}" ] && grep -q 'Build completed successfully' "$PROOF_LOG" && ! grep -q 'FAILED' "$PROOF_LOG"; then
-    proved='["cascabel_fetch", "cascabel_webhook"]'; open="[$shell_open]"
+proved='[]'
+open="[\"cascabel_fetch: no verified build given (PROOF_LOG)\", \"cascabel_webhook: no verified build given (PROOF_LOG)\"${shell_open:+, $shell_open}]"
+both=0
+if [ -n "${PROOF_LOG:-}" ]; then
+    if finished "$PROOF_LOG" //fetch:cascabel_fetch //fetch/webhook:cascabel_webhook; then both=1; else refused_log=1; fi
 fi
-mut_refused=0; mut_total=0
-if [ -n "${MUTANT_LOG:-}" ] && [ -f "$MUTANT_LOG" ]; then
-    mut_refused=$(grep -c '^REFUSED' "$MUTANT_LOG" || true); mut_total=$(grep -cE '^(REFUSED|ACCEPTED)' "$MUTANT_LOG" || true)
+if [ $both = 1 ]; then
+    if [ "$shell_proved" = 1 ]; then
+        proved='["cascabel_fetch", "cascabel_webhook", "cascabel_fetch_shell"]'; open='[]'
+    else
+        proved='["cascabel_fetch", "cascabel_webhook"]'; open="[$shell_open]"
+    fi
+elif [ "$shell_proved" = 1 ]; then
+    proved='["cascabel_fetch_shell"]'
 fi
 cat > "$here/status.json" <<JSON
 {"crate": "cascabel_fetch", "crates": ["cascabel_fetch", "cascabel_webhook", "cascabel_fetch_shell"],
  "proved": $proved,
  "open": $open,
- "tested": {"self_checks": $passed, "live_sink_checks": $live, "must_not_compile": $refused, "planted_bugs_refused": $mut_refused, "planted_bugs_total": $mut_total},
+ "tested": {"self_checks": $passed, "live_sink_checks": $live, "must_not_compile": $refused, "planted_bugs": "none run"},
  "axioms": [],
  "unproved_modules": [],
  "behaviour_tested_not_proved": ["serializer output", "response head parsing", "chunked decoding", "redirect resolution", "HMAC is HMAC-SHA-256 of the canonical string", "replay refusal", "sockets, DNS, retries, deliver"]}
 JSON
 cat "$here/status.json"
+[ $refused_log = 0 ] || { echo "FAIL: PROOF_LOG or SHELL_LOG is refused (see above), so status.json does not count it" >&2; exit 1; }
 echo "fetch check: all passed"

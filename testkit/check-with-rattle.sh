@@ -11,7 +11,8 @@
 #      log, if given).
 #
 #   OUT=/some/scratch/dir testkit/check-with-rattle.sh
-#   PROOF_LOG=/path/to/bazel-build.log  (optional; the `bazel build //testkit:cascabel_testkit` output)
+#   PROOF_LOG=$OUT/testkit/proof.log  (optional; from scripts/prove.sh, which also writes PROOF_LOG.sources: the check
+#                                      fails if a source or the log has changed since)
 #
 # The board's source: examples/board/src/main.rs is a binary whose items are private, so it
 # cannot be imported. This script copies it to $OUT/testkit/board_kit/board.rs with `pub` added
@@ -115,6 +116,11 @@ refuse forged_shrink.rs '`Shrink` has no visible field `lo`'
 refuse wrong_arg_kind.rs 'expected `&Session`, found `&String`'
 
 echo "== status.json"
-"$kit/scripts/status.py" "$out/testkit" "$refused" "${PROOF_LOG:-}" > "$kit/status.json"
+log=${PROOF_LOG:-}
+[ -z "$log" ] || "${PYTHON:-python3}" "$kit/../tools/evidence/sources.py" check "$log.sources" || { echo "FAIL: a source or log changed since the proof" >&2; log=; }
+"$kit/scripts/status.py" "$out/testkit" "$refused" "$log" > "$out/testkit/status.new.json"
+cat "$out/testkit/status.new.json" > "$kit/status.json"   # only when status.py ended well
 cat "$kit/status.json"
+[ -z "${PROOF_LOG:-}" ] || python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["proof_log"])' "$out/testkit/status.new.json" ||
+    { echo "FAIL: PROOF_LOG is refused (see above), so status.json lists nothing as proved" >&2; exit 1; }
 echo "testkit check: all passed"

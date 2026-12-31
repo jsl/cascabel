@@ -55,7 +55,7 @@ build observe_example "$here/examples/minimal.rs"
 
 echo "== self-check"
 "$OUT/observe_check" | tee "$OUT/self_check.log"
-summary=$(grep -E '^observe self-check: [0-9]+ checks, 0 failed' "$OUT/self_check.log") || { echo "FAIL: self-check"; exit 1; }
+summary=$(grep -E '^observe self-check: [1-9][0-9]* checks, 0 failed' "$OUT/self_check.log") || { echo "FAIL: self-check"; exit 1; }
 checks=$(sed -E 's/^observe self-check: ([0-9]+) checks.*/\1/' <<< "$summary")
 
 echo "== example (USAGE.md)"
@@ -84,7 +84,8 @@ for f in "$here"/broken/*.rs; do
     refused=$((refused + 1))
 done
 
-proved_json="[]"; open_json="[]"; verdict="not run"
+proved_json="[]"; open_json="[]"; axioms_json="[]"; unproved_json="[]"; verdict="not run"
+[ "$MUTATE" != 1 ] || [ "$PROVE" = 1 ] || { echo "FAIL: MUTATE=1 needs PROVE=1 and a Bazel that can run" >&2; exit 1; }
 if [ "$PROVE" = 1 ]; then
     echo "== verified build of cascabel_observe (Bazel)"
     "$here/scripts/prove.sh" "$OUT/proof" | tee "$OUT/prove.log"
@@ -92,23 +93,26 @@ if [ "$PROVE" = 1 ]; then
     case "$verdict" in proved*) ;; *) echo "FAIL: the verified build refused cascabel_observe"; exit 1 ;; esac
     proved_json=$(cat "$OUT/proof/proved.json")
     open_json=$(cat "$OUT/proof/open.json")
+    axioms_json=$(cat "$OUT/proof/axioms.json")
+    unproved_json=$(cat "$OUT/proof/unproved.json")
     if [ "$MUTATE" = 1 ]; then
         python3 "$here/scripts/mutate.py" | tee "$OUT/mutate.log"
         grep -q 'planted bugs refused' "$OUT/mutate.log" && ! grep -q '^ACCEPTED' "$OUT/mutate.log" || { echo "FAIL: a planted bug was accepted"; exit 1; }
     fi
 fi
-mutants='"not run (MUTATE=1 runs them)"'
+mutants='"none run"'
 if [ "$PROVE" = 1 ] && [ "$MUTATE" = 1 ]; then
     mutants="{\"refused\":$(grep -c '^REFUSED' "$OUT/mutate.log" || true),\"planted\":$(grep -cE '^(REFUSED|ACCEPTED)' "$OUT/mutate.log" || true)}"
 fi
 
+[ "$PROVE" != 1 ] || "${PYTHON:-python3}" "$here/../tools/evidence/sources.py" check "$OUT/proof/build.log.sources" || { echo "FAIL: a source changed since the proof, so status.json is not written" >&2; exit 1; }
 cat > "$here/status.json" <<JSON
 {"crate":"cascabel_observe","verdict":"$verdict","proved":$proved_json,"open":$open_json,
  "tested":{"self_checks":$checks,"must_not_compile_refused":$refused,"planted_bugs":$mutants},
- "axioms":[],"unproved_modules":[],
+ "axioms":$axioms_json,"unproved_modules":$unproved_json,
  "no_contract_proved_safe_only":$(python3 "$here/scripts/contracts.py" --uncovered),
  "open_tested_only":["a whole line is in cascabel_json's grammar","push_u64/push_i64 write the decimal of their number"],
- "trusted":["cascabel_observe_shell (Rust dialect: sinks, clock, getrandom, registry, describe)","cascabel_json theorem (decode clauses open upstream)","SHA-256/HMAC compute those functions (tested in authz)"]}
+ "trusted":["cascabel_observe_shell (Rust dialect: sinks, clock, getrandom, registry, describe)","SHA-256/HMAC compute those functions (tested in authz)"]}
 JSON
 echo "wrote $here/status.json"
-echo "observe check: all passed"
+echo "observe check: all passed (verified build: $verdict)"
