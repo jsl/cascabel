@@ -32,10 +32,12 @@ libraries and their test variants. They are `ptr-unproved` in `core` and
 for the full lists. A matching baseline acknowledges these limits. It does
 not establish transaction semantics.
 
-The five modules cover volatile pointer access and process launching, both
-new in preview.4. Cascabel's Rattle sources use neither. A library theorem
-would not flag a later call into these modules. A runtime call would prevent
-a program from receiving a verdict.
+The five modules hold volatile pointer access and process launching, which
+the library at `3237c1496` did not have. Cascabel's Rattle sources call none
+of them. The optional `supervise` feature forks workers through libc instead,
+and such a build gets no verdict. A library theorem would not flag a later
+call into these modules. A program whose runtime code can reach one gets no
+verdict. Upstream makes an exception for constants computed while compiling.
 
 The check builds the requested library, then reads Bazel's JSON action graph
 for its dependencies, including test variants. It checks the planned theorem
