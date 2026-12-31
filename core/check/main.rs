@@ -1260,6 +1260,16 @@ fn main() {
     push_json_string(&mut out, b"q\"\\\n\r\t<\x01\x7f");
     c.bytes("push_json_string", out.as_slice(), b"\"q\\\"\\\\\\n\\r\\t\\u003C\\u0001\\u007F\"");
 
+    // One submitted name, three destinations. Preserve the original data.
+    let name = b"O'Brien & \"Co\"";
+    c.bytes("name as HTML text", escape_text(name).as_slice(), b"O'Brien &amp; \"Co\"");
+    c.bytes("name as an attribute", escape_attribute(name).as_slice(), b"O&#39;Brien &amp; &quot;Co&quot;");
+    let mut json_name = Vec::new();
+    push_json_string(&mut json_name, name);
+    c.bytes("name as JSON", json_name.as_slice(), b"\"O'Brien \\u0026 \\\"Co\\\"\"");
+    c.bytes("text expansion reaches five bytes per input byte",
+            escape_text(b"&&").as_slice(), b"&amp;&amp;");
+
     // Names and tags.
     c.truth("is_valid_name ok", is_valid_name(b"data-x_1:a.b"));
     c.truth("is_valid_name empty", !is_valid_name(b""));

@@ -4,6 +4,8 @@
 
 Cascabel is an experimental web server and framework built with [Rattle](https://github.com/anthropics/rattle), an experimental programming language. Define typed routes, render pages, validate forms and push updates over WebSockets. Compile interactive components to WebAssembly.
 
+**Help build Cascabel.** [Follow one field from a form to SQL, HTML and JSON, then try your first Rattle proof.](docs/input-safety.md)
+
 **New in 0.2.2** · Database workers replace broken PostgreSQL connections, connecting to a mail server has a time limit, and a service that keeps crashing after it was ready restarts more slowly instead of stopping. [Browse Rattle libraries](https://rattleshed.dev/libraries/).
 
 [Rattle Shed](https://rattleshed.dev/libraries/) lists libraries and links to their repositories. Get releases from each project's maintainers. Rattle Shed does not host packages or accept uploads. The Shed CLI works locally.
