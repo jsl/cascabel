@@ -58,4 +58,4 @@ Add the following case to `binary_line()` in root `build.sh` and append `todo` t
 | Schema validation & parameterised SQL | Proved (except `selfcheck`/Rust-dialect files) | `db_schema`, `db_query` in `./verify.sh` |
 | Wasm client compilation & SRI/CSP | Enforced by types (`Wasm`, `WasmIslands`); tested | `client_wasm`, `client_shim`, `--self-check`, `smoke-with-rattle.sh` |
 | Form derivation & checks | Drafted (contracts not checked); tested | `cascabel_forms`, `--self-check`, `tabs.js` |
-| `examples/todo` binary | Tested only (`proved = False` in `BUILD.bazel`, `rattle build --unproved` in `build.sh` / `build-sqlite.sh`) | Unproved builds do not check contracts or bounds; links foreign `libsqlite3` under `sqlite` |
+| `examples/todo` binary | Tested only (`proved = False` in `BUILD.bazel`, both scripts skip proofs) | By default both scripts check bounds and integer overflow at run time outside the standard library. `build-sqlite.sh` links the system `libsqlite3`. |

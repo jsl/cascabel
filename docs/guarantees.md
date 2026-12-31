@@ -34,7 +34,7 @@ tests.
 Verified builds use Bazel and `node` (for JS/Wasm checks) from `PATH`, with:
 
 - `RATTLE_CHECKOUT`: path to a clean Rattle checkout directory containing
-  `build/rattle` at the commit pinned in `MODULE.bazel` (`3237c1496bb7`).
+  `build/rattle` at the commit pinned in [MODULE.bazel](../MODULE.bazel).
 - `CASCABEL_SCRATCH`: absolute path to a disk-backed scratch directory
   (default: `~/.cache/cascabel`).
 
@@ -131,7 +131,7 @@ Details on per-crate contracts and libraries are in [core](../core/PROOF-STATUS.
 | HTTP parsing is memory-safe, total, and bounded | | `core`: parsers (`find_head_end`, `split_lines`, `parse_request_line`, `parse_header_line`, `parse_head`, `parse_decimal`, `parse_u64`, `percent_decode`, `split_urlencoded`, `split_path`, `match_path`, ...) are `#[total]`, in bounds, and overflow-free. `parse_head` returns at most `MAX_HEADERS` headers and only `400`, `431`, or `505` errors. `split_urlencoded` returns at most `MAX_PAIRS`. | Byte limits (16 KiB head, 2 MiB default body with `413`, no chunked bodies, 10 s timeout) live in `.rs` server code: tested. |
 | JSON: deep or malformed input cannot exhaust the stack or corrupt parser state | Iterative decoder with explicit linear `Stack` and `Frame` (**observed**: `broken/early_return.rt` refused with 3 linearity errors; 7 mutants refused). `Err` carries only offset and kind. | `json` (whole crate proved, 0 axioms): `decode`/`decode_with` are `#[total]` and proved against the RFC 8259 grammar (`Ok v → Accepts limits input v`, `Err → Rejects`), `StringText`, `unambiguous`, depth/size bounds, `Stack` LIFO laws, `Stack::finish` (`frames ≡ []`), and error offsets `≤ length input`. | Tested: 281,036 self-checks + 200k fuzz inputs. |
 | The server's `Json` and `cascabel_json::encode` escape JSON string values and object keys (`"`, `\`, controls, `<`, `>`, `&`, DEL) | The server's `Json` writes strings and keys through `cascabel_core::push_json_string`. The JSON library uses `cascabel_json::push_string`. Both take byte slices. | In `core`, `push_json_string` appends the result of `specs.json_escape` between double quotes. For byte input, the escaped content contains no `<`, `>` or `&`. In `json`, `push_string` appends the result of `encode_string` and `encode` matches its specification. | The server's choice of writer is visible in [the code](../server/src/json.rs). No contract requires that choice. `core` has no separate theorem excluding unescaped `"` in the content. The separate [`db/schema` writer](../db/schema/src/json.rt) used by `row_to_json` escapes only `"`, backslashes and bytes below 0x20. It leaves `<`, `>`, `&` and DEL unchanged. Do not insert its output directly into a page. This guarantee does not cover other hand-written JSON writers. |
-| Plain-Rattle parsers elsewhere are memory-safe and total | | `core`, `json`, `ws`, `authz`, `concurrency`, `client/expr`, `client/wasm`, `db/schema` (excl. `selfcheck`), `db/query`, `forms` (excl. `glue`), and pure library crates: proved `#[total]` and bounds/overflow-safe. | `client_js` and `crypto/fernet` are unproved in Bazel. Unproved builds omit contract, bounds, and overflow checks (**observed**). |
+| Plain-Rattle parsers elsewhere are memory-safe and total | | `core`, `json`, `ws`, `authz`, `concurrency`, `client/expr`, `client/wasm`, `db/schema` (excl. `selfcheck`), `db/query`, `forms` (excl. `glue`), and pure library crates: proved `#[total]` and bounds/overflow-safe. | `client_js` and `crypto/fernet` are unproved in Bazel. The [default unproved build](building.md) checks bounds and arithmetic overflow at run time outside the standard library. It skips contract proofs. |
 
 ## Islands and procedures
 
@@ -197,6 +197,9 @@ Details on per-crate contracts and libraries are in [core](../core/PROOF-STATUS.
   the OS kernel, upstream unproved modules in `@rattle//library/{core,alloc,std}`,
   foreign libraries (`rustls`/`ring`, SQLite, `db/sqlite/c/cascabel_sqlite.c`),
   browser JS (`shim.js`, `runtime.js`), or timing side-channels.
-- **Unproved builds**: `./build.sh` and `--unproved` builds check types and
-  linearity only; they ignore contracts and omit run-time bounds and overflow
-  checks.
+- **Unproved builds** check types and linearity and skip contract proofs.
+  By default, `./build.sh` and `rattle build --unproved` check bounds and
+  integer overflow at run time outside the standard library. Narrowing integer
+  casts keep the low bits. Flags on the final `rattle build` cannot change
+  the checks in a crate supplied as a prebuilt `.rti`.
+  Bazel's `proved = False` does not enable these run-time checks in plain Rattle.

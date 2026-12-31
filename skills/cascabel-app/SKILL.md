@@ -20,7 +20,8 @@ itself, use the `rattle` skill.
 4. Read the JSON: `gate`, then `next_actions[]` (`action`, `text`, `file`, `line`), then
    `diagnostics[]` (`kind`, `message`, `hint`, `goals`). Fix the first action; run again.
 
-A `--fast` pass is types and linearity only. Never report it as proved.
+`--fast` runs the unproved build, self-checks and demos that must fail to compile.
+Never report it as proved.
 
 ## What to declare
 
@@ -55,5 +56,6 @@ around it in the app.
 
 ## Traps
 
-A panic aborts the whole server; return errors. Unproved plain Rattle has no bounds or
-overflow checks. Use a disk-backed directory such as `$CASCABEL_SCRATCH` for scratch, never `/tmp`. Stop only your own processes.
+By default the unproved app build panics on an out-of-bounds index or integer overflow.
+A panic aborts the whole server. Return errors instead.
+Use a disk-backed directory such as `$CASCABEL_SCRATCH` for scratch, never `/tmp`. Stop only your own processes.

@@ -30,7 +30,7 @@ versions and compare application keys before replacing stored results.
 | Opt-in word table | `tests/data-word.sha256` (word); its reference fixture WordBreakTest.txt is pinned in `tests/word_ucd.py` and `versions/15.0.0/fixtures.sha256` |
 | Opt-in NFKC_Casefold table source | DerivedNormalizationProps.txt (15.0.0), SHA-256 in `versions/15.0.0/sources.sha256` (read by `generate_nfkc_casefold.py`) and in `tests/caseless_reference.py` |
 | Opt-in NFKC_Casefold table | `tests/data-nfkc-cf.sha256` (nfkc_cf, nfkc_cf_values), for identifier caseless matching with the feature `nfkc_casefold` |
-| Compiler | Rattle 3237c1496bb7566637d2bacf51c67d8c984d4e56, as pinned in `MODULE.bazel` and `Shed.toml` |
+| Compiler | Use the Rattle revision pinned in [MODULE.bazel](../MODULE.bazel) and [Shed.toml](../Shed.toml) for this checkout. The original recipe pinned `3237c1496bb7566637d2bacf51c67d8c984d4e56`. |
 | Licence text | `LICENSE-UNICODE` (Unicode License v3, from https://www.unicode.org/license.txt) |
 | Alternative table source, any version | the official UCD files listed in `versions/VERSION/sources.sha256`, read by `generate_ucd.py`; for 15.0.0 its output is byte-for-byte the CPython output (all nine tables), so either source reproduces the same 15.0.0 package |
 | Test-only files of a version | `versions/VERSION/fixtures.sha256` (NormalizationTest.txt, GraphemeBreakTest.txt, WordBreakTest.txt; for both 15.0.0 and 18.0.0) |

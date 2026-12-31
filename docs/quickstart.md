@@ -1,5 +1,8 @@
 # Run Cascabel 0.2.2
 
+These steps use the compiler pinned by the Cascabel v0.2.2 tag. For the
+current sources, follow [Install Rattle](building.md#install-rattle).
+
 Build a small notes application and fetch a page from it, starting from an
 x86-64 Linux machine with nothing installed. The steps download a prebuilt
 Rattle compiler that a third party published, not Cascabel or the Rattle
@@ -46,13 +49,13 @@ sudo apt-get update &&
   sudo apt-get install -y --no-install-recommends ca-certificates curl git
 ```
 
-**2. Fetch Rattle at the commit Cascabel pins in `MODULE.bazel`.** The build
+**2. Fetch Rattle at the commit Cascabel v0.2.2 pins in `MODULE.bazel`.** The build
 reads the standard library from this checkout.
 
 <!-- check: rattle -->
 ```sh
 git init -q rattle
-git -C rattle fetch --depth 1 https://github.com/anthropics/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
+git -C rattle fetch --depth 1 https://github.com/rattle-foundation/rattle.git 3237c1496bb7566637d2bacf51c67d8c984d4e56
 git -C rattle checkout -q --detach 3237c1496bb7566637d2bacf51c67d8c984d4e56
 ```
 
@@ -75,13 +78,13 @@ echo "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0  rattle/r
 **4. Get Cascabel and point it at the compiler.** The tag checks out a
 detached commit. Create a branch before committing application changes. This
 checkout contains an older quickstart page; keep following this one. `unset`
-is there because the build would prefer a compiler already named in `RATTLE`.
+clears any compiler, library and x86 model overrides from other checkouts.
 
 <!-- check: cascabel -->
 ```sh
 git clone --branch v0.2.2 --depth 1 https://github.com/jsl/cascabel.git
 cd cascabel
-unset RATTLE
+unset RATTLE RATTLE_LIBRARY X86_MODEL
 export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"
 ```
 
@@ -141,7 +144,7 @@ the same assumption.
 ### Build the compiler yourself
 
 To avoid the download, replace step 3 with Rattle's bootstrap. The
-[pinned bootstrap guide](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)
+[pinned bootstrap guide](https://github.com/rattle-foundation/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/README.md#building-from-source)
 estimates four to six hours on 12 cores with 32 GiB of memory, and lists what
 to install first. We have not run this path for this page.
 

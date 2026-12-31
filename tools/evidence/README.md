@@ -1,19 +1,23 @@
 # Check the libraries behind a command
 
 The first step in [the Board command proposal](../../docs/command-boundary.md)
-is a local check of the persistence libraries. Run from the Cascabel root with
-Python 3, Bazel and a bootstrapped Rattle checkout at the pin in MODULE.bazel.
+is a local check of the persistence libraries. From the Cascabel root, set up
+the [build environment](../../docs/building.md#environment) with a clean
+Rattle checkout at the pin in `MODULE.bazel`.
+
+The reviewed baselines record Rattle `3237c1496`. A build with Rattle
+Foundation `v0.1.0-preview.4` changes the pin and standard library exclusions.
+Expect the comparisons to fail until the new inventories have been reviewed.
 
 ```sh
-export RATTLE_CHECKOUT="$HOME/src/rattle/rattle"
-python3 tools/evidence/check.py
-python3 -B -m unittest discover -s tools/evidence
+python3 -B -m unittest discover -s tools/evidence &&
+  python3 -B tools/evidence/check.py
 ```
 
-Set BAZEL to override the executable. Exit 0 means a successful default build
-with matching inventory, 1 means the inventory changed, and 2 means evidence
-was unavailable (including a failed build or stale contract lock). The tool
-leaves verify.sh and its Markdown format alone.
+Set `BAZEL` to override the executable. For `check.py`, exit 0 means a successful
+default build with matching inventory, 1 means the inventory changed, and 2
+means evidence was unavailable (including a failed build or stale contract
+lock). The tool leaves verify.sh and its Markdown format alone.
 
 ## What to review
 
@@ -21,8 +25,8 @@ The database runtime itself currently lists no theorem exclusions, and neither
 does its query dependency: backend, store and selfcheck are now in db_query's
 theorem (memory safety only for those Rust-dialect files). Schema excludes selfcheck.
 The Rattle standard libraries have exclusions too. See [db-runtime.json](db-runtime.json)
-for the complete list, including separate test labels. A matching baseline
-acknowledges those limits. It does not establish transaction semantics.
+for the list at its recorded revision, including separate test labels. A matching
+baseline acknowledges those limits. It does not establish transaction semantics.
 
 The check builds the requested library, then reads Bazel's JSON action graph
 for its dependencies, including test variants. It checks the planned theorem
@@ -37,9 +41,10 @@ The runtime itself currently has no such lock.
 Generate a candidate separately. Never redirect a candidate over the baseline.
 
 ```sh
-mkdir -p build/evidence
-python3 tools/evidence/check.py --candidate //db/runtime:db_runtime > build/evidence/candidate.json
-diff -u tools/evidence/db-runtime.json build/evidence/candidate.json
+mkdir -p build/evidence &&
+  out=$(mktemp -d build/evidence/runtime.XXXXXX) &&
+  python3 -B tools/evidence/check.py --candidate //db/runtime:db_runtime > "$out/candidate.json" &&
+  diff -u tools/evidence/db-runtime.json "$out/candidate.json"
 ```
 
 Review the source contracts and lock diff when the migration planner changes
@@ -54,7 +59,7 @@ This first check supports Rattle library targets at the pinned rules version.
 It rejects unsupported target kinds. It compares the set of libraries and
 exceptions, without tracking individual dependency edges. It assumes a stable
 working tree during the run and trusted build tools. It checks the source pin,
-not the provenance of the bootstrapped compiler. It does not cover linked
+but cannot establish the compiler's provenance. It does not cover linked
 programs, foreign verdict files, application behavior or the strength of a
 specification. Keep running the application tests and contract mutation checks.
 
@@ -78,9 +83,10 @@ before adopting a baseline. Run the comparison with the expected target supplied
 independently of the file.
 
 ```sh
-mkdir -p build/evidence
-python3 -B tools/evidence/release.py //examples/hello:hello --candidate > build/evidence/hello.json
-python3 -B tools/evidence/release.py //examples/hello:hello --baseline tools/evidence/baselines/hello.json
+mkdir -p build/evidence &&
+  out=$(mktemp -d build/evidence/hello.XXXXXX) &&
+  python3 -B tools/evidence/release.py //examples/hello:hello --candidate > "$out/hello.json" &&
+  python3 -B tools/evidence/release.py //examples/hello:hello --baseline tools/evidence/baselines/hello.json
 ```
 
 A match exits 0. Any inventory difference exits 1 for review, including a
@@ -91,10 +97,20 @@ binaries cannot pass. Candidate generation alone carries no release approval.
 The inventory records the compiler source pin, declared dependency edges,
 proof owners including test variants, theorem and verdict exceptions, local
 C and Rust library labels, and digests of checked contract locks where present.
-A conditional binary also records the symbols and SHA-256 of the generated
-verdict assumptions file. Review the [TLS assumptions](../../tls/AXIOMS.md)
-alongside its nine imported symbols. The jobs example retains the schema
-exception. All five include standard library exclusions.
+The jobs example retains the schema exception. All five include standard
+library exclusions.
+
+For a conditional binary such as `//tls/verdict:tls_verdict`, `release.py`
+requires one executable and its matching `.verdict.axioms` file. The paths
+reported by `bazel build` and `bazel cquery` must agree after resolving
+symlinks. The checker recomputes the executable's byte count and both 64-bit
+FNV-1a hashes in the first line.
+A missing or mismatched header makes evidence unavailable (exit 2).
+`foreign_verdict.symbols` lists the assumption paths. `foreign_verdict.sha256`
+covers the **entire assumptions file**, including the header. This field
+does not hash the executable directly. Even if all nine TLS imports stay the
+same, a changed header changes the inventory (exit 1 against an older baseline).
+Review the [TLS assumptions](../../tls/AXIOMS.md) alongside that change.
 
 The gate compares Bazel's declared graph with configured proof actions at
 the pinned rule version. A library build covers its own default checks.
@@ -120,8 +136,9 @@ reference service check. To collect its JSON alone on Linux with Python
 3.11+, a clean Git checkout and the pinned Rattle toolchain, run
 
 ```sh
-mkdir -p build/evidence
-python3 -B tools/evidence/application.py > build/evidence/application.json
+mkdir -p build/evidence &&
+  out=$(mktemp -d build/evidence/application.XXXXXX) &&
+  python3 -B tools/evidence/application.py > "$out/application.json"
 ```
 
 The gate builds //examples/evidence:evidence, reads the manifest emitted
@@ -148,22 +165,24 @@ a remote deployment or establish correctness of the compiler or OS.
 
 ## SQLite in the production evidence
 
-production.py records three separate things under `sqlite`, and keeps them apart:
+The [production harness](../../docs/production-evidence.md) records three
+parts under `sqlite`.
 
-- `fixture`: the helper the harness runs. Built by build-sqlite-fixture.sh with
-  `link --unproved` from the C shim and the **system** SQLite library. Tested only,
-  no binary verdict.
-- `foreign`: the 26 foreign assumptions. SHA-256 of `db/sqlite/src/ffi.rt` (the
-  declarations and their contracts), `db/sqlite/axioms.bzl` (the reviewed list),
-  `db/sqlite/c/cascabel_sqlite.c` (the trusted C shim) and the committed verdict
-  inventory, plus the declaration names and assumption paths.
-- `verdicts`: the graphs of `//db/sqlite/verdict:sqlite_verdict` and
-  `//db/sqlite/check:check`, the only executables with a SQLite verdict. Both are
-  conditional on the 26 assumptions and link the pinned amalgamation in
-  `db/sqlite/vendor/` (run `db/sqlite/scripts/fetch-sqlite.sh` first).
+- `fixture` describes the helper linked with `--unproved` against the C shim
+  and **system** SQLite. It is tested only and has no binary verdict.
+- `foreign` lists the 26 declarations and assumption paths, with SHA-256
+  digests of `db/sqlite/src/ffi.rt`, `db/sqlite/axioms.bzl` and
+  `db/sqlite/c/cascabel_sqlite.c`. Its `inventory_sha256` covers the complete
+  reviewed `db/sqlite/verdict/sqlite_verdict.verdict.axioms` file.
+- `verdicts` holds a graph for each conditional executable linked against
+  the pinned amalgamation. Each graph's `foreign_verdict.sha256` must match
+  the SHA-256 of its own reviewed file, header included. The self-check uses
+  `db/sqlite/check/check.verdict.axioms`.
 
-The run is refused when an import has no reviewed assumption, when the list or a
-generated verdict names an assumption with no import, or when a generated
-assumptions file differs from the committed one. test_production.py covers each
-case. A verdict never transfers from those two executables to the fixture.
-See [docs/sqlite-verification.md](../../docs/sqlite-verification.md).
+Start with the [SQLite report check](../../docs/sqlite-verification.md#reproducing).
+The checker validates each executable header. The inventories must agree
+byte for byte from the conditional heading onward. The imports, `SQLITE_AXIOMS`
+and both verdicts must name the same assumptions. All four production graphs
+must use the same Rattle revision. Only the archived graphs at `3237c1496`
+use one headerless inventory. With Foundation, even `production.py --candidate`
+requires both reviewed inventories.

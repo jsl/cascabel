@@ -2,7 +2,7 @@
 
 [![Shed and Cascabel](site/shed/rattlers.png)](https://rattleshed.dev/)
 
-Cascabel is an experimental web server and framework built with [Rattle](https://github.com/anthropics/rattle), an experimental programming language. Define typed routes, render pages, validate forms and push updates over WebSockets. Compile interactive components to WebAssembly.
+Cascabel is an experimental web server and framework built with [Rattle](https://github.com/rattle-foundation/rattle), an experimental programming language. Define typed routes, render pages, validate forms and push updates over WebSockets. Compile interactive components to WebAssembly.
 
 **Help build Cascabel.** [Follow one field from a form to SQL, HTML and JSON, then try your first Rattle proof.](docs/input-safety.md)
 
@@ -10,7 +10,7 @@ Cascabel is an experimental web server and framework built with [Rattle](https:/
 
 [Rattle Shed](https://rattleshed.dev/libraries/) lists libraries and links to their repositories. Get releases from each project's maintainers. Rattle Shed does not host packages or accept uploads. The Shed CLI works locally.
 
-**[Shed CLI](tools/shed/README.md) · [Hello World with Cascabel](https://rattleshed.dev/build/) · [Documentation](https://cascabel.dev/) · [Quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
+**[Shed CLI](tools/shed/README.md) · [Hello World with Cascabel](https://rattleshed.dev/build/) · [Documentation](https://cascabel.dev/) · [0.2.2 quickstart](https://cascabel.dev/quickstart.html) · [Release notes](https://cascabel.dev/release-notes.html)**
 
 **People review declarations and contracts. Agents help write the code and proofs. The proof checker checks implementations against the stated contracts.**
 
@@ -123,10 +123,11 @@ The recorded `./verify.sh` run proved **109 of 121** Bazel targets.
 | `client/wasm*` (WebAssembly backend) | Encoder, helpers, heap, commit and DOM agreement proved in AnTT models; the remaining phases are open ([docs/wasm.md](docs/wasm.md)) |
 | `client/js` | Not proved; tested only |
 
-The SQLite helper run by the production evidence is linked against the system
-library without a verdict: tested only. In an unproved build Rattle checks
-types and linearity but ignores contracts and omits bounds checks, so unproved
-code rests on its tests. Details are in each crate's `PROOF-STATUS.md` and in
+The SQLite helper used for production evidence links the system library and
+has tests but no verdict. `./build.sh` checks types and linearity and skips
+contract proofs. By default, it enables run-time checks for out-of-bounds
+indices and integer overflow in crates outside the standard library.
+Details are in each crate's `PROOF-STATUS.md` and in
 [docs/guarantees.md](docs/guarantees.md). `./verify.sh` prints the current
 table from the build itself.
 
@@ -146,10 +147,10 @@ table from the build itself.
 
 ## Building
 
-You need x86-64 Linux, a bootstrapped [Rattle](https://github.com/anthropics/rattle)
-checkout at the commit pinned in `MODULE.bazel`, and `bazel` and `node` on `PATH`.
-The [quickstart](docs/quickstart.md#the-compiler-you-downloaded) shows how to use
-a third party's prebuilt compiler instead of a bootstrap, and what is known about it.
+To build the current sources on x86-64 Linux, [install Rattle](docs/building.md#install-rattle)
+and put `bazel` and `node` on `PATH`. [`MODULE.bazel`](MODULE.bazel) pins
+Rattle Foundation's [`v0.1.0-preview.4`](https://github.com/rattle-foundation/rattle/releases/tag/v0.1.0-preview.4)
+(`9e578227`). The [Cascabel v0.2.2 quickstart](docs/quickstart.md) uses an older compiler.
 
 ```sh
 export RATTLE_CHECKOUT=/abs/path/to/rattle/rattle   # contains build/rattle and library/

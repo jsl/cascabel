@@ -19,8 +19,9 @@ Start with `decode(input)` or `decode_with(input, limits)`, and `encode(&value)`
 
 - That `specs/Grammar.antt` says what RFC 8259 means. It was written from the RFC, and people have to read it.
 
-"Proved" is what the project's own verified build recorded, with no added axioms. The repository pins
-Rattle `3237c1496bb7`. [PROOF-STATUS.md](PROOF-STATUS.md) lists the contracts.
+The project's verified build recorded these proofs with Rattle `3237c1496bb7` and no added axioms.
+[PROOF-STATUS.md](PROOF-STATUS.md) lists the contracts. For a new build, use the Rattle revision
+pinned in [MODULE.bazel](../MODULE.bazel).
 
 ## License
 
