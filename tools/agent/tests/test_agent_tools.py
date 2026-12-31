@@ -12,14 +12,19 @@ in a scratch Bazel module, then the full check with the verified build and plant
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.dirname(HERE)
@@ -1329,7 +1334,7 @@ class PlantedBuild(unittest.TestCase):
         self.assertEqual(self.planted(built, built, code=0), ("failed", "accepted"))
         for other in ("Build completed\n",):
             self.assertEqual(self.planted(built, other, code=0), bad, other)
-        for other in ("warning: slow disk\nServer terminated abruptly\n",
+        for other in ("", "warning: slow disk\nServer terminated abruptly\n",
                       theorem + "error: expected `u64`, found `bool`\n\nfound 1 error\n",
                       theorem + "error: could not write x: No space left on device\n\nfound 1 error\n",
                       theorem + self.GOAL.split("\n", 1)[1].replace("error:", "warning:"),
@@ -2268,6 +2273,329 @@ a restriction `[ φ ↦ u ]` follows the type it restricts""".split("\n")
             self.assertEqual(r["built"], built, output)
             for flag in ("--build", "--build_tag_filters=", "--run_validations", "--output_groups=default"):
                 self.assertIn(flag, seen[0])
+
+
+class CheckRun(unittest.TestCase):
+    """Runs `main` on a small checkout, as a caller does. Stand-ins for the build steps and for Bazel, which refuses a
+    copy that has the word `bad` in src/, and a label with `..`: no theorem is checked here."""
+
+    BUGS = [{"name": "one", "file": "./src/lib.rt", "old": "good", "new": "bad"}, {"name": "two", "file": "src/other.rt", "old": "fine", "new": "bad"}]
+    FOREIGN = {"src/lib.rt": "foreign\n", "src/keep": "untouched\n", "BUILD.bazel": "# foreign\n"}
+
+    def crate(self, bugs=BUGS, files=()):
+        """A small checkout with the crate `c`, an old status.json and an old report that passed."""
+        os.makedirs(SCRATCH_ROOT, exist_ok=True)
+        mod = tempfile.mkdtemp(prefix="planted-", dir=SCRATCH_ROOT)
+        self.addCleanup(shutil.rmtree, mod, True)
+        self.write(mod, {"build.sh": "", "tools/x": "", "MODULE.bazel": "", "verify.sh": "", "dep/src/lib.rt": "dep\n",
+                         "c/BUILD.bazel": 'rattle_library(\n    name = "c",\n)\n', "c/src/lib.rt": "good\n", "c/src/other.rt": "fine\n",
+                         "c/tests/t.rs": "", "c/broken/notes": "", "c/status.json": "old status", "old.json": '{"gate": {"passed": true}}',
+                         "build/agent-planted/mine": "keep\n", "foreign": None, **dict(files)})
+        self.write(os.path.join(mod, "foreign"), self.FOREIGN)
+        if bugs is not None:
+            self.write(mod, {"c/planted.json": bugs if isinstance(bugs, bytes) else json.dumps(bugs)})
+        return mod
+
+    @staticmethod
+    def write(top, files):
+        for path, text in files.items():
+            if text is not None:
+                os.makedirs(os.path.dirname(os.path.join(top, path)), exist_ok=True)
+                with open(os.path.join(top, path), "wb") as fh:
+                    fh.write(text if isinstance(text, bytes) else text.encode())
+
+    @staticmethod
+    def read(*path):
+        with open(os.path.join(*path), encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+
+    def tree(self, folder):
+        return {os.path.relpath(os.path.join(d, n), folder): self.read(d, n) for d, _, ns in os.walk(folder) for n in ns}
+
+    def put_foreign(self, mod, place):
+        """Somebody moves PLACE away and puts another folder there."""
+        os.rename(place, os.path.join(mod, "build", "moved"))   # in build/: not a new source of the checkout
+        shutil.copytree(os.path.join(mod, "foreign"), place)
+
+    @contextlib.contextmanager
+    def standins(self, mod, during=lambda n, copy: None, build=lambda: None, axioms=()):
+        """DURING(n, copy) runs in the build number n of a copy, BUILD() in the unproved build that comes first."""
+        self.builds = []   # the names in the copy, for each build
+
+        def bazel(argv, cwd, **_):
+            target = argv[-1]
+            pkg = target[2:].split(":")[0]
+            if ".." in pkg.split("/"):
+                return {"exit": 1, "output": f"ERROR: invalid package name '{pkg}'\n", "seconds": 0}
+            copy = os.path.join(cwd, pkg)
+            bad = any("bad" in text for path, text in self.tree(copy).items() if path.startswith("src/"))
+            self.builds.append(sorted(os.listdir(copy)))
+            during(len(self.builds), copy)
+            text = PlantedBuild.GOAL if bad else "Target {target} up-to-date:\n"
+            return {"exit": int(bad), "output": text.replace("{target}", target).replace("{pkg}", pkg), "seconds": 0}
+
+        def unproved(s, *_, **__):
+            build()
+            s.update(status="passed", summary="ok")
+            return {"status": "passed", "crates": [], "own_crates": [], "binaries": [], "own_binaries": [], "commands": [],
+                    "diagnostics": [], "table": bt.Table({}, {}, "")}
+
+        def verified(s, *_):
+            s.update(status="passed", summary="1 of 1 targets proved", crates=[
+                {"crate": "c", "target": "//c:c", "verdict": "proved", "failed_step": None, "blocked_by": [], "axioms": list(axioms),
+                 "unproved_modules": [], "open_goals": {}, "log": ""}])
+        with mock.patch.object(rb, "run", bazel), mock.patch.object(ak_check, "run_build", unproved), \
+                mock.patch.object(ak_check, "run_verified", verified), mock.patch.dict(os.environ, CASCABEL_AGENT_OUT=os.path.join(mod, "out")):
+            yield
+
+    def check(self, mod, *args, crate="c", **standins):
+        """The exit status, the report on stdout and its step `planted`."""
+        out, err = io.StringIO(), io.StringIO()
+        with self.standins(mod, **standins), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ak_check.main([os.path.join(mod, crate), "--out", os.path.join(mod, "old.json"), *args])
+        self.stderr = err.getvalue()
+        report = json.loads(out.getvalue())
+        self.assertEqual(js.errors(report, json.loads(self.read(AGENT, "report.schema.json"))), [])
+        self.assertEqual(json.loads(self.read(mod, "old.json")), report)
+        return code, report, next(s for s in report["steps"] if s["name"] == "planted")
+
+    def cascabel(self, mod, *args, **standins):
+        """`cascabel check --json`: the exit status and its one document."""
+        with mock.patch.object(sys, "path", [os.path.join(ROOT, "tools", "cli"), *sys.path]):
+            from cascabelcli import commands, main as cli
+        resolved = types.SimpleNamespace(table=bt.Table({}, {}, ""), own_crates=[], own_binaries=[], order=[], notes=[])
+        crate, out = os.path.join(mod, "c"), io.StringIO()
+        with self.standins(mod, **standins), mock.patch.object(commands, "setup", lambda a, **_: (mod, crate, os.path.join(mod, "out"), resolved)), \
+                mock.patch.object(commands, "wait_for_memory", lambda wait: None), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["check", crate, "--json", *args])
+        return code, json.loads(out.getvalue())
+
+    def assert_stopped(self, mod, result, why=""):
+        code, report, planted = result
+        self.assertEqual((code, planted["status"], planted["results"]), (2, "error", []), planted)
+        self.assertIn(why, planted["summary"])
+        self.assertFalse(report["gate"]["passed"])
+        self.assertIn("planted", report["gate"]["failed_steps"])
+        self.assertEqual(report["next_actions"][0]["action"], "tool-error")
+        self.assertEqual(self.read(mod, "c", "status.json"), "old status")
+        self.assertEqual(self.read(mod, "build", "agent-planted", "mine"), "keep\n")
+
+
+class PlantedCopy(CheckRun):
+    """The copy of `--planted`: what somebody else puts in its place stays as it is, a run that is stopped is no result, and a
+    run that nobody disturbs counts each bug alone."""
+
+    def test_an_undisturbed_run_counts_and_cleans_up(self):
+        mod = self.crate()
+        code, report, planted = self.check(mod, "--planted", "--write-status")
+        self.assertEqual((code, report["gate"]["passed"], planted["status"]), (0, True, "passed"), report["gate"])
+        self.assertEqual([(r["name"], r["status"], r["refused_by"]) for r in planted["results"]], [("one", "refused", ["spend"]), ("two", "refused", ["spend"])])
+        self.assertEqual(self.builds, [["BUILD.bazel", "planted.json", "src"]] * 3)
+        tested = json.loads(self.read(mod, "c", "status.json"))["tested"]
+        self.assertEqual((tested["planted_refused"], tested["planted_total"]), (2, 2))
+        self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
+        os.unlink(os.path.join(mod, "build", "agent-planted", "mine"))
+        os.unlink(os.path.join(mod, "old.json"))   # and an --out file that is not there yet is made
+        self.assertEqual(self.check(mod, "--planted")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(mod, "build")))
+
+    def test_a_checkout_that_is_named_through_a_link(self):
+        """Or that has a link at build/ or in it. Bazel takes no label with `..`, so the valid run would fail."""
+        for link in (".", "build", "build/agent-planted"):
+            with self.subTest(link):
+                mod = self.crate()
+                place, real = os.path.normpath(os.path.join(mod, link)), mod + "-real"
+                os.rename(place, real)
+                os.symlink(real, place)
+                self.addCleanup(shutil.rmtree, real, True)
+                self.addCleanup(os.unlink, place)
+                code, _, planted = self.check(mod, "--planted", "--write-status")
+                self.assertEqual((code, planted["status"], planted["summary"]), (0, "passed", "2 of 2 planted bugs refused by the verified build"))
+                self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
+
+    def test_a_failure_of_another_target_is_no_refusal(self):
+        with mock.patch.object(PlantedBuild, "GOAL", PlantedBuild.GOAL.replace("{target}", "//crypto:crypto")):
+            code, report, planted = self.check(self.crate(), "--planted")
+        self.assertEqual((code, planted["status"], [r["status"] for r in planted["results"]]), (1, "failed", ["invalid", "invalid"]))
+        self.assertEqual(report["next_actions"][0]["action"], "planted-invalid")
+
+    def test_an_empty_list_is_no_pass(self):
+        code, report, planted = self.check(self.crate([]), "--planted")
+        self.assertEqual((code, planted["status"], report["gate"]["failed_steps"]), (1, "failed", ["planted"]))
+
+    def test_each_bug_is_alone_in_the_copy(self):
+        harmless = dict(self.BUGS[1], new="fine too")
+        for bugs, want in (([self.BUGS[0], harmless], ["refused", "accepted"]), ([harmless, self.BUGS[0]], ["accepted", "refused"])):
+            code, _, planted = self.check(self.crate(bugs), "--planted")
+            self.assertEqual((code, planted["status"], [r["status"] for r in planted["results"]]), (1, "failed", want))
+
+    def test_an_entry_that_does_not_apply(self):
+        """Nothing outside the copy is read or written, and the other bugs still count."""
+        for change in ({"file": "src/gone.rt"}, {"file": "../dep/src/lib.rt", "old": "dep"}, {"file": "src"}, {"old": "o"}, {"old": "absent"},
+                       {"file": os.path.join(SCRATCH_ROOT, "x")}):
+            with self.subTest(change):
+                mod = self.crate([dict(self.BUGS[0], **change), self.BUGS[1]])
+                code, report, planted = self.check(mod, "--planted")
+                self.assertEqual((code, [r["status"] for r in planted["results"]]), (1, ["did-not-apply", "refused"]))
+                self.assertEqual(report["next_actions"][0]["action"], "planted-stale")
+                self.assertEqual(self.read(mod, "dep/src/lib.rt"), "dep\n")
+
+    def test_a_foreign_folder_that_takes_the_place_during_a_build_stays(self):
+        for n in (1, 2, 3):   # the unchanged copy, the first bug, the second bug: then one was counted already
+            for part in ("", "src", ".."):
+                with self.subTest(build=n, part=part):
+                    mod, place = self.crate(), []
+
+                    def during(now, copy):
+                        if now == n:
+                            place.append(os.path.normpath(os.path.join(copy, part)))
+                            self.put_foreign(mod, place[0])
+                    self.assert_stopped(mod, self.check(mod, "--planted", "--write-status", during=during), "is no longer the")
+                    self.assertEqual(self.tree(place[0]), self.FOREIGN)
+                    self.assertEqual(len(self.builds), n)
+
+    def test_a_change_during_a_build_stops_the_run(self):
+        for n in (1, 2, 3):
+            for path, why in (("BUILD.bazel", "edited"), ("src/new.rt", "added"), ("../BUILD.bazel", "added"), ("CRATE/src/lib.rt", "a source changed"),
+                              ("CRATE/../dep/src/lib.rt", "a source changed")):
+                with self.subTest(build=n, path=path):
+                    mod = self.crate()
+
+                    def during(now, copy):
+                        if now == n:
+                            with open(os.path.join(copy, path.replace("CRATE", os.path.join(mod, "c"))), "a", encoding="utf-8") as fh:
+                                fh.write("// somebody else\n")
+                    self.assert_stopped(mod, self.check(mod, "--planted", "--write-status", during=during), why)
+
+    def test_a_change_while_an_accepted_bug_is_built_stops_the_run(self):
+        """The report then names the change, and does not blame the contract."""
+        for path in ("BUILD.bazel", "CRATE/src/lib.rt"):
+            with self.subTest(path):
+                mod = self.crate([dict(self.BUGS[0], new="harmless")])
+
+                def during(now, copy):
+                    if now == 2:
+                        with open(os.path.join(copy, path.replace("CRATE", os.path.join(mod, "c"))), "a", encoding="utf-8") as fh:
+                            fh.write("// somebody else\n")
+                self.assert_stopped(mod, self.check(mod, "--planted", "--write-status", during=during))
+
+    def test_a_foreign_folder_between_the_builds_stays(self):
+        """While the copy is filled, before and while the bug is written, and a link in place of the file that is read."""
+        real = ak_check.evidence_planted
+        for moment in ("run", "fill", "write", "in write", "link"):
+            with self.subTest(moment):
+                mod, place = self.crate(), []
+
+                def swap(copy):
+                    if not place:
+                        place.append(copy.path)
+                        self.put_foreign(mod, copy.path)
+
+                def loaded():
+                    planted = real()
+
+                    class Swapped(planted.OwnCopy):
+                        def _make(self, key, data, mode):
+                            if moment == "fill" and key[0] == "src" or moment == "in write" and data == b"bad\n":
+                                swap(self)
+                            super()._make(key, data, mode)
+
+                        def write(self, name, text):
+                            if moment == "write":
+                                swap(self)
+                            super().write(name, text)
+
+                        def fill(self, *args, **kwargs):
+                            super().fill(*args, **kwargs)
+                            if moment == "link" and self_test.builds:
+                                os.unlink(os.path.join(self.path, "src", "lib.rt"))
+                                os.symlink(os.path.join(mod, "dep", "src", "lib.rt"), os.path.join(self.path, "src", "lib.rt"))
+                    self_test = self
+                    planted.OwnCopy = Swapped
+                    return planted
+
+                def mktemp(prefix, dir):
+                    path = os.path.join(dir, prefix + "x")
+                    if moment == "run":
+                        place.append(path)
+                        shutil.copytree(os.path.join(mod, "foreign"), path)
+                    return path
+                with mock.patch.object(ak_check, "evidence_planted", loaded), mock.patch.object(tempfile, "mktemp", mktemp):
+                    self.assert_stopped(mod, self.check(mod, "--planted", "--write-status"))
+                self.assertLessEqual(len(self.builds), 1)
+                self.assertEqual(self.read(mod, "dep/src/lib.rt"), "dep\n")
+                if place:
+                    self.assertEqual(self.tree(place[0]), self.FOREIGN)
+
+    def test_a_module_with_a_folder_of_another_checkout(self):
+        """Its dependency differs at the start, or is changed while a copy is built: a refusal could be of that."""
+        for n in (0, 1, 2, 3):
+            with self.subTest(build=n):
+                mod = self.crate()
+                other = mod + "-module"   # beside the checkout: a change there is no change of a source of the checkout
+                self.addCleanup(shutil.rmtree, other, True)
+                self.write(other, {"MODULE.bazel": "", "verify.sh": "", "dep/src/lib.rt": "dep\n" if n else "other\n"})
+                shutil.copytree(os.path.join(mod, "c"), os.path.join(other, "c"))
+                s = ak_check.step("planted")
+                with self.standins(mod, during=lambda now, copy: now == n and self.write(other, {"dep/src/lib.rt": "other\n"})):
+                    ak_check.run_planted(s, mod, os.path.join(other, "c"), mod, "/rattle")
+                self.assertEqual((s["status"], s["results"], len(self.builds)), ("error", [], n), s)
+                self.assertIn("is not that of the checkout", s["summary"])
+
+    def test_what_cannot_be_read_is_an_error_in_the_report(self):
+        one = self.BUGS[0]
+        for bugs, files, why in ((b"{", {}, "planted.json: "), (b"\xff[]", {}, "planted.json: "), (b"[" * 200000, {}, "planted.json: "),
+                                 (b"{}", {}, "not a list"), ([{"name": "x"}], {}, "not a list"),
+                                 ([{k: one[k] for k in ("file", "old", "new")}], {}, "not a list"), ([1], {}, "not a list"), ([dict(one, old=1)], {}, "not a list"),
+                                 ([dict(one, new="\ud800")], {}, "./src/lib.rt: "), ([one], {"c/src/lib.rt": b"good\xff"}, "./src/lib.rt: ")):
+            with self.subTest(why=why, bugs=str(bugs)[:40]):
+                mod = self.crate(bugs, files)
+                self.assert_stopped(mod, self.check(mod, "--planted", "--write-status"), why)
+                self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
+        with mock.patch.object(ak_check, "evidence_planted", side_effect=FileNotFoundError("no planted.py")):
+            mod = self.crate()
+            self.assert_stopped(mod, self.check(mod, "--planted", "--write-status"), "no planted.py")
+
+    def test_an_interrupted_run_leaves_no_copy_and_no_old_report(self):
+        self.addCleanup(signal.signal, signal.SIGINT, signal.signal(signal.SIGINT, signal.default_int_handler))   # a background job ignores it
+        for when in (1, 2):
+            mod = self.crate()
+            os.rename(os.path.join(mod, "old.json"), os.path.join(mod, "real.json"))
+            os.symlink("real.json", os.path.join(mod, "old.json"))
+            stopped = []
+            try:
+                self.check(mod, "--planted", "--write-status", during=lambda n, copy: signal.raise_signal(signal.SIGINT) if n == when else None)
+            except KeyboardInterrupt:   # caught here: it would end the test run
+                stopped.append(len(self.builds))
+            self.assertEqual(stopped, [when])
+            self.assertEqual(os.listdir(os.path.join(mod, "build", "agent-planted")), ["mine"])
+            self.assertEqual((self.read(mod, "real.json"), os.path.islink(os.path.join(mod, "old.json"))), ("", True))
+            self.assertEqual(self.read(mod, "c", "status.json"), "old status")
+
+    def test_a_run_that_cannot_start_leaves_no_old_report(self):
+        for crate in ("gone", "c"):   # no folder; not in a checkout
+            mod = self.crate()
+            with mock.patch.object(ak_check, "repo_root", lambda _: None), contextlib.redirect_stderr(io.StringIO()), contextlib.suppress(SystemExit):
+                self.assertEqual(ak_check.main([os.path.join(mod, crate), "--out", os.path.join(mod, "old.json")]), 2)
+            self.assertEqual(self.read(mod, "old.json"), "")
+
+    def test_the_reason_comes_before_what_does_not_fail_the_gate(self):
+        """An axiom to review is no reason for a run that was stopped; `cascabel check` names the first action."""
+        def during(n, copy):
+            self.put_foreign(mod, copy)
+        mod = self.crate()
+        code, report, _ = self.check(mod, "--planted", during=during, axioms=["a"])
+        self.assertEqual((code, [a["action"] for a in report["next_actions"]][:2]), (2, ["tool-error", "review-trust"]))
+        mod = self.crate()
+        code, doc = self.cascabel(mod, "--planted", "--write-status", during=during, axioms=["a"])
+        self.assertEqual((code, doc["ok"], doc["code"], doc["data"]["report"]["gate"]["passed"]), (1, False, "tool-error", False))
+        self.assertEqual(self.read(mod, "c", "status.json"), "old status")
+        code, doc = self.cascabel(self.crate(), "--planted")
+        self.assertEqual((code, doc["ok"]), (0, True))
+        for advice in ("ignored-line", "review-trust", "lint-warning", "adopt-lock"):
+            acts = [{"action": "fix-selfcheck"}, {"action": advice}]   # a step that failed earlier is still named first
+            ak_check.add_blocking(acts, "tool-error", "")
+            self.assertEqual([a["action"] for a in acts], ["fix-selfcheck", "tool-error", advice])
 
 
 @unittest.skipUnless(os.environ.get("AGENTKIT_E2E") == "1", "set AGENTKIT_E2E=1 for the end-to-end verified-build test")

@@ -11,13 +11,15 @@ tools/agent/REPORT.md and tools/agent/report.schema.json). The exit status is th
     tools/agent/check DIR --write-status  also write DIR/status.json from this run
     tools/agent/check DIR --planted       run DIR/planted.json's bugs through the verified build
 
-Exit status: 0 the gate passed; 1 it did not (a step failed); 2 usage or environment error.
+Exit status: 0 the gate passed; 1 it did not (a step failed); 2 usage or environment error, or a
+`planted` step that ended in `error`.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -349,6 +351,29 @@ def run_verified(s, root, directory, out, checkout, only):
     return r
 
 
+class PlantedError(RuntimeError):
+    """tools/evidence/planted.py stops the run: a copy that is not as it was made, a source that changed, a module of another checkout."""
+
+
+def evidence(name):
+    """The module tools/evidence/NAME.py, by its path, and new each time: planted.py keeps the state of one run."""
+    sys.dont_write_bytecode = True   # nothing new in the checkout
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "../../evidence", name + ".py")
+    spec = importlib.util.spec_from_file_location("evidence_" + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def evidence_planted():
+    planted = evidence("planted")
+
+    def stop(why):   # its own prints to stdout, where the report goes, and ends the process
+        raise PlantedError(why)
+    planted.stop = stop
+    return planted
+
+
 def bazel_build(mroot, target, checkout, timeout=1800):
     argv = [hp.bazel(), "build"]
     if not os.path.exists(os.path.join(mroot, ".bazelrc.user")):
@@ -531,7 +556,9 @@ def failed_proofs(r, target, prefix, edited=None, crates=None):
 def run_planted(s, root, directory, out, checkout):
     """DIR/planted.json: [{"name", "file", "old", "new", "refused_by"}]. Each is applied to a copy
     of DIR inside the module (build/agent-planted/). The verified build must prove the unchanged copy
-    and refuse each bug: a proof of this crate must fail, the one that the optional "refused_by" names."""
+    and refuse each bug: a proof of this crate must fail, the one that the optional "refused_by" names.
+    The copy is an OwnCopy (tools/evidence/planted.py): what somebody else puts in its place is neither written to nor
+    removed. The run then ends in `error`, without results, and so it does if a source changes or cannot be read."""
     t = time.time()
     path = os.path.join(directory, "planted.json")
     if not os.path.exists(path):
@@ -542,33 +569,56 @@ def run_planted(s, root, directory, out, checkout):
     if not targets:
         s["summary"] = "no Bazel target to build the planted bugs with"
         return
-    bugs = json.load(open(path, encoding="utf-8"))
-    os.makedirs(os.path.join(mroot, "build", "agent-planted"), exist_ok=True)
-    work = tempfile.mkdtemp(prefix="run-", dir=os.path.join(mroot, "build", "agent-planted"))
-    prefix = os.path.relpath(work, mroot) + "/"
-    pkg = prefix + os.path.basename(os.path.abspath(directory))
-    copy = os.path.join(mroot, pkg)
-    target = f"//{pkg}:{targets[0].split(':')[-1]}"
+    top = os.path.join(mroot, "build", "agent-planted")
+    run = own = None
     results = []
+    reading = "planted.json"
     try:
+        with open(path, encoding="utf-8") as fh:
+            bugs = json.load(fh)
+        if not isinstance(bugs, list) or not all(isinstance(b, dict) and "name" in b and all(isinstance(b.get(k), str) for k in ("file", "old", "new"))
+                                                 for b in bugs):
+            raise PlantedError("planted.json is not a list of {name, file, old, new}")
+        planted = evidence_planted()
+        planted.watch(root)
+        os.makedirs(top, exist_ok=True)
+        run = planted.OwnCopy(tempfile.mktemp(prefix="run-", dir=top))
+        prefix = f"build/agent-planted/{os.path.basename(run.path)}/"   # not from run.path, which is resolved: a link would give a label with `..`
+        pkg = prefix + os.path.basename(os.path.abspath(directory))
+        own = planted.OwnCopy(os.path.join(mroot, pkg))
+        target = f"//{pkg}:{targets[0].split(':')[-1]}"
+
+        def build():
+            """The build, if before it and after it everything is as this run made or found it."""
+            planted.same_module(mroot, root)
+            r = bazel_build(mroot, target, checkout)
+            planted.same_sources()
+            planted.same_module(mroot, root)
+            own.check()
+            run.check()
+            return r
         for bug in [None] + bugs:
-            shutil.rmtree(copy, ignore_errors=True)
-            shutil.copytree(directory, copy, ignore=shutil.ignore_patterns("tests", "broken", "status.json"))
+            own.fill(directory, ignore=("tests", "broken", "status.json"))
             if bug is None:
-                r = bazel_build(mroot, target, checkout)
+                r = build()
                 if not r["built"]:
                     s["status"] = "failed"
                     s["seconds"] = round(time.time() - t, 2)
                     s["summary"] = "no planted bug counted: the unchanged copy is not built and proved: " + r["output"][-300:]
                     return
                 continue
-            p = os.path.join(copy, bug["file"])
-            text = open(p, encoding="utf-8").read()
+            key = tuple(os.path.normpath(bug["file"]).split("/"))   # as in own.files, where no name is `..` or empty
+            if key not in own.files:
+                results.append({"name": bug["name"], "status": "did-not-apply"})
+                continue
+            reading = bug["file"]
+            with open(key[-1], encoding="utf-8", opener=lambda n, flags: os.open(n, flags | os.O_NOFOLLOW, dir_fd=own.dirs[key[:-1]])) as fh:
+                text = fh.read()
             if text.count(bug["old"]) != 1:
                 results.append({"name": bug["name"], "status": "did-not-apply"})
                 continue
-            open(p, "w", encoding="utf-8").write(text.replace(bug["old"], bug["new"]))
-            r = bazel_build(mroot, target, checkout)
+            own.write("/".join(key), text.replace(bug["old"], bug["new"]))
+            r = build()
             ds = diag.parse_rattle(r["output"], mroot)
             goals = [f"{d.get('function')}: goal {diag.goal_at(g)}" for d in ds for g in d.get("goals", [])]
             first = syntax_error(r, target) or (goals[0] if goals else next((d["message"] for d in ds), ""))
@@ -578,12 +628,21 @@ def run_planted(s, root, directory, out, checkout):
             status = "accepted" if r["built"] else "refused" if named else "invalid"
             results.append({"name": bug["name"], "status": status, "refused_by": proofs,
                             "first_goal_or_error": first[:300], "seconds": r["seconds"]})
+    except (PlantedError, OSError, ValueError, RecursionError) as e:   # ValueError: no UTF-8, no JSON
+        s["status"] = "error"
+        s["seconds"] = round(time.time() - t, 2)
+        s["summary"] = "stopped, nothing counted: " + ("" if isinstance(e, (PlantedError, OSError)) else f"{reading}: ") + str(e)
+        s["results"] = []
+        return
     finally:
-        shutil.rmtree(work, ignore_errors=True)
-        try:
-            os.removedirs(os.path.dirname(work))
-        except OSError:
-            pass
+        for made in (own, run):
+            if made is not None:
+                made.remove()
+        if run is not None:
+            try:
+                os.removedirs(top)
+            except OSError:
+                pass
     s["results"] = results
     s["seconds"] = round(time.time() - t, 2)
     bad = [x for x in results if x["status"] != "refused"]
@@ -632,6 +691,12 @@ def proof_status(report, crate_dirs, root):
                 entry["open"] = [f"(whole crate) blocked by {' '.join(row['blocked_by'])}"]
         out.append(entry)
     return out
+
+
+def add_blocking(acts, code, text):
+    """Before the actions that do not fail the gate: `cascabel check` reports the first one as the reason."""
+    at = next((i for i, a in enumerate(acts) if a["action"] in ("ignored-line", "review-trust", "lint-warning", "adopt-lock")), len(acts))
+    acts.insert(at, {"action": code, "text": text})
 
 
 def next_actions(report) -> list:
@@ -700,7 +765,10 @@ def next_actions(report) -> list:
             add("review-trust", f"{c['target']} takes on trust axioms {c['axioms'] or 'none'} and unproved modules {c['unproved_modules'] or 'none'}: each needs a reviewed reason in PROOF-STATUS.md")
     if v and v["status"] == "error":
         add("verify-not-run", f"the verified build did not run: {v['summary']}")
-    for x in (by.get("planted") or {}).get("results", []):
+    pl = by.get("planted") or {}
+    if pl.get("status") == "error":
+        add_blocking(acts, "tool-error", f"the planted bugs were not checked: {pl['summary']}")
+    for x in pl.get("results", []):
         if x["status"] == "accepted":
             add("planted-accepted", f"planted bug '{x['name']}' was ACCEPTED by the verified build: the contract is too weak to rule it out; strengthen it")
         elif x["status"] == "invalid":
@@ -820,7 +888,7 @@ def check(directory: str, fast=False, only=None, planted=False, strict_lint=Fals
         report["next_actions"].insert(0, {"action": "nothing-to-build",
                                           "text": f"nothing to build: {sb['summary']}; add a crates.txt (tools/agent/new shows the layout)"})
     report["seconds"] = round(time.time() - started, 2)
-    if write_status:
+    if write_status and sp["status"] != "error":
         write_status_json(report, directory, crate_dirs, root)
     return report
 
@@ -896,6 +964,8 @@ def main(argv=None) -> int:
     ap.add_argument("--write-status", action="store_true", help="write DIR/status.json from this run")
     ap.add_argument("--bazel-shutdown", action="store_true", help="stop this module's Bazel server afterwards")
     a = ap.parse_args(argv)
+    if a.out and os.path.isfile(a.out):
+        os.truncate(a.out, 0)   # no old report, however this run ends. A link and what it leads to stay
     if not os.path.isdir(a.dir):
         print(f"check: no folder {a.dir}", file=sys.stderr)
         return 2
@@ -909,4 +979,6 @@ def main(argv=None) -> int:
         with open(a.out, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
     sys.stdout.write(render_md(report) if a.md else text + "\n")
+    if any(s["name"] == "planted" and s["status"] == "error" for s in report["steps"]):
+        return 2
     return 0 if report["gate"]["passed"] else 1
