@@ -12,9 +12,9 @@ module(name = "cascabel")
 bazel_dep(name = "rattle")
 git_override(
     module_name = "rattle",
-    remote = "https://github.com/anthropics/rattle",
-    # `git -C "$RATTLE_CHECKOUT" rev-parse HEAD`, the checkout every proof in this repo was checked with.
-    commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    remote = "https://github.com/rattle-foundation/rattle",
+    # Rattle Foundation v0.1.0-preview.4. Keep this commit in sync with Shed.toml.
+    commit = "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
     # The module is the repository's `rattle` folder. Its `antt` folder links to `../../antt` and its
     # rules look for `../x86-model`; with strip_prefix Bazel keeps the whole clone in `.tmp_git_root`
     # and links the folder's entries, so both are still found.
@@ -72,6 +72,15 @@ register_toolchains("@rust_toolchains//:all")
 # Cargo.lock (exact versions and checksums). Fetched from crates.io only when a //tls target is
 # built (docs/tls.md, "Building").
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+# ring builds C files with debug information under a per-action sandbox.
+# Keep that information, with paths relative to the Bazel execution root.
+# The conditional verdict identifies the bytes of the entire TLS executable.
+crate.annotation(
+    crate = "ring",
+    repositories = ["tls_crates"],
+    version = "0.17.14",
+    build_script_env = {"CFLAGS": "-fdebug-prefix-map=$${pwd}=."},
+)
 crate.from_cargo(
     name = "tls_crates",
     cargo_lockfile = "//tls/rust:Cargo.lock",

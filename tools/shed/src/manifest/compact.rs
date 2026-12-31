@@ -2,7 +2,7 @@
 use super::*;
 use toml::Value;
 
-const DEFAULT_RATTLE: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
+const DEFAULT_RATTLE: &str = "9e57822798fe1ee3dd8db771fc9cd88ac631c053";
 
 pub(super) fn unsupported(reason: &str) -> ShedError {
     ShedError::InvalidFieldValue {
