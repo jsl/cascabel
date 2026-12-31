@@ -57,7 +57,8 @@
   "name": "feed takes bytes after the body ends",
   "file": "src/decode.rt",
   "old": "        if is_finished(d) {\n            return i;\n        }\n        step(d, input[i], out);",
-  "new": "        step(d, input[i], out);"
+  "new": "        if is_finished(d) {\n            if i == 0 { return input.len(); }\n            return i;\n        }\n        step(d, input[i], out);",
+  "refused_by": "decode-feed"
  },
  {
   "name": "forbidden trailers miss Host",
