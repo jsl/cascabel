@@ -34,14 +34,20 @@ How large can a display name get when rendered as HTML text? An ampersand become
 
 Read [the byte mapping](../core/specs/Lib.antt), [the function contract](../core/src/lib.rt) and [the proof](../core/proofs/Safety.antt). Search for `escape_text-bound`. The proof first bounds one byte, then uses the length of concatenated lists to extend the bound to any input. The function's exact-output contract connects the theorem to the implementation. This bounds the encoded content alone. Tags, enclosing markup and the rest of the response cost additional bytes.
 
-On x86-64 Linux, use the [quickstart's Rattle setup](quickstart.md#steps) for the prebuilt compiler. The quickstart checks out `v0.2.2`, which predates `escape_text-bound`. Use a checkout of `main` for this walkthrough. Both commands were checked on the tree of `1323e8d`. See [building Cascabel](building.md) for repository setup. The second command requires Bazel 9.3.1. Run both commands from the repo root.
+On x86-64 Linux, follow [quickstart steps 1–3](quickstart.md#steps) to set up Rattle with the prebuilt compiler. Continue from the directory created in step 1. The quickstart's `v0.2.2` checkout predates `escape_text-bound`, so clone `main` beside `rattle/` as shown below. To reproduce the checked tree, run `git checkout --detach 1323e8d` immediately after `cd cascabel`.
+
+Install Python 3.11 or later and a C compiler as described in the [build requirements](building.md#requirements). The proof check also requires Bazel 9.3.1. Set `RATTLE_CHECKOUT` to the absolute path to the nested directory containing `build/rattle` and `library/`.
 
 ```sh
+git clone --branch main https://github.com/jsl/cascabel.git
+cd cascabel
+unset RATTLE
+export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"
 tools/agent/check core --fast
 VERIFY_STRICT=1 ./verify.sh //core:cascabel_core
 ```
 
-The first command runs examples. The second checks the theorem. In a disposable branch, try changing the final factor from five to four. A single ampersand disproves that claim. Check that the theorem step rejects the change, restore five and rerun. An environment or syntax error tells you nothing about the bound.
+The fast check runs the core self-check in an unproved build. The strict check verifies the theorem. In a disposable branch, try changing the final factor from five to four. A single ampersand disproves that claim. Check that the theorem step rejects the change, restore five and rerun. An environment or syntax error tells you nothing about the bound.
 
 Two small extensions are available to contributors.
 
