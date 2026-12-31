@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 import application
 import check
@@ -571,7 +572,7 @@ def arguments(argv=None):
     return parser.parse_args(argv)
 
 
-def main():
+def run():
     args = arguments()
     base = Path(os.environ.get("CASCABEL_SCRATCH", Path.home() / ".cache/cascabel")).resolve()
     scratch = Path(os.environ.get("TMPDIR", base / "production-evidence")).resolve()
@@ -623,9 +624,14 @@ def main():
         print(check.render(dict(before, checks=checks, inventory=observed, result="passed")), end="")
 
 
-if __name__ == "__main__":
+def main():
     try:
-        main()
-    except (OSError, ValueError) as error:
+        run()
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ET.ParseError) as error:
         print(f"Production evidence unavailable: {error}", file=sys.stderr)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,7 +1,9 @@
 """Negative release checks, independent of live sockets or a running database."""
 import copy
 import hashlib
+import io
 import json
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
@@ -28,6 +30,9 @@ class ProductionChecks(unittest.TestCase):
 
     def test_inventory_roots_and_ffi(self):
         actual = self.inventory()
+        self.assertEqual(actual["sqlite"]["fixture"]["builder_sha256"],
+                         self.expected["sqlite"]["fixture"]["builder_sha256"],
+                         "sqlite.fixture.builder_sha256 for build-sqlite-fixture.sh differs from expected.json")
         self.assertEqual(actual, self.expected)
         foreign = actual["sqlite"]["foreign"]
         self.assertEqual(len(foreign["declarations"]), 26)
@@ -43,11 +48,12 @@ class ProductionChecks(unittest.TestCase):
                              {"sha256": hashlib.sha256(raw).hexdigest(), "symbols": foreign["assumptions"]})
         self.assertEqual(p.bind(self.expected, actual, self.done, {}, {}), list(p.CHECKS))
 
-    def paired_verdicts(self):
+    def paired_verdicts(self, suffix=b""):
         sources = self.sources()
         body = sources["committed"]
         if "committed_check" in sources:
             body = p.verdict.body(body)
+        body += suffix
         # Synthetic executables b"check" and b"sqlite_verdict" with identical clauses.
         check = b"executable: 5 bytes, hash 830cf17637260a674ad09c09cf41a23e\n" + body
         app = b"executable: 14 bytes, hash ff345377fa76374fa8273febdea4a416\n" + body
@@ -100,6 +106,29 @@ class ProductionChecks(unittest.TestCase):
         verdicts[p.SQLITE_VERDICT]["rattle"] = p.HEADERLESS_RATTLE
         with self.assertRaisesRegex(ValueError, "different Rattle revisions"):
             self.foreign(verdicts=verdicts, committed=app, committed_check=check)
+
+    def test_archived_inventory_still_requires_the_conditional_heading(self):
+        verdicts, app, _ = self.paired_verdicts()
+        invalid = p.verdict.body(app).removeprefix(p.verdict.HEADING)
+        for graph in verdicts.values():
+            graph["rattle"] = p.HEADERLESS_RATTLE
+            graph["foreign_verdict"]["sha256"] = hashlib.sha256(invalid).hexdigest()
+        with self.assertRaisesRegex(ValueError, "expected one headerless SQLite inventory"):
+            self.foreign(verdicts=verdicts, committed=invalid, committed_check=None)
+
+    def test_matching_sqlite_verdicts_cannot_add_logical_axioms(self):
+        verdicts, app, check = self.paired_verdicts(
+            b"\nthis verdict is conditional: its proofs may use these axioms\n\nRattle.db_sqlite.Lemma.trust\n")
+        with self.assertRaisesRegex(ValueError, "verdict lists logical axioms"):
+            self.foreign(verdicts=verdicts, committed=app, committed_check=check)
+
+    def test_build_and_inventory_failures_report_unavailable(self):
+        for error in (subprocess.CalledProcessError(1, ["rattle", "--version"]), KeyError("targets"),
+                      TypeError("invalid graph"), p.release.ET.ParseError("invalid query XML")):
+            with self.subTest(error=error), patch.object(p, "run", side_effect=error), \
+                    patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(p.main(), 2)
+                self.assertEqual(stderr.getvalue(), f"Production evidence unavailable: {error}\n")
 
     def test_fixture_keeps_its_tested_only_label(self):
         # The harness runs an --unproved image on the system library. It has no verdict of its
