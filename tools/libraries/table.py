@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""The table at the top of docs/libraries.md, generated from what the runs wrote.
+"""Draft selected rows for the table in docs/libraries.md.
 
     python3 tools/libraries/table.py VERIFY_OUTPUT.md > table.md
+    python3 -m unittest discover -s tools/libraries
 
-VERIFY_OUTPUT.md is what ./verify.sh printed (its Markdown table). Each library's
-status.json gives the counts (written by that folder's check-with-rattle.sh from its last
-run with its verified build; the root check puts it back after its own unproved run). The
-Proved column is ONLY verify.sh's verdict per crate in this repository: a lane's own
-verified build in a scratch module is not counted here.
+Proved uses only the per-crate verdicts in VERIFY_OUTPUT.md, the Markdown table
+from ./verify.sh. Tested uses counts from each library's status.json. For demos
+and planted bugs it shows only the number refused, omitting totals and unchecked
+demos. The table in the docs also uses results recorded elsewhere.
 """
 import json
 import os
