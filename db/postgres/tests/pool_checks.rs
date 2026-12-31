@@ -2366,10 +2366,13 @@ impl AdminClient {
         }
     }
 
-    fn idle_pool_pids(&mut self) -> Result<Vec<i64>, String> {
-        let rows = self.query_text_rows(
-            "SELECT pid::bigint FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database() AND pid <> pg_catalog.pg_backend_pid() AND application_name = 'cascabel-db' AND state = 'idle' ORDER BY pid",
-        )?;
+    /// The library's sessions that hold a lock on a table of `schema`. A schema of this run is used by
+    /// nobody else, so these are sessions of this run, whatever else is connected to the server.
+    fn pids_using(&mut self, schema: &str) -> Result<Vec<i64>, String> {
+        let rows = self.query_text_rows(&format!(
+            "SELECT DISTINCT a.pid::bigint FROM pg_catalog.pg_stat_activity a JOIN pg_catalog.pg_locks l ON l.pid = a.pid JOIN pg_catalog.pg_class r ON r.oid = l.relation WHERE a.datname = pg_catalog.current_database() AND a.application_name = 'cascabel-db' AND r.relnamespace = '\"{}\"'::regnamespace ORDER BY 1",
+            schema
+        ))?;
         let mut pids = Vec::with_capacity(rows.len());
         for r in rows {
             let pid = r.parse::<i64>().map_err(|_| format!("invalid backend pid: {}", r))?;
@@ -2678,28 +2681,24 @@ pub fn live_checks(c: &mut Checks) {
         st_warm.idle_read == 1 && st_warm.idle_write == 1 && st_warm.active_read == 0 && st_warm.active_write == 0,
         &format!("live pool: expected exactly 1 idle read + 1 idle write before termination (got r={} w={} ar={} aw={})", st_warm.idle_read, st_warm.idle_write, st_warm.active_read, st_warm.active_write),
     );
-    // Wait until pool_b's terminated backends have exited pg_stat_activity so only pool_a's 2 idle PIDs remain.
-    let wait_start = Instant::now();
+    // Name pool_a's two sessions while both hold a table of its schema, then give them back.
     let mut target_pids: Vec<i64> = Vec::new();
-    while wait_start.elapsed() < Duration::from_secs(2) {
-        match admin.idle_pool_pids() {
-            Ok(pids) => {
-                target_pids = pids;
-                if target_pids.len() == 2 {
-                    break;
-                }
-            }
-            Err(e) => {
-                c.fail(format!("live pool: idle_pool_pids failed: {}", e));
-                target_pids.clear();
-                break;
+    match (pool_a.snapshot(), stage_a(1, "2")) {
+        (Ok(mut snap), Ok(staged)) => {
+            let read = snap.lookup("notes", "note_id", LookupKey::Uuid(&k_note), &note_fields[1..]).is_ok();
+            let found = admin.pids_using(pg_a.schema());
+            let back = snap.finish().is_ok() && staged.rollback().is_ok();
+            let st = pool_a.stats();
+            match found {
+                Ok(pids) if read && back && st.idle_read == 1 && st.idle_write == 1 && st.opens == st_warm.opens => target_pids = pids,
+                other => c.fail(format!("live pool: pool_a's sessions not named: {:?}", other)),
             }
         }
-        thread::sleep(Duration::from_millis(10));
+        _ => c.fail(s("live pool: pool_a's sessions not leased")),
     }
     c.ok(
         target_pids.len() == 2,
-        &format!("live pool: found exactly 2 idle pool backend PIDs to terminate (got {:?})", target_pids),
+        &format!("live pool: found exactly pool_a's 2 backend PIDs to terminate (got {:?})", target_pids),
     );
     if target_pids.len() == 2 {
         match admin.terminate_pids_and_wait(&target_pids) {

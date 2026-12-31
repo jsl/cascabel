@@ -29,6 +29,14 @@ fn hex(k: &Key) -> String {
     k.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+/// Condition on pg_stat_activity: the session has the stream lock of `k`, which one session at a time
+/// can have. Only the call under test takes the lock of its key, so this is not a session of somebody else.
+fn holds(k: &Key) -> String {
+    format!("pid IN (SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database WHERE d.datname = current_database() \
+        AND l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted \
+        AND (l.classid::bigint << 32 | l.objid::bigint) = hashtextextended('{}' || '{}'::uuid, 0))", NS, hex(k))
+}
+
 fn rel(table: &str) -> VersionedRelation<'_> {
     VersionedRelation { table, fields: &FIELDS }
 }
@@ -144,10 +152,10 @@ impl Server {
             if equal { "1" } else { "i" }, hex(k), n)).is_ok()
     }
 
-    /// Ends the session that `until` found, if it is still one of the library in this database.
-    fn end_session(&mut self, pid: i64) -> bool {
+    /// Ends the session that `until` found, if it still holds the stream lock of `k`.
+    fn end_session(&mut self, pid: i64, k: &Key) -> bool {
         self.number(&format!("SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
-            WHERE pid = {} AND datname = current_database() AND usename = current_user AND application_name = 'cascabel-db'", pid)) == 1
+            WHERE pid = {} AND datname = current_database() AND usename = current_user AND application_name = 'cascabel-db' AND {}", pid, holds(k))) == 1
     }
 
     /// `pg_reload_conf` for `setting`, waited for in this session and, through a checkpoint, in the checkpointer.
@@ -386,8 +394,8 @@ fn at_commit(server: &mut Server, c: &mut Checks) {
         let ready = server.seed("owned_waiting", &k, 2, false)
             && server.writer.exec_sql("BEGIN; SELECT pg_advisory_xact_lock(193)").is_ok();
         let cleaner = std::thread::spawn(move || clean(call, k, "owned_waiting", 2));
-        let pid = server.until("query = 'COMMIT' AND wait_event = 'advisory'").unwrap_or(0);
-        let ended = server.end_session(pid);
+        let pid = server.until(&format!("query = 'COMMIT' AND wait_event = 'advisory' AND {}", holds(&k))).unwrap_or(0);
+        let ended = server.end_session(pid, &k);
         let r = cleaner.join().unwrap_or(Got::Refused);
         let released = server.writer.exec_sql("ROLLBACK").is_ok();
         c.ok(ready && ended && released && lost(&r) && server.rows("owned_waiting", &k) == 2 && server.written(&k) == (0, 0),
@@ -397,8 +405,8 @@ fn at_commit(server: &mut Server, c: &mut Checks) {
         let k = key(90 + i);
         let ready = server.seed("owned", &k, 2, false) && server.standby("SET synchronous_standby_names = 'nobody'", "nobody");
         let cleaner = std::thread::spawn(move || clean(call, k, "owned", 2));
-        let pid = server.until("wait_event = 'SyncRep'").unwrap_or(0);
-        let ended = server.end_session(pid);
+        let pid = server.until(&format!("wait_event = 'SyncRep' AND {}", holds(&k))).unwrap_or(0);
+        let ended = server.end_session(pid, &k);
         let reset = server.standby("RESET synchronous_standby_names", "");
         let r = cleaner.join().unwrap_or(Got::Refused);
         c.ok(ready && ended && reset && lost(&r) && server.rows("owned", &k) == 0 && server.written(&k) == (1, 1),
