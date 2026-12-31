@@ -2,8 +2,9 @@
 
 This Linux loopback fixture exercises a document approval workflow through
 Cascabel's public APIs. The [saved inventory](../examples/production_evidence/expected.json)
-uses Rattle `3237c1496`. With the Foundation pin, both the lifecycle check
-and `--candidate` require new reviewed inventories for the two SQLite executables.
+records the [Rattle Foundation pin](../MODULE.bazel) for all four graphs.
+Both the lifecycle check and `--candidate` require a separate inventory for
+each SQLite executable, including its header.
 
 Set up the [build environment](building.md#environment) in a clean Cascabel
 checkout. Use a clean `RATTLE_CHECKOUT` containing `build/rattle` at the commit

@@ -64,7 +64,7 @@
     "fixture": {
       "adapter_sha256": "52823314a439f112cbdeeade2d967f01beda8d286951aa24c6946030999e3be1",
       "assurance": "tested only, no binary verdict",
-      "builder_sha256": "d348b1a0c100e4a95635c80588fc93f2d5ade8563d93f9388cc426ee34db1dfe",
+      "builder_sha256": "5a4eae56f1cc3875c510cb9dcb7d9b42d878a2ac8a41b95fb57438fd0397ba09",
       "library": "system SQLite library, not the pinned amalgamation"
     },
     "foreign": {
@@ -126,7 +126,7 @@
         "sqlite3_libversion_number"
       ],
       "ffi_sha256": "b01aec6844028d2853a50549d3a7d1faf2ce4e92a54f1af0862e25bcd3738e60",
-      "inventory_sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+      "inventory_sha256": "45c12cadcc4725ca953aecb9f29a141208652a7bef4951101fa3529a68348e7a",
       "shim_sha256": "72ed5bda6c14d132e370857f7a484d943e3efcee33892a464112bffb99636995"
     },
     "verdicts": {
@@ -195,6 +195,7 @@
               "any-outline-unproved",
               "mem-unproved",
               "object-unproved",
+              "ptr-unproved",
               "slice-disjoint-unproved"
             ]
           },
@@ -203,6 +204,7 @@
               "any-outline-unproved",
               "mem-unproved",
               "object-unproved",
+              "ptr-unproved",
               "slice-disjoint-unproved"
             ]
           },
@@ -210,6 +212,10 @@
             "--unproved-module": [
               "error-unproved",
               "object-unproved",
+              "os-unproved",
+              "process-child",
+              "process-launch",
+              "process-spawn",
               "rc-object-counts-unproved",
               "string-unproved",
               "sync-arc-object-counts-unproved"
@@ -219,6 +225,10 @@
             "--unproved-module": [
               "error-unproved",
               "object-unproved",
+              "os-unproved",
+              "process-child",
+              "process-launch",
+              "process-spawn",
               "rc-object-counts-unproved",
               "string-unproved",
               "sync-arc-object-counts-unproved"
@@ -226,7 +236,7 @@
           }
         },
         "foreign_verdict": {
-          "sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+          "sha256": "2e4ce25b04b9b2fc24fd5ae59f850e6ff75319f4a1af988160f811f319c1958c",
           "symbols": [
             "db_sqlite::ffi::cascabel_sqlite_bind_blob",
             "db_sqlite::ffi::cascabel_sqlite_bind_double",
@@ -447,7 +457,7 @@
             ]
           }
         },
-        "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+        "rattle": "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
         "target": "//db/sqlite/check:check"
       },
       "//db/sqlite/verdict:sqlite_verdict": {
@@ -515,6 +525,7 @@
               "any-outline-unproved",
               "mem-unproved",
               "object-unproved",
+              "ptr-unproved",
               "slice-disjoint-unproved"
             ]
           },
@@ -523,6 +534,7 @@
               "any-outline-unproved",
               "mem-unproved",
               "object-unproved",
+              "ptr-unproved",
               "slice-disjoint-unproved"
             ]
           },
@@ -530,6 +542,10 @@
             "--unproved-module": [
               "error-unproved",
               "object-unproved",
+              "os-unproved",
+              "process-child",
+              "process-launch",
+              "process-spawn",
               "rc-object-counts-unproved",
               "string-unproved",
               "sync-arc-object-counts-unproved"
@@ -539,6 +555,10 @@
             "--unproved-module": [
               "error-unproved",
               "object-unproved",
+              "os-unproved",
+              "process-child",
+              "process-launch",
+              "process-spawn",
               "rc-object-counts-unproved",
               "string-unproved",
               "sync-arc-object-counts-unproved"
@@ -546,7 +566,7 @@
           }
         },
         "foreign_verdict": {
-          "sha256": "43edd3e0ea1d178e7849cc6ba064eacfbc64097d65e5d2c3d0015d2b72e32e59",
+          "sha256": "45c12cadcc4725ca953aecb9f29a141208652a7bef4951101fa3529a68348e7a",
           "symbols": [
             "db_sqlite::ffi::cascabel_sqlite_bind_blob",
             "db_sqlite::ffi::cascabel_sqlite_bind_double",
@@ -771,7 +791,7 @@
             ]
           }
         },
-        "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+        "rattle": "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
         "target": "//db/sqlite/verdict:sqlite_verdict"
       }
     }
@@ -818,6 +838,7 @@
           "any-outline-unproved",
           "mem-unproved",
           "object-unproved",
+          "ptr-unproved",
           "slice-disjoint-unproved"
         ]
       },
@@ -826,6 +847,7 @@
           "any-outline-unproved",
           "mem-unproved",
           "object-unproved",
+          "ptr-unproved",
           "slice-disjoint-unproved"
         ]
       },
@@ -833,6 +855,10 @@
         "--unproved-module": [
           "error-unproved",
           "object-unproved",
+          "os-unproved",
+          "process-child",
+          "process-launch",
+          "process-spawn",
           "rc-object-counts-unproved",
           "string-unproved",
           "sync-arc-object-counts-unproved"
@@ -842,6 +868,10 @@
         "--unproved-module": [
           "error-unproved",
           "object-unproved",
+          "os-unproved",
+          "process-child",
+          "process-launch",
+          "process-spawn",
           "rc-object-counts-unproved",
           "string-unproved",
           "sync-arc-object-counts-unproved"
@@ -1247,7 +1277,7 @@
         ]
       }
     },
-    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "rattle": "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
     "target": "//examples/production_evidence/store:production_store"
   },
   "web": {
@@ -1284,6 +1314,7 @@
           "any-outline-unproved",
           "mem-unproved",
           "object-unproved",
+          "ptr-unproved",
           "slice-disjoint-unproved"
         ]
       },
@@ -1292,6 +1323,7 @@
           "any-outline-unproved",
           "mem-unproved",
           "object-unproved",
+          "ptr-unproved",
           "slice-disjoint-unproved"
         ]
       },
@@ -1299,6 +1331,10 @@
         "--unproved-module": [
           "error-unproved",
           "object-unproved",
+          "os-unproved",
+          "process-child",
+          "process-launch",
+          "process-spawn",
           "rc-object-counts-unproved",
           "string-unproved",
           "sync-arc-object-counts-unproved"
@@ -1308,6 +1344,10 @@
         "--unproved-module": [
           "error-unproved",
           "object-unproved",
+          "os-unproved",
+          "process-child",
+          "process-launch",
+          "process-spawn",
           "rc-object-counts-unproved",
           "string-unproved",
           "sync-arc-object-counts-unproved"
@@ -1878,7 +1918,7 @@
         ]
       }
     },
-    "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "rattle": "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
     "target": "//examples/production_evidence:production_evidence"
   }
 }

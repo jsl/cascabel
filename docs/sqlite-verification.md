@@ -8,10 +8,9 @@ A program that uses Cascabel's SQLite backend (`db/sqlite`, crate `db_sqlite`) c
 This page lists those 26 axioms, says why we believe each one, says what none of them can express,
 and names the rest of the trusted computing base. The
 [saved report](../db/sqlite/VERDICT.txt) records the compiler pin, build,
-checks and [assumptions](../db/sqlite/verdict/sqlite_verdict.verdict.axioms).
-At `3237c1496` both programs produced the same headerless file. That report
-and its check counts apply to the old pin. The Foundation build requires a
-separate inventory for each executable and a fresh review.
+checks and separate inventories for the
+[minimal application](../db/sqlite/verdict/sqlite_verdict.verdict.axioms)
+and the self-check. At `3237c1496` the two programs shared one headerless file.
 
 ## What is proved, and how to check it
 
@@ -20,7 +19,7 @@ separate inventory for each executable and a fresh review.
 | `bazel build //db/sqlite:db_sqlite` | The crate's theorem: every function of `db_sqlite` is memory safe (Rust-dialect proof: it may still panic or loop), and every call of a foreign function meets that function's `requires`. No axiom, no `unproved` module, no `proved = False`, no hole in `proofs/`. |
 | `bazel build //db/query:db_query` | The same for `db_query`, now including `backend`, `store` and `selfcheck` (the `unproved` exclusion is gone; see `db/query/PROOF-STATUS.md`). |
 | `bazel build //db/sqlite/verdict:sqlite_verdict` | A conditional verdict for the minimal application in `db/sqlite/verdict/src/main.rs` (open, migrate, insert, read back), on exactly the 26 axioms below. |
-| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Run it with `bazel run //db/sqlite/check:check`. The saved report records `self-check: all passed (7540 checks)`. |
+| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Run it with `bazel run //db/sqlite/check:check`. The report at `3237c1496` recorded `self-check: all passed (7540 checks)`. |
 
 The targets need the SQLite amalgamation in `db/sqlite/vendor/`: run
 `db/sqlite/scripts/fetch-sqlite.sh` (3.55.0, checked against the SHA3-256 that sqlite.org
@@ -382,10 +381,10 @@ byte against their copies under `db/sqlite/`.
 | `check/check.verdict.axioms` | Self-check's header and assumptions |
 | `VERDICT.txt` | Report for both programs |
 
-A missing or stale file fails the check. This includes the transition from
-the saved headerless inventory. Even with unchanged assumptions, a different
-executable can change the header. **Running without `--check` writes all three
-files.** To prepare a candidate safely, use a separate checkout. Review both
+A missing or stale file fails the check. A different host C compiler, linker
+or libc can change the executable and its header even when the assumptions
+match. **Running without `--check` writes all three files.** To prepare
+a candidate safely, use a separate checkout. Review both
 headers and both sets of clauses before adopting any change.
 
 ## How the production evidence uses this

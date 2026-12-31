@@ -27,6 +27,7 @@
         "any-outline-unproved",
         "mem-unproved",
         "object-unproved",
+        "ptr-unproved",
         "slice-disjoint-unproved"
       ]
     },
@@ -35,6 +36,7 @@
         "any-outline-unproved",
         "mem-unproved",
         "object-unproved",
+        "ptr-unproved",
         "slice-disjoint-unproved"
       ]
     },
@@ -42,6 +44,10 @@
       "--unproved-module": [
         "error-unproved",
         "object-unproved",
+        "os-unproved",
+        "process-child",
+        "process-launch",
+        "process-spawn",
         "rc-object-counts-unproved",
         "string-unproved",
         "sync-arc-object-counts-unproved"
@@ -51,6 +57,10 @@
       "--unproved-module": [
         "error-unproved",
         "object-unproved",
+        "os-unproved",
+        "process-child",
+        "process-launch",
+        "process-spawn",
         "rc-object-counts-unproved",
         "string-unproved",
         "sync-arc-object-counts-unproved"
@@ -399,6 +409,6 @@
       ]
     }
   },
-  "rattle": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "rattle": "9e57822798fe1ee3dd8db771fc9cd88ac631c053",
   "target": "//examples/hello:hello"
 }

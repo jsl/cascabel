@@ -103,10 +103,10 @@ scripts/fetch-sqlite.sh &&                # hash-checked amalgamation in vendor/
 Rattle Foundation writes an executable header in each `.verdict.axioms` file.
 The script checks each header against its executable, then compares the remaining
 bytes across the two programs. The production harness checks the SHA-256 of
-each complete inventory, including its header. The [saved report](VERDICT.txt) at Rattle
-`3237c1496` has one headerless inventory. `--check` fails against those older
-records until the [three files](../../docs/sqlite-verification.md#reproducing)
-have been regenerated and reviewed. **Omitting `--check` writes all three files.**
+each complete inventory, including its header. `--check` compares the
+[saved report](VERDICT.txt) and [both inventories](../../docs/sqlite-verification.md#reproducing)
+byte for byte with the new outputs. Even a change confined to the executable
+header fails this check. **Omitting `--check` writes all three files.**
 
 For individual builds or the unproved checks, use the commands below.
 

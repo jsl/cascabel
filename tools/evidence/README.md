@@ -5,9 +5,8 @@ is a local check of the persistence libraries. From the Cascabel root, set up
 the [build environment](../../docs/building.md#environment) with a clean
 Rattle checkout at the pin in `MODULE.bazel`.
 
-The reviewed baselines record Rattle `3237c1496`. A build with Rattle
-Foundation `v0.1.0-preview.4` changes the pin and standard library exclusions.
-Expect the comparisons to fail until the new inventories have been reviewed.
+The baselines record Rattle Foundation `v0.1.0-preview.4` at the
+[module pin](../../MODULE.bazel) (`9e5782279`).
 
 ```sh
 python3 -B -m unittest discover -s tools/evidence &&
@@ -24,9 +23,14 @@ lock). The tool leaves verify.sh and its Markdown format alone.
 The database runtime itself currently lists no theorem exclusions, and neither
 does its query dependency: backend, store and selfcheck are now in db_query's
 theorem (memory safety only for those Rust-dialect files). Schema excludes selfcheck.
-The Rattle standard libraries have exclusions too. See [db-runtime.json](db-runtime.json)
-for the list at its recorded revision, including separate test labels. A matching
-baseline acknowledges those limits. It does not establish transaction semantics.
+
+The Foundation inventories list five more upstream `--unproved-module`
+exclusions than the inventories at `3237c1496`. The additions apply to the
+libraries and their test variants. They are `ptr-unproved` in `core` and
+`os-unproved`, `process-child`, `process-launch` and `process-spawn` in
+`std`. The `alloc` exclusions are unchanged. See [db-runtime.json](db-runtime.json)
+for the full lists. A matching baseline acknowledges these limits. It does
+not establish transaction semantics.
 
 The check builds the requested library, then reads Bazel's JSON action graph
 for its dependencies, including test variants. It checks the planned theorem
@@ -127,7 +131,19 @@ A missing or mismatched header makes evidence unavailable (exit 2).
 covers the **entire assumptions file**, including the header. This field
 does not hash the executable directly. Even if all nine TLS imports stay the
 same, a changed header changes the inventory (exit 1 against an older baseline).
-Review the [TLS assumptions](../../tls/AXIOMS.md) alongside that change.
+
+For `//tls/verdict:tls_verdict`, once the generated graph matches the
+[JSON baseline](baselines/tls_verdict.json), `release.py --baseline`
+also checks the [committed file](../../tls/verdict/tls_verdict.verdict.axioms).
+Its full SHA-256 must match the generated inventory's digest (exit 1 on
+drift). A missing or unreadable file, symlink or nonregular file gives exit 2.
+`--candidate` checks the build independently of the committed file.
+Review the [TLS assumptions](../../tls/AXIOMS.md) alongside any change.
+
+For TLS and SQLite, a different host C compiler, linker or libc can change
+the executable and its header at the same source pin. Investigate header
+differences even when the clauses match. Keep the header in every comparison
+against a baseline.
 
 The gate compares Bazel's declared graph with configured proof actions at
 the pinned rule version. A library build covers its own default checks.

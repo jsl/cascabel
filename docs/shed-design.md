@@ -226,7 +226,7 @@ Trust policy belongs solely to the consuming workspace's root `Shed.toml`. A dep
 
 ### Separating Toolchain Assumptions from Package Exceptions
 
-The release evidence in `tools/evidence/db-runtime.json` records upstream `--unproved-module` exclusions in `@rattle//library/{core,alloc,std}` for the earlier Rattle commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`. A new compiler pin requires a fresh inventory and review.
+The [database runtime inventory](../tools/evidence/db-runtime.json) records upstream `--unproved-module` exclusions in `@rattle//library/{core,alloc,std}` at the [Rattle Foundation pin](../MODULE.bazel). A new compiler pin requires a fresh inventory and review.
 
 Shed keeps compiler and standard-library assumptions strictly separate from package exception budgets:
 

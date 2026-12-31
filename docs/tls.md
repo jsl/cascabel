@@ -160,8 +160,9 @@ records, without decrypting them, within the limits in
 | `cascabel_tls_pure`: every contract, by the default tactic; 5 mutants refused ([PROOF-STATUS](../tls/pure/PROOF-STATUS.md)). `tls_verdict`: memory safety and no overflow of a program over the foreign surface, *given* the axioms; removing one axiom breaks it. | The shell, the server change, and the wrapper's behaviour: 30 in-memory checks (`tls_self_check`) plus 21 live checks of `test-hello-tls.sh` (the list below is of 2026-12-18). | rustls 0.23.46, ring 0.17.14 (C + asm), rustls-webpki 0.103.17, rustls-pki-types 1.16.0, untrusted, subtle, zeroize, getrandom, libc, once_cell, cfg-if; Rust std; rustc and the linker; libc; the shims and adapters; the four length axioms and the implicit ones ([AXIOMS](../tls/AXIOMS.md)). |
 
 The [verdict's axioms file](../tls/verdict/tls_verdict.verdict.axioms) begins
-`this verdict is conditional: the program's MIR keeps main's contract if these axioms hold`. It
-lists the 9 imports the program reaches. It ends
+with the byte count and hash of `tls_verdict`. The conditional verdict follows
+that header and lists nine foreign assumptions, including three `Drop` entries.
+The file ends
 `No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.`
 
 ## Building
