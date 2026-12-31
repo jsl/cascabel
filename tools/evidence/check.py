@@ -14,14 +14,33 @@ import sys
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 STEPS = {"RattleContracts", "RattleTheorem", "RattleTyping"}
+_COMPILER = r"bazel-out/[A-Za-z0-9_-]+/bin/external/rattle\+/rattle"
+_STEP_CACHE = re.compile(
+    r'exec bash external/rattle\+/bazel/step_cache\.sh '
+    rf'({_COMPILER}) "\$@"'
+)
 
 
 def theorem_flags(arguments, command="theorem"):
+    # Rattle's bazel/proofs.bzl runs the compiler directly when keeping caches.
+    # Otherwise Bazel supplies an empty $0 and the wrapper forwards "$@" unchanged.
+    if arguments[:1] == ["/bin/bash"]:
+        wrapper = _STEP_CACHE.fullmatch(arguments[2]) if len(arguments) >= 4 else None
+        if not wrapper or arguments[1] != "-c" or arguments[3] != "":
+            raise ValueError("unexpected proof command wrapper")
+        arguments = [wrapper[1], *arguments[4:]]
     if len(arguments) < 4 or arguments[1:3] != [command, "--crate-name"] or not arguments[3]:
         raise ValueError("missing proof command or unexpected compiler arguments")
+    # The public //bazel:rattle label flag can select another executable.
+    if arguments[0] != "rattle" and not re.fullmatch(_COMPILER, arguments[0]):
+        raise ValueError("unexpected proof compiler")
     flags = {"--axiom": set(), "--unproved-module": set()}
     for index, token in enumerate(arguments):
         name, sep, value = token.partition("=")
+        # A partial theorem, trial or MIR-only verdict cannot establish the
+        # ordinary Bazel target's proof even when its exception list is empty.
+        if name in {"--only", "--trial", "--no-callees", "--unproved", "--mir"}:
+            raise ValueError(f"unexpected {name} in {command} action")
         if name not in flags:
             continue
         if not sep:
@@ -87,18 +106,27 @@ def build(target):
     bazel = os.environ.get("BAZEL", "bazel")
     override = f"--override_module=rattle={checkout}"
     # A bazelrc can ask for less than the proof, or for no build at all, and Bazel still exits 0.
-    done = subprocess.run([bazel, "build", override, "--build", "--build_tag_filters=", "--nobuild_tests_only",
+    done = subprocess.run([bazel, "build", override, "--color=no", "--curses=no",
+                           "--build", "--build_tag_filters=", "--nobuild_tests_only",
                            "--run_validations", "--output_groups=default", "--show_result=1", target],
                           cwd=ROOT, stdout=sys.stderr, stderr=subprocess.PIPE, text=True)
     sys.stderr.write(done.stderr)
     done.check_returncode()
-    if f"Target {target} up-to-date" not in done.stderr:
+    lines = done.stderr.splitlines()
+    heading = f"Target {target} up-to-date:"
+    if lines.count(heading) != 1:
         raise ValueError(f"Bazel exits 0 without building {target}; see your bazelrc files")
-    return bazel, override, revision
+    outputs = []
+    for line in lines[lines.index(heading) + 1:]:
+        if not line.startswith("  "):
+            break
+        # Save the destination now, before another Bazel command can update bazel-bin.
+        outputs.append((ROOT / line[2:]).resolve())
+    return bazel, override, revision, outputs
 
 
 def collect(target):
-    bazel, override, revision = build(target)
+    bazel, override, revision, _ = build(target)
     query = f'mnemonic("Rattle.*", deps({target}))'
     graph = json.loads(output(bazel, "aquery", override, "--output=jsonproto", query))
     result = inventory(graph, target)

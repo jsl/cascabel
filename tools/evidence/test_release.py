@@ -1,12 +1,86 @@
 import copy
+import hashlib
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import release
 import test_verify
+import verdict
+
+
+class VerdictTests(unittest.TestCase):
+    # Fixed vector for axioms.rt's two FNV-1a accumulators, including zero bytes
+    # and a leading zero in the second 64-bit result.
+    executable = b"\x7fELF\xff\n\r\0\0\0\t"
+    header = b"executable: 11 bytes, hash 9e77aed218f7e03a02aabf458c61fb4d\n"
+    heading = b"this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold\n"
+    assumptions = (heading + b"\naxiom ffi::write, of the symbol `write`\n"
+                   b"    contract with trailing spaces  \r\n\n"
+                   b"axiom ffi::read, of the symbol `read`\n\n")
+
+    def test_only_the_executable_line_is_removed(self):
+        data = self.header + self.assumptions
+        self.assertEqual(verdict.body(data), self.assumptions)
+        self.assertEqual(verdict.validate(data, self.executable), self.assumptions)
+
+    def test_invalid_inventory_shape(self):
+        h, a = self.header, self.assumptions
+        for data in (a, h, h + h + a, h + a + h, h + b"\n" + a, h + a.replace(b"MIR", b"IR"),
+                     h.replace(b"11", b"011") + a, h.replace(b"\n", b"\r\n") + a,
+                     h.replace(b"9e77", b"9E77") + a, h.replace(b"9e77", b"e77") + a):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                verdict.body(data)
+
+    def test_length_and_each_half_of_the_hash_must_match(self):
+        for field, changed in ((b"11", b"10"), (b"9e77", b"9e78"), (b"fb4d", b"fb4e")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mismatch"):
+                verdict.validate(self.header.replace(field, changed) + self.assumptions, self.executable)
+
+    def test_release_checks_both_outputs_and_hashes_the_complete_inventory(self):
+        path = "bazel-out/k8-fastbuild-ST-abcd1234/bin/sub-dir/pkg/app"
+        inventory = path + ".verdict.axioms"
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / path
+            executable.parent.mkdir(parents=True)
+            executable.write_bytes(self.executable)
+            data = self.header + self.assumptions
+            (Path(directory) / inventory).write_bytes(data)
+
+            outputs = [executable.resolve(), (Path(directory) / inventory).resolve()]
+
+            def collect(target="//sub-dir/pkg:app", reported=outputs):
+                with patch.object(release.check, "output", side_effect=[inventory + "\n" + path, directory]):
+                    return release.foreign_verdict("bazel", "", target, reported)
+
+            self.assertEqual(collect(), {"sha256": hashlib.sha256(data).hexdigest(),
+                                         "symbols": ["ffi::read", "ffi::write"]})
+            different = [Path(str(file).replace("k8-fastbuild", "k8-opt")) for file in outputs]
+            for reported in ([], [executable], different, [executable, different[1]]):
+                with self.subTest(reported=reported), self.assertRaisesRegex(ValueError, "build and cquery"):
+                    collect(reported=reported)
+            with self.assertRaisesRegex(ValueError, "matching verdict executable"):
+                collect("//pkg:app")
+            executable.write_bytes(self.executable[:-1] + b" ")
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                collect()
+            executable.write_bytes(self.executable)
+            (Path(directory) / inventory).write_bytes(self.header + self.heading)
+            with self.assertRaisesRegex(ValueError, "no readable foreign assumptions"):
+                collect()
+
+    def test_release_requires_one_pair_for_the_requested_target(self):
+        app = "bazel-out/k8-fastbuild/bin/pkg/app"
+        other = "bazel-out/k8-fastbuild/bin/other/app"
+        inventory = app + ".verdict.axioms"
+        for files in ([inventory], [inventory, app, other], [inventory, app, inventory],
+                      [inventory, other], [other, other + ".verdict.axioms"]):
+            with self.subTest(files=files), patch.object(release.check, "output", return_value="\n".join(files)), \
+                    self.assertRaises(ValueError):
+                release.foreign_verdict("bazel", "", "//pkg:app", [])
 
 
 class ReleaseTests(unittest.TestCase):
@@ -32,7 +106,7 @@ class ReleaseTests(unittest.TestCase):
     def test_missing_binary_artifact_is_unavailable(self):
         with patch.object(release.check, "output", return_value="bazel-out/bin/example"):
             with self.assertRaisesRegex(ValueError, "assumptions"):
-                release.foreign_verdict("bazel", "", "//a:a")
+                release.foreign_verdict("bazel", "", "//a:a", [])
 
     def test_baseline_is_bound_to_requested_target_and_detects_drift(self):
         path = Path(__file__).with_name("baselines") / "tls_verdict.json"

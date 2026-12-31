@@ -26,22 +26,42 @@ def graph():
 
 
 class BuildTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(check, "ROOT", root))
+        self.pin = "a" * 40
+        (root / "MODULE.bazel").write_text(f'    commit = "{self.pin}",\n')
+        checkout = root / "rattle"
+        (checkout / "build").mkdir(parents=True)
+        (checkout / "build/rattle").touch()
+        self.enterContext(patch.dict(os.environ, RATTLE_CHECKOUT=str(checkout)))
+
     def test_check_needs_bazel_to_name_the_target(self):
-        for said, accepted in [("Target //a:a up-to-date:\n", True), ("INFO: Build completed successfully\n", False),
+        directory = check.ROOT / "bazel-out/k8-fastbuild/bin"
+        directory.mkdir(parents=True)
+        (check.ROOT / "bazel-bin").symlink_to(directory)
+        for said, accepted in [("Target //a:a up-to-date:\n  bazel-bin/a/a\nINFO: done\n", True),
+                               ("INFO: Build completed successfully\n", False),
+                               ("Target //a:a up-to-date (nothing to build)\n", False),
+                               ("INFO: Target //a:a up-to-date:\n", False),
                                ("Target //a:ab up-to-date:\n", False)]:
             done = subprocess.CompletedProcess([], 0, "", said)
-            pin = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-            with self.subTest(said=said), tempfile.TemporaryDirectory(dir=check.ROOT) as checkout, \
-                    patch.dict(os.environ, RATTLE_CHECKOUT=checkout), \
-                    patch.object(check, "output", side_effect=lambda *a, **k: "" if "status" in a else pin), \
+            with self.subTest(said=said), \
+                    patch.object(check, "output", side_effect=[self.pin, ""]), \
                     patch.object(check.subprocess, "run", return_value=done):
-                (Path(checkout) / "build").mkdir()
-                (Path(checkout) / "build/rattle").touch()
                 if accepted:
-                    self.assertEqual(check.build("//a:a")[2], pin)
+                    self.assertEqual(check.build("//a:a")[2:], (self.pin, [(directory / "a/a").resolve()]))
                 else:
                     with self.assertRaisesRegex(ValueError, "without building"):
                         check.build("//a:a")
+
+    def test_check_rejects_a_different_revision_before_build(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        with patch.object(check, "output", side_effect=["b" * 40, ""]), \
+                patch.object(check.subprocess, "run", return_value=done) as run:
+            with self.assertRaisesRegex(ValueError, r"MODULE\.bazel pin"):
+                check.build("//a:a")
+            run.assert_not_called()
 
 
 class VerifyTests(unittest.TestCase):

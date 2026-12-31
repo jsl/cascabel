@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 import check
+import verdict
 from metadata import declared_flags, proof_actions, sorted_flags
 
 NATIVE = {"rust_library", "cc_library", "cc_import"}
@@ -79,21 +80,39 @@ def inventory(target, xml, graph):
     }
 
 
-def foreign_verdict(bazel, override, target):
+def foreign_verdict(bazel, override, target, outputs):
     files = check.output(bazel, "cquery", override, "--output=files", target).splitlines()
-    paths = [Path(p) for p in files if p.endswith(".verdict.axioms")]
+    suffix = ".verdict.axioms"
+    paths = [p for p in files if p.endswith(suffix)]
     if len(paths) != 1:
         raise ValueError(f"{target} missing unique verdict assumptions")
+    # _conditional_binary publishes exactly these two files in one configuration.
+    executable = paths[0].removesuffix(suffix)
+    package, name = target[2:].split(":")
+    # cquery prints bazel-out/<configuration>/bin/<package>/<name>. Only
+    # the configuration component varies for the requested target.
+    parts = executable.split("/")
+    if (len(files) != 2 or executable not in files or parts[0] != "bazel-out"
+            or parts[2:] != ["bin", *package.split("/"), name]
+            or any(part in ("", ".", "..") for part in parts)):
+        raise ValueError(f"{target} missing matching verdict executable")
     root = Path(check.output(bazel, "info", override, "execution_root"))
+    # A wrapper can select a different configuration for build than for cquery.
+    if sorted(outputs) != sorted((root / path).resolve() for path in files):
+        raise ValueError(f"{target} conditional verdict files differ between build and cquery")
     data = (root / paths[0]).read_bytes()
-    symbols = re.findall(r"^axiom ([^,\n]+),", data.decode(), re.M)
+    try:
+        assumptions = verdict.validate(data, (root / executable).read_bytes())
+    except ValueError as error:
+        raise ValueError(f"{target} {error}") from error
+    symbols = re.findall(r"^axiom ([^,\n]+),", assumptions.decode(), re.M)
     if not symbols:
         raise ValueError(f"{target} has no readable foreign assumptions")
     return {"sha256": hashlib.sha256(data).hexdigest(), "symbols": sorted(symbols)}
 
 
 def collect(target):
-    bazel, override, revision = check.build(target)
+    bazel, override, revision, outputs = check.build(target)
     scope = f'filter("^(//|@@?rattle.*//library/)", kind("{RULES}", deps({target})))'
     xml = check.output(bazel, "query", override, "--output=xml", "--xml:default_values", scope)
     actions = f'mnemonic("Rattle.*", deps({target}))'
@@ -101,7 +120,7 @@ def collect(target):
     result = inventory(target, xml, graph)
     result["contract_locks"] = check.locks_for(result["proof_targets"])
     if result["proof_targets"][target]["kind"] == "_conditional_binary":
-        result["foreign_verdict"] = foreign_verdict(bazel, override, target)
+        result["foreign_verdict"] = foreign_verdict(bazel, override, target, outputs)
     result["rattle"] = revision
     return result
 
