@@ -41,11 +41,20 @@ class BuildTests(unittest.TestCase):
         self.version = f"rattle {check.RATTLE_VERSION} (commit {self.pin}, target x86_64-linux)\n".encode()
         self.enterContext(patch.object(check, "RATTLE_SHA256", hashlib.sha256(b"").hexdigest()))
         self.enterContext(patch.dict(os.environ, RATTLE_CHECKOUT=str(checkout)))
+        self.checkout = checkout.resolve()
+        self.git = {("rev-parse", "HEAD"): self.pin,
+                    ("rev-parse", "--show-prefix"): "rattle/",
+                    ("status", "--porcelain"): ""}
+
+        def output(command, operation, option, *args, cwd):
+            self.assertEqual((command, cwd), ("git", self.checkout))
+            return self.git[operation, option]
+
+        self.enterContext(patch.object(check, "output", side_effect=output))
 
     def test_wrong_compiler_bytes_stop_before_version_or_bazel(self):
         self.compiler.write_bytes(b"unexpected compiler")
-        with patch.object(check, "output", side_effect=[self.pin, ""]), \
-                patch.object(check.subprocess, "run") as run:
+        with patch.object(check.subprocess, "run") as run:
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 check.build("//a:a")
             run.assert_not_called()
@@ -69,29 +78,45 @@ class BuildTests(unittest.TestCase):
         directory = check.ROOT / "bazel-out/k8-fastbuild/bin"
         directory.mkdir(parents=True)
         (check.ROOT / "bazel-bin").symlink_to(directory)
-        for said, accepted in [("Target //a:a up-to-date:\n  bazel-bin/a/a\nINFO: done\n", True),
+        built = "Target //a:a up-to-date:\n  bazel-bin/a/a\nTarget //b:b up-to-date:\n  bazel-bin/b/b\n"
+        for said, accepted in [(built, True),
                                ("INFO: Build completed successfully\n", False),
                                ("Target //a:a up-to-date (nothing to build)\n", False),
                                ("INFO: Target //a:a up-to-date:\n", False),
                                ("Target //a:ab up-to-date:\n", False)]:
             done = subprocess.CompletedProcess([], 0, "", said)
             with self.subTest(said=said), \
-                    patch.object(check, "output", side_effect=[self.pin, ""]), \
                     patch.object(check.subprocess, "check_output", return_value=self.version), \
-                    patch.object(check.subprocess, "run", return_value=done):
+                    patch.object(check.subprocess, "run", return_value=done) as run:
                 if accepted:
-                    self.assertEqual(check.build("//a:a")[2:], (self.pin, [(directory / "a/a").resolve()]))
+                    override = f"--override_module=rattle={self.checkout}"
+                    self.assertEqual(check.build("//a:a")[1:], (override, self.pin, [(directory / "a/a").resolve()]))
+                    args = run.call_args.args[0]
+                    self.assertIn("--build", args)
+                    self.assertEqual([a for a in args if a.startswith("--override_module=rattle=")], [override])
                 else:
                     with self.assertRaisesRegex(ValueError, "without building"):
                         check.build("//a:a")
 
-    def test_check_rejects_a_different_revision_before_build(self):
-        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
-        with patch.object(check, "output", side_effect=["b" * 40, ""]), \
-                patch.object(check.subprocess, "run", return_value=done) as run:
-            with self.assertRaisesRegex(ValueError, r"MODULE\.bazel pin"):
+    def test_check_rejects_target_output_from_a_failed_build(self):
+        done = subprocess.CompletedProcess([], 1, "", "Target //a:a up-to-date:\n  bazel-bin/a/a\n")
+        with patch.object(check.subprocess, "check_output", return_value=self.version), \
+                patch.object(check.subprocess, "run", return_value=done):
+            with self.assertRaises(subprocess.CalledProcessError):
                 check.build("//a:a")
-            run.assert_not_called()
+
+    def test_check_rejects_wrong_revision_dirty_or_nested_checkout_before_build(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        for command, value in [(("rev-parse", "HEAD"), "b" * 40),
+                               (("status", "--porcelain"), " M rattle/library/file"),
+                               (("rev-parse", "--show-prefix"), "rattle/build/rattle/")]:
+            with self.subTest(command=command), patch.dict(self.git, {command: value}), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version) as version, \
+                    patch.object(check.subprocess, "run", return_value=done) as run:
+                with self.assertRaisesRegex(ValueError, r"MODULE\.bazel pin"):
+                    check.build("//a:a")
+                version.assert_not_called()
+                run.assert_not_called()
 
 
 class VerifyTests(unittest.TestCase):

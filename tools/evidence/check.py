@@ -155,14 +155,24 @@ def output(*args, cwd=ROOT):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
+def checked_checkout(checkout):
+    """Require the module directory of a clean checkout at the one pinned revision."""
+    compiler = checkout / "build/rattle"
+    if not compiler.is_file() or not os.access(compiler, os.X_OK):
+        raise ValueError(f"missing or non-executable Rattle compiler at {compiler}")
+    pins = re.findall(r'^\s*commit = "([0-9a-f]{40})"', (ROOT / "MODULE.bazel").read_text(), re.M)
+    revision = output("git", "rev-parse", "HEAD", cwd=checkout)
+    if (pins != [revision] or output("git", "rev-parse", "--show-prefix", cwd=checkout) != "rattle/"
+            or output("git", "status", "--porcelain", "--untracked-files=normal", cwd=checkout)):
+        raise ValueError(f"expected the rattle/ directory of a clean checkout at the MODULE.bazel pin, got {checkout}")
+    return revision
+
+
 def build(target):
     if not re.fullmatch(r"//[a-zA-Z0-9_./-]+:[a-zA-Z0-9_-]+", target):
         raise ValueError("expected a single label //package:name")
     checkout = Path(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle"))).resolve()
-    pin = re.search(r'^\s*commit = "([0-9a-f]{40})"', (ROOT / "MODULE.bazel").read_text(), re.M)
-    revision = output("git", "rev-parse", "HEAD", cwd=checkout)
-    if not pin or revision != pin[1] or output("git", "status", "--porcelain", cwd=checkout):
-        raise ValueError("expected a clean Rattle checkout at the MODULE.bazel pin")
+    revision = checked_checkout(checkout)
     check_release_compiler(checkout / "build/rattle", revision)
     bazel = os.environ.get("BAZEL", "bazel")
     override = f"--override_module=rattle={checkout}"

@@ -2,12 +2,13 @@
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from check import STEPS, output, proof_steps
+from check import STEPS, checked_checkout, output, proof_steps
 
 KINDS = "^_(library|binary|hosted_binary|conditional_binary) rule$"
 
@@ -101,7 +102,9 @@ def direct(target, kind, crate, tests, declared):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "list":
+        if sys.argv[1] == "checkout":
+            print(checked_checkout(Path(sys.argv[2]).resolve()))
+        elif sys.argv[1] == "list":
             for row in catalogue(sys.argv[2:]):
                 print(*row)
         else:

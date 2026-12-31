@@ -354,6 +354,9 @@ db/sqlite/scripts/fetch-sqlite.sh &&
 ```
 
 `verdict-report.sh` builds the four targets above and stops if Bazel fails.
+It follows `external/rattle+` under Bazel's output base and requires a clean
+Rattle checkout at the `MODULE.bazel` pin with an executable `build/rattle`.
+It does not check the compiler's hash.
 Before running either program, it checks the first line of each generated
 `.verdict.axioms` file against the corresponding executable. Rattle Foundation
 writes `executable: N bytes, hash H`, where `N` is the executable's byte count.

@@ -6,7 +6,7 @@
 #   db/sqlite/scripts/verdict-report.sh           # rewrite VERDICT.txt and both inventories
 #   db/sqlite/scripts/verdict-report.sh --check   # compare all three files with the committed copies
 #
-# Needs: db/sqlite/vendor/ (scripts/fetch-sqlite.sh), and a Rattle checkout at the pinned commit
+# Needs: db/sqlite/vendor/ (scripts/fetch-sqlite.sh), and a clean Rattle checkout at the pinned commit
 # (.bazelrc.user: common --override_module=rattle=...). BAZEL overrides the bazel binary;
 # SCRATCH (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/sqlite-ffi/verdict-report) is where the database files go:
 # into a new folder verdict.XXXXXX, removed after a good run and kept after a failure. Nothing else in SCRATCH changes.
@@ -50,11 +50,36 @@ command_failed() {
 # since db_sqlite can also list db_query's proof as a dependency.
 # A wrapper can also select another configuration just for build. Require
 # Bazel's reported output directory to be the one we will read and run from.
-bin=$("$bazel" info bazel-bin 2>"$scratch/bazel-info.log") || {
-    status=$?
-    tail -40 "$scratch/bazel-info.log" >&2
-    command_failed "bazel info bazel-bin" "$status"
+bazel_info() {
+    local status log=$scratch/info-$1.log
+    "$bazel" info "$1" 2>"$log" || {
+        status=$?
+        tail -40 "$log" >&2
+        command_failed "bazel info $1" "$status"
+    }
 }
+bin=$(bazel_info bazel-bin)
+base=$(bazel_info output_base)
+
+# Check the module Bazel selected, including overrides in .bazelrc.user or a wrapper.
+rattle_pin=$(python3 -IB - "$base" "$bin" <<'EOF'
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, "tools/evidence")
+import check
+
+try:
+    base, bin_dir = map(Path, sys.argv[1:])
+    if not base.is_absolute() or not bin_dir.resolve(strict=True).is_relative_to(base.resolve(strict=True)):
+        raise ValueError("bazel-bin is outside output_base")
+    print(check.checked_checkout((base / "external/rattle+").resolve(strict=True)))
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    sys.exit(f"verdict-report: cannot verify Rattle checkout: {error}")
+EOF
+)
+
 require_output() {
     local target=$1 output=$2 file
     while IFS= read -r file; do
@@ -136,7 +161,6 @@ app_out2=$("$bin/$app" "$scratch/app.sqlite3") || command_failed "$app (second r
 check_out=$(CASCABEL_DB_SCRATCH=$scratch "$bin/$suite" | tail -1) || command_failed "$suite" "$?"
 case "$check_out" in "self-check: all passed ("*) ;; *) echo "verdict-report: self-check failed: $check_out" >&2; exit 1 ;; esac
 
-rattle_pin=$(sed -n 's/^ *commit = "\([0-9a-f]*\)".*/\1/p' MODULE.bazel | head -1)
 sqlite_version=$(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' db/sqlite/vendor/sqlite3.h)
 sqlite_source=$(sed -n 's/^#define SQLITE_SOURCE_ID  *"\(.*\)"/\1/p' db/sqlite/vendor/sqlite3.h)
 # The vendored files are git-ignored and fetch-sqlite.sh checks them only when it downloads, so

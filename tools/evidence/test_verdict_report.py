@@ -14,22 +14,43 @@ class VerdictReportTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix=".sqlite report ")
         self.root = Path(self.enterContext(temporary))
-        self.bin = self.root / "bazel-out/k8-fastbuild/bin"
+        self.base = self.root / "output base"
+        self.bin = self.base / "bazel-out/k8-fastbuild/bin"
         self.trace = self.root / "trace"
         self.script = "db/sqlite/scripts/verdict-report.sh"
-        for file in (self.script, "MODULE.bazel", "tools/evidence/verdict.py", "db/sqlite/BUILD.bazel",
+        for file in (self.script, "tools/evidence/check.py", "tools/evidence/verdict.py", "db/sqlite/BUILD.bazel",
                      "db/sqlite/axioms.bzl", "db/sqlite/c/cascabel_sqlite.c"):
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(check.ROOT / file, self.root / file)
+
+        self.repo = self.root / "upstream"
+        checkout = self.repo / "rattle"
+        (checkout / "build").mkdir(parents=True)
+        (checkout / "build/rattle").touch(mode=0o700)
+        (self.repo / ".gitignore").write_text("rattle/build/\n")
+
+        def git(*args):
+            return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+        git("init", "-q")
+        git("add", ".gitignore")
+        git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+            "commit", "--no-gpg-sign", "-qm", "fixture")
+        self.revision = git("rev-parse", "HEAD")
+        (self.root / "MODULE.bazel").write_text(f'    commit = "{self.revision}",\n')
+        (self.base / "external").mkdir(parents=True)
+        (self.base / "external/rattle+").symlink_to(checkout)
+
         vendor = self.root / "db/sqlite/vendor"
         vendor.mkdir()
         (vendor / "sqlite3.c").touch()
         (vendor / "sqlite3.h").touch()
         bazel = self.root / "bazel"
         bazel.write_text("""#!/bin/sh
-case "$1" in
-    build) echo "$OUTPUT" >&2; exit "$BUILD_STATUS" ;;
-    info) echo "$BIN" ;;
+case "$1 $2" in
+    "build "*) echo "$OUTPUT" >&2; exit "$BUILD_STATUS" ;;
+    "info bazel-bin") echo "$BIN" ;;
+    "info output_base") echo "$BASE" ;;
     *) exit 2 ;;
 esac
 """)
@@ -70,7 +91,7 @@ echo '{message}'
         self.trace.unlink(missing_ok=True)
         return subprocess.run(["bash", self.script, *args], cwd=self.root, capture_output=True, text=True,
                               env={"PATH": "/usr/bin:/bin", "BAZEL": str(self.root / "bazel"), "OUTPUT": output,
-                                   "BUILD_STATUS": str(build_status), "BIN": str(self.bin),
+                                   "BUILD_STATUS": str(build_status), "BIN": str(self.bin), "BASE": str(self.base),
                                    "SCRATCH": str(self.root / "scratch"), "TRACE": str(self.trace)})
 
     def test_report_uses_only_the_outputs_bazel_built(self):
@@ -105,6 +126,24 @@ echo '{message}'
 
     def test_failed_build_even_with_all_outputs(self):
         self.assert_stopped("bazel build failed (exit 7)", build_status=7)
+
+    def test_report_checks_the_rattle_checkout_selected_by_bazel(self):
+        result = self.report(self.output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = self.root / "db/sqlite/VERDICT.txt"
+        self.assertIn(f"Rattle (MODULE.bazel pin): {self.revision}\n", report.read_text())
+        (self.repo / "extra").touch()
+        for args in ([], ["--check"]):
+            with self.subTest(args=args):
+                report.write_bytes(b"preserve\n")
+                result = self.report(self.output, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot verify Rattle checkout", result.stderr)
+                self.assertFalse(self.trace.exists())
+                self.assertEqual(report.read_bytes(), b"preserve\n")
+        (self.repo / "extra").unlink()
+        (self.root / "MODULE.bazel").write_text('    commit = "' + "0" * 40 + '",\n')
+        self.assert_stopped("cannot verify Rattle checkout")
 
     def test_each_inventory_must_match_its_executable_before_either_runs(self):
         app, suite = self.inventories
