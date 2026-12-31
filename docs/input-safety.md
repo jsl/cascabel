@@ -21,10 +21,10 @@ The [core self-check](../core/check/main.rs) exercises the three output encoding
 
 | Use this path | Checked property | What the application still owns |
 | --- | --- | --- |
-| [Changeset validation](../db/schema/src/changeset.rt) | A successful `validate` returns a `ValidRow` whose values conform to its schema. | Choose the intended schema. Derive ownership from the authenticated context. Pass only editable fields to `cast_form` and `cast_json`. Avoid `valid_from_json` for partial permissions because it allows every field, including server-owned fields. |
+| [Changeset validation](../db/schema/src/changeset.rt) | A successful `validate` returns a `ValidRow` whose values conform to its schema. | Choose the intended schema. Derive ownership from the authenticated context. Pass the list of editable field indices as `allowed` to `cast_form` and `cast_json`. Avoid `valid_from_json` for partial permissions because it allows every field, including server-owned fields. |
 | [Data statement renderer](../db/query/PROOF-STATUS.md) | For a fixed schema and statement structure, changing bound values leaves SQL text unchanged (Q2). The renderer returns those values in the specified order (Q3). | Use the rendered statement and parameters together. Map sort and column choices to declared alternatives. Driver execution needs separate evidence. |
 | [HTML and JSON constructors](../core/PROOF-STATUS.md) | The text and attribute encoders produce their specified escapes. The JSON string helper appends a quoted encoding whose content has no literal angle brackets or ampersands for byte input. | Choose the constructor for the destination. HTML text escaping alone cannot establish that a URL is local. Use `Href` for local links. |
-| [Scoped writes](../scope/rule/PROOF-STATUS.md) | On an owned table, `tenant_row` returns the exact row if its declared account column matches and refuses a mismatch. | Supply the authorized account and database. Pass the row’s own table as `entity`. The write path is exercised separately from the rule. |
+| [Scoped writes](../scope/rule/PROOF-STATUS.md) | On an owned table, `tenant_row` returns the exact row if its declared account column matches and refuses a mismatch. | Supply the authorized account and database. Pass the row's own table as `entity`. The write path is exercised separately from the rule. |
 
 Use server-side validation even when a client form checks the same fields. See the [guarantee inventory](guarantees.md) for proof coverage, exclusions and test evidence. None of these properties establishes that arbitrary application code can safely run a command constructed from a field.
 
@@ -34,7 +34,7 @@ How large can a display name get when rendered as HTML text? An ampersand become
 
 Read [the byte mapping](../core/specs/Lib.antt), [the function contract](../core/src/lib.rt) and [the proof](../core/proofs/Safety.antt). Search for `escape_text-bound`. The proof first bounds one byte, then uses the length of concatenated lists to extend the bound to any input. The function's exact-output contract connects the theorem to the implementation. This bounds the encoded content alone. Tags, enclosing markup and the rest of the response cost additional bytes.
 
-On x86-64 Linux, the [quickstart](quickstart.md#steps) uses a prebuilt compiler for an unproved example. See [building Cascabel](building.md) for the repository setup. Run these from the repo root.
+On x86-64 Linux, use the [quickstart's Rattle setup](quickstart.md#steps) for the prebuilt compiler. The quickstart checks out `v0.2.2`, which predates `escape_text-bound`. Use a checkout of `main` for this walkthrough. Both commands were checked on the tree of `1323e8d`. See [building Cascabel](building.md) for repository setup. The second command requires Bazel 9.3.1. Run both commands from the repo root.
 
 ```sh
 tools/agent/check core --fast
