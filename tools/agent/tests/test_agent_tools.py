@@ -38,6 +38,7 @@ from agentkit import hostpaths as hp
 from agentkit import diag, new, status  # noqa: E402
 from agentkit import rattlebuild as rb  # noqa: E402
 from agentkit import schema as js  # noqa: E402
+from agentkit import verify as vf  # noqa: E402
 from agentkit.check import demo_counts, demo_header, render_md  # noqa: E402
 
 FIX = os.path.join(HERE, "fixtures")
@@ -2349,9 +2350,9 @@ class CheckRun(unittest.TestCase):
 
         def verified(s, *args):
             steps.get("verify", int)()
-            if args[-1] or not self.read(mod, "c/BUILD.bazel"):   # the real function finds no target
+            if args[-1] or not vf.module_root(args[1]) or not vf.targets_of(args[1], mod):   # the real function starts no build
                 return run_verified(s, *args)
-            s.update(status="passed", summary="1 of 1 targets proved", crates=[
+            s.update(status="passed", summary="1 of 1 targets proved", command=["verify.sh", "//c:c"], crates=[
                 {"crate": "c", "target": "//c:c", "verdict": "proved", "failed_step": None, "blocked_by": [], "axioms": list(axioms),
                  "unproved_modules": [], "open_goals": {}, "log": ""}])
 
@@ -2379,7 +2380,7 @@ class CheckRun(unittest.TestCase):
         """`cascabel check --json`: the exit status and its one document."""
         with mock.patch.object(sys, "path", [os.path.join(ROOT, "tools", "cli"), *sys.path]):
             from cascabelcli import commands, main as cli
-        resolved = types.SimpleNamespace(table=bt.Table({}, {}, ""), own_crates=[], own_binaries=[], order=[], notes=[])
+        resolved = types.SimpleNamespace(table=bt.Table({}, {}, ""), own_crates=[], own_binaries=["c_check"], order=[], notes=[])
         crate, out = os.path.join(mod, "c"), io.StringIO()
         with self.standins(mod, **standins), mock.patch.object(commands, "setup", lambda a, **_: (mod, crate, os.path.join(mod, "out"), resolved)), \
                 mock.patch.object(commands, "wait_for_memory", lambda wait: None), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
@@ -2691,6 +2692,47 @@ class NothingChecked(CheckRun):
             self.assertNotIn("--only chooses", str(report["next_actions"]))
         code, doc = self.cascabel(self.crate(None), "--planted", axioms=["a"])
         self.assertEqual((code, doc["ok"], doc["code"]), (1, False, "step-fails"))
+
+    def test_targets_and_no_module_to_verify_them_in(self):
+        for absent in ("verify.sh", "MODULE.bazel"):
+            with self.subTest(absent):
+                mod = self.crate(files={absent: None})
+                self.assertIsNone(vf.module_root(mod))
+                code, report, _ = self.check(mod, "--write-status")
+                verify = next(s for s in report["steps"] if s["name"] == "verify")
+                self.assertEqual((code, verify["status"], report["gate"]["passed"], report["gate"]["failed_steps"]), (1, "error", False, ["verify"]))
+                self.assertIn("its targets were not verified: c", verify["summary"])
+                self.assertEqual(report["next_actions"][0]["action"], "verify-not-run")
+                self.assertIn(verify["summary"], report["next_actions"][0]["text"])
+                status = json.loads(self.read(mod, "c", "status.json"))
+                self.assertEqual((status["verdict"], status["proved"], status["open"]),
+                                 ("not_run", [], [f"(verified build not run in this report: {verify['summary']})"]))
+                self.assertEqual(self.check(mod, "--only", "c")[0], 1)
+                two = self.crate(files={absent: None, "c/BUILD.bazel": 'rattle_library(name = "c")\nrattle_library(name = "d")\n'})
+                for args, names in (([], "c, d"), (["--only", "d"], "d")):
+                    code, report, _ = self.check(two, *args)
+                    self.assertEqual((code, report["steps"][3]["summary"].split("verified: ")[-1]), (1, names))
+                for args, want in (([], "verify-not-run"), (["--only", "c"], "verify-not-run"), (["--only", "c_check"], "verify-not-covered")):
+                    code, doc = self.cascabel(mod, *args)
+                    self.assertEqual((code, doc["ok"], doc["code"]), (1, False, want), args)
+                self.assertEqual(self.check(mod, "--fast")[0], 0)   # it promises no proof
+                for build in ("", "# rattle_library(name = \"c\")\n", 'rattle_test(name = "t")\n', None):   # nothing to prove, as in an application
+                    mod = self.crate(files={absent: None, "c/BUILD.bazel": build})
+                    code, report, _ = self.check(mod)
+                    self.assertEqual((code, report["steps"][3]["status"], report["gate"]["failed_steps"]), (0, "skipped", []), build)
+                    self.assertEqual(self.cascabel(mod)[0], 0, build)
+
+    def test_the_status_says_why_there_is_no_verdict(self):
+        """`--fast` is the reason only in a run with --fast."""
+        for args, why in ((["--fast"], "run tools/agent/check without --fast"),
+                          (["--only", "c_check"], "--only chooses no Bazel target of this folder: nothing is proved")):
+            mod = self.crate()
+            self.assertEqual(self.check(mod, "--write-status", *args)[0], 0)
+            self.assertEqual(json.loads(self.read(mod, "c", "status.json"))["open"], [f"(verified build not run in this report: {why})"])
+        mod = self.crate(files={"c/BUILD.bazel": 'rattle_library(name = "other")\n'})   # the stand-in's table has a row for `c` alone
+        self.check(mod, "--write-status")
+        self.assertEqual(json.loads(self.read(mod, "c", "status.json"))["open"],
+                         ["(verified build not run in this report: verify.sh printed no row for this crate)"])
 
     def test_a_source_that_changes_during_the_run(self):
         """Edited, new or gone, in a step before the planted one, which reads the sources later, or in the last step: what was

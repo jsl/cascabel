@@ -330,14 +330,18 @@ def run_contracts(s, crate_dirs, root, strict_lint):
 def run_verified(s, root, directory, out, checkout, only):
     t = time.time()
     mroot = vf.module_root(directory)
-    if mroot is None:
-        s["summary"] = "no Bazel module with verify.sh above this folder"
-        return None
-    targets = vf.targets_of(directory, mroot)
+    declared = targets = vf.targets_of(directory, mroot or root)
     if only:
         targets = [x for x in targets if x.split(":")[-1] in only]
+    if mroot is None:
+        s["summary"] = "no Bazel module with verify.sh above this folder"
+        if targets:   # there is something to prove, and nothing to prove it with
+            s["status"] = "error"
+            s["summary"] += ", so its targets were not verified: " + ", ".join(x.split(":")[-1] for x in targets)
+        return None
     if not targets:
-        s["summary"] = "no BUILD.bazel with a rattle rule in this folder: nothing is proved"
+        s["summary"] = ("--only chooses no Bazel target of this folder" if declared else
+                        "no BUILD.bazel with a rattle rule in this folder") + ": nothing is proved"
         return None
     r = vf.run_verify(mroot, targets, os.path.join(out, "agent-logs", "verify"), checkout)
     s["status"] = r["status"]
@@ -942,7 +946,10 @@ def write_status_json(report, directory, crate_dirs, root):
         tested["planted_total"] = len(by["planted"]["results"])
     open_ = list(main["open"])
     if main["verdict"] == "not_run":
-        open_ = ["(verified build not run in this report: run tools/agent/check without --fast)"]
+        v = by["verify"]
+        why = ("run tools/agent/check without --fast" if report["mode"] == "fast" else
+               "verify.sh printed no row for this crate" if "command" in v else v["summary"])
+        open_ = [f"(verified build not run in this report: {why})"]
     status = {"crate": main["crate"], "proved": main["proved"], "open": open_, "tested": tested,
               "axioms": main["axioms"], "unproved_modules": main["unproved_modules"],
               "verdict": main["verdict"], "commit": report["commit"], "generated_by": "tools/agent/check --write-status",

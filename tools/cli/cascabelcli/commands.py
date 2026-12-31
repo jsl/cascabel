@@ -219,10 +219,8 @@ def cmd_build(a):
 
 def run_check(a, fast: bool):
     root, d, out, res = setup(a)
-    targets = []
     mroot = vf.module_root(d)
-    if mroot:
-        targets = vf.targets_of(d, mroot)
+    targets = vf.targets_of(d, mroot or root)   # without a module they cannot be verified, which the gate must say
     check_only(a.only, res, targets)
     if not fast:
         wait_for_memory(a.wait)
