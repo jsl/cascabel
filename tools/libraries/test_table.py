@@ -75,6 +75,7 @@ class TestedCounts(unittest.TestCase):
 
     def test_legacy_selfchecks_include_individual_runs(self):
         fields = {"testkit_check": {"passed": 74}, "board_kit": {"passed": 98}, "reference_lines": 150}
+        fields["checks_total"] = 172  # Already counted in the two runs.
         self.assertEqual(table.tested({"tested": fields}), (172, None, None))
 
     def test_agent_planted_refusals_are_independent_of_total(self):
