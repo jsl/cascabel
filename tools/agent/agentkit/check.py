@@ -671,12 +671,21 @@ def proof_status(report, crate_dirs, root):
     by function, and what is proved (every contracted function without an open goal, when
     the theorem step ran)."""
     ver = next((s for s in report["steps"] if s["name"] == "verify"), None)
-    rows = {c["crate"]: c for c in (ver or {}).get("crates", [])} if ver else {}
+    rows = {c["target"]: c for c in (ver or {}).get("crates", [])}
+    # `cascabel verify` supplies a single directory and only the verify step.
+    default_dir = crate_dirs[0] if len(crate_dirs) == 1 else root
+    checked = os.path.join(root, report.get("target", default_dir))
+    checked_real = os.path.realpath(checked)
+    verified_module = os.path.realpath(vf.module_root(checked) or root)
     out = []
     for d in crate_dirs:
         build = ct.build_trust(d)
-        name = (vf.targets_of(d, vf.module_root(d) or root) or [":" + os.path.basename(d)])[0].split(":")[-1]
-        row = rows.get(name)
+        # The verified build uses the spelling of the checked folder, including aliases.
+        package = checked if os.path.realpath(d) == checked_real else d
+        module = vf.module_root(package) or root
+        target = next(iter(vf.targets_of(package, module)), None)
+        name = target.split(":")[-1] if target else os.path.basename(d)
+        row = rows.get(target) if os.path.realpath(module) == verified_module else None
         try:
             fns = ct.contracted(d)
         except Exception:
@@ -960,10 +969,15 @@ def write_whole(path, text):
 
 
 def write_status_json(report, directory, crate_dirs, root):
-    """DIR/status.json from this run's real results (never hand-written)."""
-    if not report["proof"]:
+    """Write DIR/status.json when the run reported a single proof entry for DIR."""
+    path = os.path.join(directory, "status.json")
+    checked = os.path.realpath(directory)
+    matches = [p for p in report["proof"] if os.path.realpath(os.path.join(root, p["dir"])) == checked]
+    if len(matches) != 1:
+        print(f"check: --write-status skipped {path!r} (expected one proof entry for the checked folder, found {len(matches)})",
+              file=sys.stderr)
         return
-    main = report["proof"][0]
+    main = matches[0]
     by = {s["name"]: s for s in report["steps"]}
     tested = {"selfcheck_binaries": len(by["selfcheck"].get("results", [])),
               "selfcheck_checks": sum(x["checks"] or 0 for x in by["selfcheck"].get("results", [])),
@@ -986,8 +1000,8 @@ def write_status_json(report, directory, crate_dirs, root):
               "generated": report["started"]}
     if len(report["proof"]) > 1:
         status["other_crates"] = [{k: p[k] for k in ("crate", "verdict", "proved", "open", "axioms", "unproved_modules")}
-                                  for p in report["proof"][1:]]
-    write_whole(os.path.join(directory, "status.json"), json.dumps(status, indent=2, ensure_ascii=False) + "\n")
+                                  for p in report["proof"] if p is not main]
+    write_whole(path, json.dumps(status, indent=2, ensure_ascii=False) + "\n")
 
 
 def render_md(report) -> str:

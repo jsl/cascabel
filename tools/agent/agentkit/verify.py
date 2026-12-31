@@ -31,8 +31,11 @@ def targets_of(directory: str, root: str) -> list:
     p = os.path.join(directory, "BUILD.bazel")
     if not os.path.exists(p):
         return []
-    text = re.sub(r"#[^\n]*", "", open(p, encoding="utf-8").read())
+    with open(p, encoding="utf-8") as fh:
+        text = re.sub(r"#[^\n]*", "", fh.read())
     pkg = os.path.relpath(os.path.abspath(directory), root)
+    if pkg == ".":
+        pkg = ""
     return [f"//{pkg}:{m.group(2)}" for m in _RULE.finditer(text) if m.group(1) != "rattle_test"]
 
 
