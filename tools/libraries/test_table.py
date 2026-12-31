@@ -1,9 +1,38 @@
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
 
 import table
 
 
 class TestedCounts(unittest.TestCase):
+    def test_agent_checks_exclude_failures_and_totals(self):
+        fields = {
+            "selfcheck_binaries": 2,
+            "selfcheck_checks": 20,
+            "selfcheck_failed": 3,
+            "must_not_compile_refused": 7,
+            "must_not_compile_total": 8,
+            "must_not_compile_unchecked": 1,
+            "planted_refused": 4,
+            "planted_total": 5,
+        }
+        self.assertEqual(table.tested({"tested": fields}), (20, 7, 4))
+
+    def test_main_prints_recorded_checks_and_both_refusal_counts(self):
+        library = ("sample", "Sample", "nothing", ["//sample:sample"], "none")
+        status = {"tested": {"selfcheck_checks": 1234, "must_not_compile_refused": 7, "planted_refused": 4}}
+        with (
+            patch.object(table, "LIBRARIES", [library]),
+            patch("sys.argv", ["table.py", "verify.md"]),
+            patch("builtins.open", side_effect=[io.StringIO(), io.StringIO(json.dumps(status))]),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            table.main()
+        self.assertIn("| 1,234 checks; 7 must-not-compile refused; 4 planted bugs refused |", output.getvalue())
+
     def test_agent_refusals_are_independent_of_total_and_unchecked(self):
         fields = [
             ("selfcheck_checks", 20),
