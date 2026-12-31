@@ -3,7 +3,9 @@
 One JSON document per run (`schema: "cascabel-agent-check/1"`), on stdout by default,
 also written with `--out FILE`; `--md` prints the same content as Markdown. The JSON Schema
 is [`report.schema.json`](report.schema.json); real reports are in [`samples/`](samples/).
-The exit status is the gate: **0** passed, **1** a step failed, **2** usage or environment.
+The exit status is the gate: **0** passed, **1** a step failed, **2** usage or environment, or the
+`planted` step ended in `error`. An old `FILE` is emptied when the run starts, so a run that is
+stopped leaves no old report.
 
 Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the details.
 
@@ -32,7 +34,7 @@ Read it in this order: `gate`, then `next_actions`, then `diagnostics` for the d
 | `selfcheck` | Each self-check binary of the folder (all of `crates.txt`'s; of build.sh's, those named `*check*` and the examples with `--self-check`) | non-zero exit, a `FAIL` line, `M failed` with M > 0, a `#! expect` text missing, or no check counted for a binary with `#! count-lines` |
 | `broken` | Each `broken/*.rs`/`*.rt`, built as a binary when it has a valid `// expect: TEXT` header ([format](README.md#must-not-compile-demos-the--expect-header)) | any demo is not `refused`: it compiles (`accepted`), is refused without every TEXT or with another error count than `// errors: N` (`wrong-error`), has no header (`unchecked`), a malformed one (`bad-header`), or cannot be built (`error`: also when a crate it needs does not build). Crates the demos need and the `build` step did not step are stepped first |
 | `verify` | `./verify.sh //DIR:TARGET...` for each `rattle_*` rule in the folder's `BUILD.bazel` | a target is not `proved` (or `built unproved` for `proved = False`) |
-| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` |
+| `planted` | With `--planted`: `bazel build` of a copy inside the module, unchanged and then with each bug of `planted.json` | the unchanged copy is not proved, or a bug is `accepted`, `invalid` (failed, but not at a proof of this crate, or not at the one in `refused_by`) or `did-not-apply` (`old` is not exactly once in `file`, or the copy has no such file). `error`, with no results: the run stopped because its copy, a source of the checkout or the module changed meanwhile, a folder of a separate module differs from the checkout at the start, or a file could not be read; `status.json` is not written then |
 | `contracts` | `tools/contracts`: surface counts, `lint`, `lock --check` | the lock differs, a tool crashed, or (`--strict-lint`) a lint warning |
 
 Each step has `status` (`passed`, `failed`, `error`, `skipped`), `seconds`, a one-line
