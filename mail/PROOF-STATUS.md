@@ -1,7 +1,19 @@
 # cascabel_mail: proof status
 
 Date: 2026-12-18. Compiler: `$RATTLE_CHECKOUT` (the checkout the lane module points at),
-Bazel 9.3.1. `status.json` beside this file is written by `check-with-rattle.sh` from the run.
+Bazel 9.3.1. The committed `status.json` beside this file is written by `tools/agent/check mail
+--planted --write-status`; `check-with-rattle.sh` writes one of another form.
+
+## Run of 2026-12-31 (commit `033ba6b`)
+
+`tools/agent/check mail --planted --write-status` wrote today's `status.json`: verified build of
+`//mail:cascabel_mail` (**proved, 145 of 145** items, the same as on 2026-12-19), **13 of 13** planted
+bugs and 11 of 11 must-not-compile demos refused, 68,402 checks, 0 failed: `mail_check` 68,198,
+`mail_queue_check` 27, `mail_test_sink_check` 177. `mail_invite` and `mail_test_sink_example` print no
+count and are judged by their exit status. The run of 2026-12-19 below counted 68,196 checks and 7
+demos. It has none of the test sink (one check, one example, four demos), the in-memory SMTP server
+of `mail_check` (19 checks) and the limit on the time to connect (10 checks, commit `f91a40b`).
+This command makes no verified build of `cascabel_mailer` and `cascabel_mail_queue`.
 
 ## Re-run 2026-12-19 (worktree `lane/seam-mail-fetch-jobs`)
 
@@ -9,7 +21,7 @@ Bazel 9.3.1. `status.json` beside this file is written by `check-with-rattle.sh`
 0 failed, in `mail_check`, `mail_queue_check`, `mail_invite`), 7 of 7 must-not-compile demos,
 verified build of `//mail:cascabel_mail` (**proved, 145 of 145** contracted items, exit 0),
 **13 of 13** planted bugs refused (from `planted.json`, the same 13 as below), contracts lint
-clean. `status.json` is that run's output. The pure crate `mail/src/` did not change in this
+clean. `status.json` was that run's output until 2026-12-31. The pure crate `mail/src/` did not change in this
 lane. New since 2026-12-18, both Rust dialect, tested only; both passed their `.dev` safety
 trial in that lane (`bazel run //mail/mailer:cascabel_mailer.dev`,
 `//mail/queue:cascabel_mail_queue.dev`), and neither gate build was run (the `json` block
@@ -70,7 +82,7 @@ so nothing in the shell is claimed proved. What holds, labelled:
 Run: `OUT=... PROOF=0 mail/check-with-rattle.sh` (self-check `mail_test_sink_check`: 177
 checks, 0 failed; `examples/test_sink.rs` built, run and quoted by USAGE.md; 11 of 11 broken
 demos refused) and `tools/agent/check mail --fast` (passed). `status.json` was not rewritten
-in this lane: it still records the 2026-12-19 verified run of the pure crate.
+then; the run of 2026-12-31 (above) counts these checks and demos.
 
 ## Verdict
 
@@ -171,14 +183,15 @@ REFUSED  Session::new marks every session a local relay         goal invariant_o
 
 ## Tested only
 
-`tests/self_check.rs` (run as `mail_check`): 68,168 checks, 0 failed. By section: base64 1,223
+`tests/self_check.rs` (run as `mail_check`): 68,198 checks, 0 failed. By section: base64 1,223
 (RFC 4648 vectors, 400 encode/wrap/decode round trips, bad inputs), dot-stuffing 6,012, reply parser
 60,084 (every prefix of good replies is `Incomplete`, each fault code, 60,000 hostile inputs), values
 46 (addresses, text, extension names, credentials, every injection string), message round trip 696,
 SMTP session 28 (in-memory sink: TLS policy, STARTTLS + AUTH PLAIN/LOGIN, injection after 220,
-malformed and refused replies, SIZE, byte-at-a-time), loopback sink 12 (real sockets on a free port
+malformed and refused replies, SIZE, byte-at-a-time), loopback sink 13 (real sockets on a free port
 in 4950..5249: delivery, idempotent retry, 2 MiB attachment, TLS-required against a plain server,
-451 not recorded), describe 9, error codes 54.
+451 not recorded), memory transport 19 (`MemoryTransport`), connect limit 10 (a server that does not
+answer ends as `mail.io.connect` in time), base64 line wrap 2, EHLO 2, describe 9, error codes 54.
 
 ## Trusted
 

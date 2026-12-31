@@ -1,6 +1,6 @@
 # cascabel_files: proof status
 
-`files/src/` is plain Rattle (seven files, 1,969 lines, 115 `#[total]` functions, 51
+`files/src/` is plain Rattle (seven files, 1,978 lines, 115 `#[total]` functions, 51
 `ensures` clauses; see Layout). Specs are in `files/specs/Lib.antt` (212 lines). Proofs are in `files/proofs/`
 (four files, 317 lines: the tactic ruleset, lemmas, loop invariants and measures, and
 three answers; 13 lemmas), with no axioms, no postulates, no holes and nothing marked unproved.
@@ -53,8 +53,8 @@ modules, each re-exported (`pub use MODULE::*`), so callers still write
 | `src/names.rt` | 70 | `is_field_name`, `display_name` |
 | `src/kinds.rt` | 229 | sniffing, `Kind` and `KindSet` operations |
 | `src/download.rt` | 104 | `content_disposition`, `DownloadHeaders` |
-| `src/multipart.rt` | 648 | boundary grammar, `next_part`, `parse`, `encode` |
-| `src/uploads.rt` | 422 | `UploadDecl`, `Uploads`, `accept`, `receive` |
+| `src/multipart.rt` | 650 | boundary grammar, `next_part`, `parse`, `encode` |
+| `src/uploads.rt` | 429 | `UploadDecl`, `Uploads`, `accept`, `receive`, `receive_with_boundary` |
 
 The types stay at the root because a type in a module is named `types.MODULE-NAME` in
 contracts, which would have changed contract text; private fields stay private (a module sees
@@ -65,6 +65,11 @@ before (123 items, 39 spec definitions, 5 constants/types) once the module prefi
 is ignored. Re-checked on 2026-12-19 with `tools/agent/check files --planted --write-status`:
 every step passed (verified build of `//files:cascabel_files`, no axioms, no unproved
 modules; 6 of 6 `broken/` demos; 10 of 10 planted bugs refused) and it wrote `status.json`.
+
+Later that day `receive_with_boundary` was added (commit `3248961`): `receive` for a boundary
+that was already read. The same command ran again on 2026-12-31, on commit `033ba6b`, and wrote
+today's `status.json`: 121 of 121 items proved (120 before), 86,331 checks, 0 failed; 6 of 6
+demos and 10 of 10 planted bugs refused.
 
 ## Planted bugs: the build must refuse each
 
@@ -92,7 +97,7 @@ failure), and a change to `is_token` (no contract of its own) was accepted, as i
 
 ## Tested, not proved
 
-- `files_check` (86,214 checks): sniffing and polyglots, 20,000 random display names,
+- `files_check` (86,219 checks): sniffing and polyglots, 20,000 random display names,
   digests and paths (2,000 random digests stay under the root), headers incl. injection,
   boundaries, a malformed corpus with expected codes, boundary edge cases, 3,000 encode ->
   parse round trips compared with an independent reference reader, 20,000 mutation-fuzz

@@ -12,8 +12,8 @@ The proof column records individual Bazel results. The checks and the must-not-c
 were counted on 2026-12-29 by `tools/agent/check DIR --fast`, an unproved build; the `civil`, `jobs`,
 `accounts` and `testkit` rows add or use what the folder's own `check-with-rattle.sh` counted that day.
 The planted bugs are those of the last recorded run, in the folder's `status.json` or
-`PROOF-STATUS.md`; only those of `observe` (2026-12-29) and `money` (2026-12-31) were run again for
-this table.
+`PROOF-STATUS.md`; only those of `observe` (2026-12-29) and of `money`, `civil`, `fetch`, `files`,
+`lists` and `mail` (2026-12-31) were run again for this table.
 `python3 tools/libraries/table.py VERIFY_OUTPUT.md` prints the proof column from captured
 `./verify.sh` output. Do not paste its whole output here: it has no rows for `deploy`, `assets`,
 `api` and `tools/cli`, and its test counts are not the ones in this table.
