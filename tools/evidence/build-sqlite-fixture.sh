@@ -9,7 +9,8 @@ compiler=$checkout/build/rattle
 lib=$checkout/library
 app=$root/examples/production_evidence
 cd "${1:?private build directory}"
-common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+library_crates=core,os,access,global,alloc,heap,std
+common=(--library-crates "$library_crates" --feature db_sqlite/sqlite)
 declare -A below=()
 objects=()
 compile() {
@@ -23,7 +24,9 @@ compile() {
     closure=$(tr ' ' '\n' <<< "$closure" | sort -u | tr '\n' ' ')
     below[$name]=$closure
     for d in $closure; do exports+=("$d.rtg"); done
-    local args=("${common[@]}" --crate-name "$name" "${interfaces[@]}")
+    # Match build --unproved when reading source. Only library crates omit checks.
+    local args=("${common[@]}" --crate-name "$name" --lossy-casts "$name" "${interfaces[@]}")
+    [[ ",$library_crates," == *",$name,"* ]] || args+=(--checks "$name")
     "$compiler" interface "${args[@]}" --output "$name.rti" --codegen-output "$name.rtc" "$source"
     "$compiler" bodies "${args[@]}" --output "$name.rtb" --export-output "$name.rtg" "$source"
     "$compiler" object "${common[@]}" --crate-name "$name" --output "$name.rto" "$name.rtb" "${exports[@]}"

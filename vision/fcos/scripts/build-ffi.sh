@@ -32,16 +32,20 @@ crates=(
     "fcos_native $here/src/lib.rs core std"
     "fde_d $here/bench/main.rs core std fcos_native"
 )
-common=(--library-crates core,os,access,global,alloc,heap,std)
+library_crates=core,os,access,global,alloc,heap,std
+common=(--library-crates "$library_crates")
 declare -A below=(); objects=()
 for line in "${crates[@]}"; do
     read -r name root deps <<<"$line"
-    ifaces=(); closure=""
-    for d in $deps; do ifaces+=(--interface "$out/$d.rti" --codegen-interface "$out/$d.rtc"); closure+=" $d ${below[$d]}"; done
+    # Match build --unproved on every step that reads source.
+    front=(--lossy-casts "$name")
+    [[ ",$library_crates," == *",$name,"* ]] || front+=(--checks "$name")
+    closure=""
+    for d in $deps; do front+=(--interface "$out/$d.rti" --codegen-interface "$out/$d.rtc"); closure+=" $d ${below[$d]}"; done
     closure=$(tr ' ' '\n' <<<"$closure" | grep . | sort -u | tr '\n' ' ' || true); below[$name]=$closure
-    "$rattle" interface "${common[@]}" --crate-name "$name" --output "$out/$name.rti" "${ifaces[@]}" "$root"
-    "$rattle" codegen-interface "${common[@]}" --crate-name "$name" --output "$out/$name.rtc" "${ifaces[@]}" "$root"
-    "$rattle" bodies "${common[@]}" --crate-name "$name" --output "$out/$name.rtb" --export-output "$out/$name.rtg" "${ifaces[@]}" "$root"
+    "$rattle" interface "${common[@]}" --crate-name "$name" --output "$out/$name.rti" "${front[@]}" "$root"
+    "$rattle" codegen-interface "${common[@]}" --crate-name "$name" --output "$out/$name.rtc" "${front[@]}" "$root"
+    "$rattle" bodies "${common[@]}" --crate-name "$name" --output "$out/$name.rtb" --export-output "$out/$name.rtg" "${front[@]}" "$root"
     inputs=(); for d in $closure; do inputs+=("$out/$d.rtg"); done
     "$rattle" object "${common[@]}" --crate-name "$name" --output "$out/$name.rto" "$out/$name.rtb" "${inputs[@]}"
     objects+=("$out/$name.rto")

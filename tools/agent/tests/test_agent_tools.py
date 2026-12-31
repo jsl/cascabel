@@ -25,6 +25,7 @@ import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -185,17 +186,74 @@ class Tables(unittest.TestCase):
                     self.assertEqual(step["exit"], 0, step["output"])
             with open(log) as fh:
                 calls = [json.loads(line) for line in fh]
+        self.assert_source_flags(calls, [(step, name) for name in [*bt.STD, "cascabel_core", "probe"]
+                                         for step in ("interface", "bodies")])
+
+    def assert_source_flags(self, calls, expected):
         seen = []
         for args in calls:
-            if args[0] not in ("interface", "bodies"):
+            if args[0] not in ("interface", "codegen-interface", "bodies"):
+                self.assertNotIn("--lossy-casts", args)
+                self.assertNotIn("--checks", args)
                 continue
             name = args[args.index("--crate-name") + 1]
             seen.append((args[0], name))
             self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--lossy-casts"], [name], args)
             self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--checks"],
                              [] if name in bt.STD else [name], args)
-        self.assertCountEqual(seen, [(step, name) for name in [*bt.STD, "cascabel_core", "probe"]
-                                     for step in ("interface", "bodies")])
+        self.assertCountEqual(seen, expected)
+
+    def test_native_build_defaults(self):
+        """Record the real scripts' arguments, stopping before any foreign link or service."""
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            root = Path(d)
+            checkout, out, log = root / "checkout", root / "out", root / "commands"
+            tools, lib = checkout / "build", checkout / "library"
+            tools.mkdir(parents=True)
+            (lib / "core").mkdir(parents=True)
+            (root / "onnxruntime_c_api.h").touch()
+            (root / "tls").mkdir()
+            (root / "tls/libcascabel_tls_shims.rlib").touch()
+
+            def stub(name, body):
+                (tools / name).write_text("#!/bin/bash\nset -eu\n" + body)
+                (tools / name).chmod(0o700)
+
+            stub("docker", '[[ "$1 $2" == "image inspect" ]]')
+            stub("cc", """case "$1" in -fsanitize=*) exit 1;; esac
+if [[ ${!#} == */lifecycle_test ]]; then
+    ln -s /bin/true "${!#}"
+    touch "$(dirname "${!#}")"/c_{retained,fresh}.bin
+fi""")
+            stub("rattle", r"""printf '%s\0' "$@" "" >> "$LOG"
+case $1 in imports|link) exit 17;; esac""")
+            env = dict(PATH=f"{tools}:{os.environ['PATH']}", HOME=d, RATTLE_CHECKOUT=checkout,
+                       OUT=out, TLS_BASE=root, RUSTC="/bin/true", LOG=log)
+            ffi = [tools / "rattle", lib, out]
+
+            def sources(names, separate=False):
+                steps = ("interface", "codegen-interface", "bodies") if separate else ("interface", "bodies")
+                return [(step, name) for name in names for step in steps]
+
+            pg = ["db_schema", "db_query", "db_postgres_wire", "db_postgres"]
+            scoped = [*bt.STD, *pg, "cascabel_crypto", "db_runtime", "cascabel_authz", "cascabel_json",
+                      "cascabel_observe", "cascabel_jobs", "cascabel_jobs_worker", "cascabel_scoped_jobs",
+                      "pg16_scoped_outbox"]
+            for script, args, expected in [
+                ("gpu/cuda/scripts/build-ffi.sh", ffi, sources([*bt.STD, "gpu_cuda", "gpu_cuda_check"], True)),
+                ("vision/fcos/scripts/build-ffi.sh", [*ffi, root, root], sources([*bt.STD, "fcos_native", "fde_d"], True)),
+                ("vision/fcos/scripts/cpu-lifecycle.sh", [out, checkout], sources([*bt.STD, "fcos_native", "fde_life"], True)),
+                ("db/postgres/scripts/build-tls.sh", [], sources(pg) + [("bodies", "pg_tls_check")]),
+                ("link/scoped_jobs/check-pg16.sh", [], sources(scoped)),
+            ]:
+                with self.subTest(script=script):
+                    log.write_text("")
+                    result = subprocess.run([Path(ROOT) / script, *args], env=env, text=True,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(result.returncode, 1 if "cpu-lifecycle" in script else 17, result.stdout)
+                    calls = [row.split("\0") for row in log.read_text().split("\0\0") if row]
+                    self.assertIn(calls[-1][0], ("imports", "link"))
+                    self.assert_source_flags(calls, expected)
 
     def test_crates_txt(self):
         d = os.path.join(TMP, "cratestxt")
