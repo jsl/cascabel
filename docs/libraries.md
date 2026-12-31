@@ -8,12 +8,15 @@ The table covers the original library set. Other optional packages include
 For HTTP request parsing alone, see the [standalone parser example](http-migration.md#parse-a-request-head-without-starting-a-server).
 Check each package's usage notes before adding a dependency.
 
-The proof column records individual Bazel results. The checks and the must-not-compile demos
-were counted on 2026-12-29 by `tools/agent/check DIR --fast`, an unproved build; the `civil`, `jobs`,
-`accounts` and `testkit` rows add or use what the folder's own `check-with-rattle.sh` counted that day.
+The proof column records individual Bazel results. Most checks and must-not-compile demos
+were counted on 2026-12-29 by `tools/agent/check DIR --fast`, an unproved build. The `civil`, `jobs`,
+`accounts` and `testkit` rows also use counts from each folder's `check-with-rattle.sh` that day.
+The [accounts rerun](../accounts/PROOF-STATUS.md#self-check-counts-2026-12-31) on 2026-12-31
+corrected a double count in the model checks and covered the in-memory flows, web routes
+and demos. The separate SQLite count is from 2026-12-29.
 The planted bugs are those of the last recorded run, in the folder's `status.json` or
-`PROOF-STATUS.md`; only those of `observe` (2026-12-29) and of `money`, `civil`, `fetch`, `files`,
-`lists` and `mail` (2026-12-31) were run again for this table.
+`PROOF-STATUS.md`. Reruns include `observe` (2026-12-29) and `money`, `civil`, `fetch`, `files`,
+`lists`, `mail` and `accounts` (2026-12-31).
 `python3 tools/libraries/table.py VERIFY_OUTPUT.md` prints the proof column from captured
 `./verify.sh` output. Do not paste its whole output here: it has no rows for `deploy`, `assets`,
 `api` and `tools/cli`, and its test counts are not the ones in this table.
@@ -36,7 +39,7 @@ See [project status](status.md) for the complete target count and
 | [`lists/`](../lists/) | Filtered, sorted, keyset-paged lists and CSV export, tenant first | a `list(name, ENTITY)` per list: filters, sorts, search, hidden fields, page size | `cascabel_lists` proved; `cascabel_lists_web` proved | 127,147 checks; 9 must-not-compile refused; 26 planted bugs refused | db_query's SQL rendering; the web shell | [USAGE](../lists/USAGE.md) |
 | [`admin/`](../admin/) | A back office derived from the schema and the policy | an `AdminDecl`: per entity the field kinds and the operations | `cascabel_admin` proved; `cascabel_admin_web` proved | 290 checks; 6 must-not-compile refused; 20 planted bugs refused | the shell; db_runtime transactions | [USAGE](../admin/USAGE.md) |
 | [`flash/`](../flash/) | Signed one-shot flash cookies after redirects and typed error pages (403–503) | a `Catalogue` of named messages, a `FlashKey`, and `ErrorPages` | `cascabel_flash` proved | 1,179 checks; 9 must-not-compile refused; 23 planted bugs refused | crypto's HMAC-SHA-256 and hex unforgeability | [USAGE](../flash/USAGE.md) |
-| [`accounts/`](../accounts/) | Account sign-up, verification, password reset, resend, and session epoch revocation | an `AccountsDecl` (policies, token lifetimes, throttles, mail queue) | `cascabel_accounts` proved; `cascabel_accounts_shell` proved | 269 + 81 SQLite checks; 9 must-not-compile refused; 19 planted bugs refused | the shell (SQLite store, throttles, sealed mail outbox, authz PBKDF2) | [USAGE](../accounts/USAGE.md) |
+| [`accounts/`](../accounts/) | Account sign-up, verification, password reset, resend, and session epoch revocation | an `AccountsDecl` (policies, token lifetimes, throttles, mail queue) | `cascabel_accounts` proved; `cascabel_accounts_shell` proved | 188 in-memory checks + 81 SQLite checks; 9 must-not-compile refused; 19 planted bugs refused | the shell (SQLite store, throttles, sealed mail outbox, authz PBKDF2) | [USAGE](../accounts/USAGE.md) |
 | [`deploy/`](../deploy/) | Trusted proxy header extraction, monotone graceful-drain lifecycle, `/livez`/`/readyz`, SQLite online backup retention | `TrustedProxies`, `Lifecycle`, `BackupPolicy` | `cascabel_deploy` proved; `cascabel_deploy_shell` proved | 229 checks; 5 must-not-compile refused; 15 planted bugs refused | the shell (atomic backup/rename, `sqlite3`) | [USAGE](../deploy/USAGE.md) |
 | [`assets/`](../assets/) | SHA-256 fingerprinted static assets, ETag/304, gzip content negotiation, RFC 9110 byte ranges (206/416) | `AssetManifest` / `AssetBundle::from_dir` | `cascabel_assets` proved; `cascabel_assets_shell` proved | 156 checks; 5 must-not-compile refused; 15 planted bugs refused | the shell (filesystem scan & `.gz` sidecars) | [USAGE](../assets/USAGE.md) |
 | [`api/`](../api/) | Public JSON API: fail-closed CORS, scoped Bearer API tokens, derived OpenAPI 3.1 JSON | `CorsPolicy`, `ApiDecl`, `TokenStore` | `cascabel_api` proved; `cascabel_api_shell` proved | 121 checks; 5 must-not-compile refused; 17 planted bugs refused | crypto SHA-256; the shell token store | [USAGE](../api/USAGE.md) |
@@ -89,7 +92,7 @@ contracts in the source. Each status file says what is proved and what is only t
 
 **flash.** Signed one-shot flash cookies (`__Host-flash=`, `Secure; HttpOnly; SameSite=Lax`, session-bound HMAC-SHA-256) with linear `Taken` discharge so a read flash cannot be forgotten or cleared twice, a validated `Catalogue` of fixed message keys (no request data or HTML injection), and typed `ErrorPages` for 403–503 whose 500 `InternalError` cannot leak details into the response body. `cascabel_flash` passes `./verify.sh` (`proved`, no axioms, no unproved modules). The secure router uses it for flashes and error pages ([USAGE](../flash/USAGE.md)).
 
-**accounts.** Account sign-up, email verification, password reset, resend, and session epoch revocation. The pure state model (`cascabel_accounts`) proves token expiry/supersession, constant-time verifier matching, single-use redemption, and epoch-wide revocation of both sessions and prior tokens (`56` functions/types proved, `19` planted bugs refused). The shell (`cascabel_accounts_shell`) wires storage, per-IP/address throttles, sealed outbox mail through `mail/queue` and `jobs/worker`, and `authz` PBKDF2 (`269` memory checks + `81` SQLite checks, `9` must-not-compile demos refused); both crates pass `./verify.sh` (`proved`, no axioms, no unproved modules).
+**accounts.** Account sign-up, email verification, password reset, resend, and session epoch revocation. The pure state model (`cascabel_accounts`) proves token expiry/supersession, constant-time verifier matching, single-use redemption, and epoch-wide revocation of both sessions and prior tokens (`56` functions/types proved, `19` planted bugs refused). The shell (`cascabel_accounts_shell`) wires storage, per-IP/address throttles, sealed outbox mail through `mail/queue` and `jobs/worker`, and `authz` PBKDF2. The in-memory suite passed `188` checks and the separate SQLite suite passed `81`. All `9` must-not-compile demos were refused. Both crates pass `./verify.sh` (`proved`, no axioms, no unproved modules).
 
 **tools/agent.** `tools/agent/check DIR` runs the unproved build, self-checks, must-not-compile demos, `verify.sh` and the contract tools and prints one JSON report whose exit status is the gate; `tools/agent/status` collects every `status.json`; `tools/agent/new crate|app` scaffolds the house layout. The guide for app authors is [AGENTS-APP.md](../AGENTS-APP.md).
 
