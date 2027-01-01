@@ -53,6 +53,7 @@ class BuildTests(unittest.TestCase):
         self.module.symlink_to(self.checkout)
         self.base = str(root.resolve())
         self.switch = None
+        self.during_query = lambda: None
         self.files = ["bazel-out/k8/bin/a/a"]
         self.enterContext(patch.dict(os.environ, BAZEL="bazel"))
 
@@ -61,6 +62,7 @@ class BuildTests(unittest.TestCase):
                 self.assertEqual(option, f"--override_module=rattle={self.checkout}")
                 if operation == "info" and args == ("output_base",):
                     return self.base
+                self.during_query()
                 if operation == self.switch:
                     self.module.unlink()
                     self.module.symlink_to(root)
@@ -148,10 +150,22 @@ class BuildTests(unittest.TestCase):
                         check.build("//a:a")
                 with self.subTest(change=change, phase="query"), patch.dict(self.git):
                     build.side_effect = None
-                    query, _, _ = check.build("//a:a")
-                    self.git.update(change)
-                    with self.assertRaisesRegex(ValueError, "clean checkout"):
-                        query("aquery", "deps(//a:a)")
+                    for command, argument in [("query", "//a:a"), ("aquery", "//a:a"),
+                                              ("cquery", "//a:a"), ("info", "execution_root")]:
+                        with patch.dict(self.git):
+                            query, _, _ = check.build("//a:a")
+                            self.during_query = lambda: self.git.update(change)
+                            with self.assertRaisesRegex(ValueError, "clean checkout"):
+                                query(command, argument)
+                            self.during_query = lambda: None
+            with self.subTest("pin and checkout moved together"), patch.dict(self.git):
+                def moved(*args, **kwargs):
+                    self.git["rev-parse", "HEAD"] = "b" * 40
+                    (check.ROOT / "MODULE.bazel").write_text(f'    commit = "{"b" * 40}",\n')
+                    return done
+                build.side_effect = moved
+                with self.assertRaisesRegex(ValueError, "checkout changed"):
+                    check.build("//a:a")
 
     def test_execution_root_uses_the_build_module_for_both_executable_kinds(self):
         binary = Path(self.base) / "exec" / self.files[0]
