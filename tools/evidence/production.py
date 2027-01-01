@@ -20,10 +20,12 @@ import sys
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 
 import application
 import check
 import release
+import verdict
 
 ROOT = check.ROOT
 APP = ROOT / "examples/production_evidence"
@@ -32,7 +34,12 @@ STORE = "//examples/production_evidence/store:production_store"
 SQLITE = ROOT / "db/sqlite"
 # The only executables with a SQLite verdict. Each is conditional on the foreign assumptions
 # below and links the pinned amalgamation. The fixture this harness runs is neither of them.
-VERDICTS = ("//db/sqlite/check:check", "//db/sqlite/verdict:sqlite_verdict")
+SQLITE_CHECK = "//db/sqlite/check:check"
+SQLITE_VERDICT = "//db/sqlite/verdict:sqlite_verdict"
+VERDICTS = (SQLITE_CHECK, SQLITE_VERDICT)
+# Only the archived graphs at this revision share a headerless inventory.
+HEADERLESS_RATTLE = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+CHECK_INVENTORY = SQLITE/"check/check.verdict.axioms"
 AXIOM_PREFIX = "db_sqlite::ffi::"
 FIXTURE_ASSURANCE = "tested only, no binary verdict"
 CHECKS = ("startup", "authorization", "commit", "replay", "delivery", "replacement",
@@ -465,7 +472,7 @@ def assumptions(bzl):
     return sorted(names)
 
 
-def foreign(ffi, bzl, shim, committed, verdicts):
+def foreign(ffi, bzl, shim, committed, verdicts, committed_check=None):
     """Bind the declarations, the reviewed list, the trusted C and the generated verdicts."""
     names = declarations(ffi.decode())
     reviewed = assumptions(bzl.decode())
@@ -473,11 +480,24 @@ def foreign(ffi, bzl, shim, committed, verdicts):
     missing, unexpected = sorted(declared - set(reviewed)), sorted(set(reviewed) - declared)
     require(not missing, f"SQLite import without a reviewed assumption: {missing}")
     require(not unexpected, f"reviewed SQLite assumption without an import: {unexpected}")
-    digest = hashlib.sha256(committed).hexdigest()
+    require(sorted(verdicts) == sorted(VERDICTS), "unexpected SQLite verdict roots")
+    revisions = {graph["rattle"] for graph in verdicts.values()}
+    require(len(revisions) == 1, "SQLite verdicts use different Rattle revisions")
+    if revisions == {HEADERLESS_RATTLE}:
+        require(committed_check is None and committed.startswith(verdict.HEADING),
+                "expected one headerless SQLite inventory at the archived revision")
+        committed_check = committed
+    else:
+        require(committed_check is not None, "missing reviewed check.verdict.axioms")
+        # release.collect checks the generated headers against the executables. Only
+        # those first lines may differ between the two reviewed inventories.
+        require(verdict.body(committed) == verdict.body(committed_check),
+                "SQLite verdicts rest on different assumptions")
+    digests = {SQLITE_CHECK: hashlib.sha256(committed_check).hexdigest(),
+               SQLITE_VERDICT: hashlib.sha256(committed).hexdigest()}
     listed = sorted(re.findall(r"^axiom ([^,\n]+),", committed.decode(), re.M))
     require(listed == reviewed, "committed verdict inventory differs from SQLITE_AXIOMS")
     require(b"its proofs may use these axioms" not in committed, "verdict lists logical axioms")
-    require(sorted(verdicts) == sorted(VERDICTS), "unexpected SQLite verdict roots")
     for target, graph in verdicts.items():
         require(graph["target"] == target, "unexpected build root")
         require(graph["proof_targets"][target]["kind"] == "_conditional_binary",
@@ -490,19 +510,27 @@ def foreign(ffi, bzl, shim, committed, verdicts):
         extra = sorted(set(generated.get("symbols", ())) - set(reviewed))
         require(not lost, f"{target} verdict is missing assumptions: {lost}")
         require(not extra, f"{target} verdict has unexpected assumptions: {extra}")
-        require(generated.get("sha256") == digest,
-                f"{target} verdict rests on changed assumptions, compare its .verdict.axioms "
-                "with db/sqlite/verdict/sqlite_verdict.verdict.axioms")
+        require(generated.get("symbols") == reviewed, f"{target} repeated or unsorted assumptions")
+        require(generated.get("sha256") == digests[target],
+                f"{target} verdict rests on changed assumptions, compare its reviewed .verdict.axioms")
     return {"ffi_sha256": hashlib.sha256(ffi).hexdigest(),
             "shim_sha256": hashlib.sha256(shim).hexdigest(),
             "axioms_sha256": hashlib.sha256(bzl).hexdigest(),
-            "inventory_sha256": digest,
+            "inventory_sha256": digests[SQLITE_VERDICT],
             "declarations": names, "assumptions": reviewed}
 
 
 SQLITE_SOURCES = {"ffi": SQLITE/"src/ffi.rt", "bzl": SQLITE/"axioms.bzl",
                   "shim": SQLITE/"c/cascabel_sqlite.c",
                   "committed": SQLITE/"verdict/sqlite_verdict.verdict.axioms"}
+
+
+def sqlite_sources(revision):
+    sources = {name: path.read_bytes() for name, path in SQLITE_SOURCES.items()}
+    if revision != HEADERLESS_RATTLE:
+        require(CHECK_INVENTORY.is_file(), "missing reviewed check.verdict.axioms in db/sqlite/check")
+        sources["committed_check"] = CHECK_INVENTORY.read_bytes()
+    return sources
 
 
 def inventory(web, store, manifest, verdicts):
@@ -513,7 +541,9 @@ def inventory(web, store, manifest, verdicts):
     canonical_runtime(web)
     require(web["proof_targets"][WEB]["kind"] == "_binary", "strict web verdict required")
     require(store["proof_targets"][STORE]["kind"] == "_library", "storage theorem required")
-    sources = {name: path.read_bytes() for name, path in SQLITE_SOURCES.items()}
+    require(all(graph["rattle"] == web["rattle"] for graph in (store, *verdicts.values())),
+            "production evidence uses different Rattle revisions")
+    sources = sqlite_sources(web["rattle"])
     return {"web": web, "store": store, "manifest": manifest, "checks": list(CHECKS),
             "sqlite": {
                 # The executable this harness runs. It is linked --unproved against the system
@@ -534,16 +564,6 @@ def bind(expected, observed, completed, before, after):
     return list(completed) + ["binding"]
 
 
-def binary_path():
-    checkout = Path(os.environ.get("RATTLE_CHECKOUT", os.path.expanduser("~/src/rattle/rattle"))).resolve()
-    override = f"--override_module=rattle={checkout}"
-    bazel = os.environ.get("BAZEL", "bazel")
-    files = check.output(bazel, "cquery", override, "--output=files", WEB).splitlines()
-    require(len(files) == 1 and files[0].endswith("/examples/production_evidence/production_evidence"),
-            "expected one web executable")
-    return Path(check.output(bazel, "info", override, "execution_root")) / files[0]
-
-
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, choices=PORTS,
@@ -552,7 +572,7 @@ def arguments(argv=None):
     return parser.parse_args(argv)
 
 
-def main():
+def run():
     args = arguments()
     base = Path(os.environ.get("CASCABEL_SCRATCH", Path.home() / ".cache/cascabel")).resolve()
     scratch = Path(os.environ.get("TMPDIR", base / "production-evidence")).resolve()
@@ -561,8 +581,7 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(scratch)
     revision = application.revision()
-    web_graph = release.collect(WEB)
-    binary = binary_path()
+    web_graph, binary = release.collect_executable(WEB)
     web_digest = DIGEST(binary)
     store_graph = release.collect(STORE)
     require((SQLITE/"vendor/sqlite3.c").is_file(),
@@ -605,5 +624,15 @@ def main():
         print(check.render(dict(before, checks=checks, inventory=observed, result="passed")), end="")
 
 
+def main():
+    try:
+        run()
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            subprocess.SubprocessError, ET.ParseError) as error:
+        print(f"Production evidence unavailable: {error}", file=sys.stderr)
+        return 2
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

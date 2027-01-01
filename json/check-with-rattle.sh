@@ -8,13 +8,15 @@
 #   OUT=/some/scratch/dir ./check-with-rattle.sh
 #
 # RATTLE_FLAGS is passed to every build (e.g. "--threads 8" or "-O3").
-# Note: in an unproved build, plain-Rattle code (src/lib.rt) has NO run-time bounds or
-# overflow checks (see RATTLE-COMPILE.md); the rustc proxy is still the build that turns an
-# out-of-bounds index into a panic.
+# By default, Rattle checks bounds and overflow at run time in cascabel_json.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-: "${RATTLE:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/build/stage2/rattle}"
-: "${RATTLE_LIBRARY:=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}/library}"
+checkout=${RATTLE_CHECKOUT:-$HOME/src/rattle/rattle}
+if [ -z "${RATTLE:-}" ]; then
+    RATTLE=$checkout/build/rattle
+    [ -x "$RATTLE" ] || RATTLE=$checkout/build/stage2/rattle
+fi
+: "${RATTLE_LIBRARY:=$checkout/library}"
 : "${OUT:?set OUT to a scratch directory (never inside the Rattle checkout)}"
 lib=$RATTLE_LIBRARY
 mkdir -p "$OUT"

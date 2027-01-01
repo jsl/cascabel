@@ -100,22 +100,24 @@ if [ "${SQLITE:-1}" = 1 ]; then
     [ -f "$so" ] || { echo "missing $so (set LIBSQLITE3, or SQLITE=0)" >&2; exit 2; }
     ffi=$out/ffi
     mkdir -p "$ffi"
-    common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite --feature lists_check/sqlite
+    sqlite_library_crates=core,os,access,global,alloc,heap,std
+    common=(--library-crates "$sqlite_library_crates" --feature db_sqlite/sqlite --feature lists_check/sqlite
             --feature lists_columns_check/sqlite)
     declare -A below=()
     objects=()
     step() {   # name root deps...
         local name=$1 root=$2; shift 2
-        local ifaces=() closure="" d exports=()
+        local front=(--lossy-casts "$name") closure="" d exports=()
+        [[ ",$sqlite_library_crates," == *",$name,"* ]] || front+=(--checks "$name")
         for d in "$@"; do
-            ifaces+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
+            front+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
             closure+=" $d ${below[$d]:-}"
         done
         closure=$(tr ' ' '\n' <<< "$closure" | grep . | sort -u | tr '\n' ' ' || true)
         below[$name]=$closure
-        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${ifaces[@]}" "$root"
-        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${ifaces[@]}" "$root"
-        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${ifaces[@]}" "$root"
+        "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${front[@]}" "$root"
+        "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${front[@]}" "$root"
+        "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${front[@]}" "$root"
         for d in $closure; do exports+=("$ffi/$d.rtg"); done
         "$RATTLE" object "${common[@]}" --crate-name "$name" --output "$ffi/$name.rto" "$ffi/$name.rtb" "${exports[@]}"
         objects+=("$ffi/$name.rto")

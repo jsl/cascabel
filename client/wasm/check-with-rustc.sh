@@ -2,9 +2,7 @@
 # A PROXY check, not a Rattle build: the plain-Rattle sources (contracts stripped by the
 # root proxy_strip.py) compiled by rustc WITH overflow checks and bounds checks, then
 # gen_wtraces and wasm_self_check run, and every output file compared byte for byte with
-# the Rattle-built run of check-with-rattle.sh (REF, default its OUT). An unproved Rattle
-# build has no bounds checks in plain code, so this is what turns a silent out-of-bounds
-# read in the compiler into a failure.
+# the Rattle-built run of check-with-rattle.sh (REF, default its OUT).
 #
 #   REF=${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/wasm/wasm/build OUT=${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/wasm/wasm/rustc ./check-with-rustc.sh
 set -euo pipefail

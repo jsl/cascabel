@@ -106,12 +106,24 @@ def run_json(test, *args, **kw):
 
 
 def make_module(name: str) -> str:
-    """A scratch Bazel module: a folder of symlinks to this checkout's top-level entries."""
+    """Link the checkout into a scratch Bazel module with its own evidence tools."""
     mod = os.path.join(SCRATCH, name)
     shutil.rmtree(mod, ignore_errors=True)
     os.makedirs(mod)
     for f in os.listdir(ROOT):
         if f in (".git", "build") or f.startswith("bazel-") or f == "MODULE.bazel.lock":
+            continue
+        if f == "tools":
+            # The verifier resolves tools/evidence/check.py to find the module root.
+            # A symlink there would run Bazel in ROOT, where the generated crate is missing.
+            os.mkdir(os.path.join(mod, f))
+            for tool in os.listdir(os.path.join(ROOT, f)):
+                source = os.path.join(ROOT, f, tool)
+                dest = os.path.join(mod, f, tool)
+                if tool == "evidence":
+                    shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
+                else:
+                    os.symlink(source, dest)
             continue
         os.symlink(os.path.join(ROOT, f), os.path.join(mod, f))
     return mod
@@ -173,13 +185,8 @@ class ManifestFormat(unittest.TestCase):
         self.assertEqual(m.watch, [os.path.normpath(os.path.join(d, "..", "shared")), os.path.join(d, "extra.txt")])
         self.assertEqual(len(m.warnings), 1)
         self.assertIn("unknown directive `#! future`", m.warnings[0])
-        old = dict(os.environ)
-        try:
-            os.environ["A"] = "from-env"
+        with mock.patch.dict(os.environ, {"A": "from-env"}, clear=True):
             env, used = dv.dev_env(m)
-        finally:
-            os.environ.clear()
-            os.environ.update(old)
         self.assertEqual(env["A"], "from-env")              # the caller's environment wins
         self.assertEqual(len(env["K"]), 8)
         self.assertEqual(env["P"], b"ab c".hex())

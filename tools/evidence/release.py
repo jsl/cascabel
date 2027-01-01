@@ -12,6 +12,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 import check
+import verdict
 from metadata import declared_flags, proof_actions, sorted_flags
 
 NATIVE = {"rust_library", "cc_library", "cc_import"}
@@ -79,31 +80,70 @@ def inventory(target, xml, graph):
     }
 
 
-def foreign_verdict(bazel, override, target):
-    files = check.output(bazel, "cquery", override, "--output=files", target).splitlines()
-    paths = [Path(p) for p in files if p.endswith(".verdict.axioms")]
+def foreign_verdict(query, target, outputs):
+    files = query("cquery", "--output=files", target).splitlines()
+    suffix = ".verdict.axioms"
+    paths = [p for p in files if p.endswith(suffix)]
     if len(paths) != 1:
         raise ValueError(f"{target} missing unique verdict assumptions")
-    root = Path(check.output(bazel, "info", override, "execution_root"))
+    # _conditional_binary publishes exactly these two files in one configuration.
+    executable = paths[0].removesuffix(suffix)
+    package, name = target[2:].split(":")
+    # cquery prints bazel-out/<configuration>/bin/<package>/<name>. Only
+    # the configuration component varies for the requested target.
+    parts = executable.split("/")
+    if (len(files) != 2 or executable not in files or parts[0] != "bazel-out"
+            or parts[2:] != ["bin", *package.split("/"), name]
+            or any(part in ("", ".", "..") for part in parts)):
+        raise ValueError(f"{target} missing matching verdict executable")
+    root = Path(query("info", "execution_root"))
+    # A wrapper can select a different configuration for build than for cquery.
+    if sorted(outputs) != sorted((root / path).resolve() for path in files):
+        raise ValueError(f"{target} conditional verdict files differ between build and cquery")
     data = (root / paths[0]).read_bytes()
-    symbols = re.findall(r"^axiom ([^,\n]+),", data.decode(), re.M)
+    try:
+        assumptions = verdict.validate(data, (root / executable).read_bytes())
+    except ValueError as error:
+        raise ValueError(f"{target} {error}") from error
+    symbols = re.findall(r"^axiom ([^,\n]+),", assumptions.decode(), re.M)
     if not symbols:
         raise ValueError(f"{target} has no readable foreign assumptions")
     return {"sha256": hashlib.sha256(data).hexdigest(), "symbols": sorted(symbols)}
 
 
-def collect(target):
-    bazel, override, revision = check.build(target)
+def _collect(target):
+    query, revision, outputs = check.build(target)
     scope = f'filter("^(//|@@?rattle.*//library/)", kind("{RULES}", deps({target})))'
-    xml = check.output(bazel, "query", override, "--output=xml", "--xml:default_values", scope)
+    xml = query("query", "--output=xml", "--xml:default_values", scope)
     actions = f'mnemonic("Rattle.*", deps({target}))'
-    graph = json.loads(check.output(bazel, "aquery", override, "--output=jsonproto", actions))
+    graph = json.loads(query("aquery", "--output=jsonproto", actions))
     result = inventory(target, xml, graph)
     result["contract_locks"] = check.locks_for(result["proof_targets"])
     if result["proof_targets"][target]["kind"] == "_conditional_binary":
-        result["foreign_verdict"] = foreign_verdict(bazel, override, target)
+        result["foreign_verdict"] = foreign_verdict(query, target, outputs)
     result["rattle"] = revision
-    return result
+    return result, query, outputs
+
+
+def collect(target):
+    return _collect(target)[0]
+
+
+def collect_executable(target):
+    """Return the inventory and the strict executable to run from this build."""
+    result, query, outputs = _collect(target)
+    files = query("cquery", "--output=files", target).splitlines()
+    suffix = "/" + target[2:].replace(":", "/")
+    if (result["proof_targets"][target]["kind"] != "_binary" or len(files) != 1
+            or not files[0].endswith(suffix) or ".." in Path(files[0]).parts):
+        raise ValueError(f"{target} expected a single application executable")
+    root = Path(query("info", "execution_root"))
+    binary = (root / files[0]).resolve()
+    if outputs != [binary]:
+        raise ValueError(f"{target} executable differs between build and cquery")
+    if not binary.is_file():
+        raise ValueError(f"{target} missing application executable")
+    return result, binary
 
 
 def main():
@@ -126,6 +166,15 @@ def main():
                 "reviewed", "observed"))
             return 1
         else:
+            if args.target == "//tls/verdict:tls_verdict":
+                reviewed = check.ROOT / "tls/verdict/tls_verdict.verdict.axioms"
+                if reviewed.is_symlink() or not reviewed.is_file():
+                    raise ValueError(f"expected reviewed {reviewed.name} to be a regular file")
+                digest = hashlib.sha256(reviewed.read_bytes()).hexdigest()
+                if digest != observed["foreign_verdict"]["sha256"]:
+                    print(f"{reviewed.name} differs from the built inventory for {args.target}",
+                          file=sys.stderr)
+                    return 1
             print(f"{args.target} matches reviewed evidence including "
                   f"{len(observed['exceptions'])} exception-bearing labels and "
                   f"{len(observed['native_rules'])} local native rules.")

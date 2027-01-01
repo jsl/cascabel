@@ -112,8 +112,8 @@ may be proved while its shell is blocked by `json/`: read the Proved column ther
    `HeaderValue`, routes' `href()`. Keep `Html::dangerous_raw_html` out of app code. If a
    building block is missing, follow section 9.
 4. **Say what is proved.** Label every claim as type, proved (with the command), tested (with
-   the check), or trusted. An unproved build checks types and linearity only: it does not
-   read contracts, has no bounds or overflow checks in plain Rattle, and ignores `requires`.
+   the check), or trusted. An unproved build checks types and linearity and skips
+   contract proofs. A `requires` clause never runs.
 5. **Every registration names a rule or says `public`.** The secure router has no other way.
 6. **Secrets have no default** and are never logged, formatted or put in a response.
 7. Do not edit the framework's crates from an app. Do not touch files outside your task.
@@ -196,12 +196,15 @@ Iterate on one crate with `bazel run //DIR:CRATE.dev` (open goals, the facts eac
 and text to paste; no verdict). Done means `check` reports `proved`. The Rattle skill
 (`$RATTLE_CHECKOUT/../skills/rattle/SKILL.md`) covers invariants and answers in depth.
 
-## 8. Pitfalls (from `RATTLE-FINDINGS.md`)
+## 8. Pitfalls
 
-- An unproved build passing means types and linearity only. Contract text is only
-  layout-checked there: `ensures { specs.no_such }` builds. Run the verified build early.
-- Plain Rattle built unproved has **no** bounds or overflow checks: `0usize - 1` wraps and an
-  out-of-bounds index reads garbage. `n as T` that does not fit differs between dev and `-O3`.
+[`RATTLE-FINDINGS.md`](RATTLE-FINDINGS.md) describes an earlier compiler.
+
+- An unproved build checks only the layout of contract text. Even
+  `ensures { specs.no_such }` builds. Run the verified build early.
+- In the [default unproved build](docs/building.md), an out-of-bounds index
+  or integer overflow in app code causes a panic. Narrowing integer casts keep
+  the low bits, even with `-O3`. Check the range before casting.
 - **A panic aborts the whole process**, on any thread; `catch_unwind` does nothing. A
   reachable panic in a handler stops the server: return `Error`/`ProcError` instead.
 - Linearity is real: a non-`Drop` value lost on an early `return` or `?` is a compile error.

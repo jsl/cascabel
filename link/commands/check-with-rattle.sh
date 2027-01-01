@@ -12,7 +12,8 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d "$out/run.XXXXXXXX")
 cd "$work"
-common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+library_crates=core,os,access,global,alloc,heap,std
+common=(--library-crates "$library_crates" --feature db_sqlite/sqlite)
 declare -A below=()
 objects=()
 compile() {
@@ -26,7 +27,9 @@ compile() {
     closure=$(tr ' ' '\n' <<< "$closure" | sort -u | tr '\n' ' ')
     below[$name]=$closure
     for d in $closure; do exports+=("$d.rtg"); done
-    local args=("${common[@]}" --crate-name "$name" "${interfaces[@]}")
+    # Match build --unproved when the compiler reads the source.
+    local args=("${common[@]}" --crate-name "$name" --lossy-casts "$name" "${interfaces[@]}")
+    [[ ",$library_crates," == *",$name,"* ]] || args+=(--checks "$name")
     "$compiler" interface "${args[@]}" --output "$name.rti" --codegen-output "$name.rtc" "$source"
     "$compiler" bodies "${args[@]}" --output "$name.rtb" --export-output "$name.rtg" "$source"
     "$compiler" object "${common[@]}" --crate-name "$name" --output "$name.rto" "$name.rtb" "${exports[@]}"
@@ -78,7 +81,7 @@ run_until_exit post 41
 demo="$root/jobs/worker/broken/readonly_job_writes.rs"
 expect=$(sed -n 's|^// expect: *||p' "$demo" | head -1)
 errors=$(sed -n 's|^// errors: *||p' "$demo" | head -1)
-dargs=()
+dargs=(--lossy-casts broken_ro --checks broken_ro)
 for c in core os access heap global alloc std cascabel_jobs cascabel_jobs_worker cascabel_json cascabel_observe db_schema db_query db_sqlite db_runtime; do
     dargs+=(--interface "$c.rti" --codegen-interface "$c.rtc")
 done

@@ -5,7 +5,7 @@
 # follows tls/scripts/build.sh: that script first builds the standard library, Cascabel's crates,
 # cascabel_tls and the Rust shims into $OUT; then, per crate here, `rattle interface` / `bodies` /
 # `object`, and for the binary `imports`, a rustc image, and `rattle link --unproved --image`.
-# Unproved: types and linearity only (PROOF-STATUS.md).
+# Match the unproved build defaults. Contracts remain unproved (PROOF-STATUS.md).
 #
 #   db/postgres/scripts/build-tls.sh            (OUT default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/db/db_postgres/tls)
 #
@@ -14,6 +14,7 @@
 #      when it differs from $OUT; only this script's crates are written under $OUT), RATTLE, RATTLE_CHECKOUT, CARGO/RUSTC (as tls/scripts/build.sh; cargo builds tls/rust
 #      offline from its Cargo.lock, so the crates must be in the local registry or a vendored
 #      CARGO_HOME), SKIP_TLS=1 to reuse a finished tls/scripts/build.sh run in $OUT.
+# For TLS_BASE or SKIP_TLS=1, rebuild the base in a fresh folder if the compiler or flags change.
 # Exit 3 when tls/scripts/build.sh skipped (no cargo or crates): the caller may skip.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -96,6 +97,7 @@ interfaces() { # the interface options for every crate before $1 in ALL
 
 for name in $OURS; do
     mapfile -t below < <(interfaces "$name")
+    below+=(--lossy-casts "$name" --checks "$name")
     common=(--library-crates "$LIBRARY_CRATES" --crate-name "$name")
     "$RATTLE" interface "${common[@]}" --output "$pgcrates/$name.rti" --codegen-output "$pgcrates/$name.rtc" "${below[@]}" "${ROOT[$name]}"
     "$RATTLE" bodies "${common[@]}" --output "$pgcrates/$name.rtb" --export-output "$pgcrates/$name.rtg" "${below[@]}" "${ROOT[$name]}"
@@ -114,7 +116,8 @@ for d in $ALL; do
     all_objects+=("$(at "$d")/$d.rts")
 done
 common=(--library-crates "$LIBRARY_CRATES" --crate-name "$binary")
-"$RATTLE" bodies "${common[@]}" --output "$dir/$binary.rtb" --export-output "$dir/$binary.rtg" "${all_interfaces[@]}" "${ROOT[$binary]}"
+"$RATTLE" bodies "${common[@]}" --lossy-casts "$binary" --checks "$binary" \
+    --output "$dir/$binary.rtb" --export-output "$dir/$binary.rtg" "${all_interfaces[@]}" "${ROOT[$binary]}"
 "$RATTLE" object "${common[@]}" --output "$dir/$binary.rts" "$dir/$binary.rtb" "${all_exports[@]}"
 "$RATTLE" imports "${common[@]}" --output "$dir/imports.o" "${all_objects[@]}" "$dir/$binary.rts"
 printf '%s\n' '#![no_main]' \

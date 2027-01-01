@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds db_postgres_wire (plain Rattle), db_postgres (the Rust-dialect shell), the self-check
 # `pg_check` and the USAGE example `pg_example` with the real compiler, unproved
-# (`rattle build --unproved`: types and linearity only; contracts are not read and plain Rattle
-# has no run-time bounds checks). No C, no foreign code: plain `rattle build` links it.
+# (`rattle build --unproved`). Rattle checks types and linearity and skips contract proofs.
+# These crates get run-time bounds and overflow checks by default. No foreign code is needed.
 #
 #   db/postgres/scripts/build-unproved.sh [OUT]      (default ${CASCABEL_SCRATCH:-$HOME/.cache/cascabel}/db/db_postgres)
 #

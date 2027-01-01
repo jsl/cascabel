@@ -19,7 +19,7 @@ count() {
 ran=$(count "$output")
 reported=$(count "$report")
 if [ "$ran" != "$reported" ]; then
-    echo "verdict-count-check: the self-check ran $ran checks, $report records $reported; run scripts/verdict-report.sh" >&2
+    echo "verdict-count-check: the self-check ran $ran checks, $report records $reported; run scripts/verdict-report.sh --check" >&2
     exit 1
 fi
 echo "verdict-count-check: $ran checks, as VERDICT.txt records"

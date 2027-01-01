@@ -117,8 +117,10 @@ Consequences for server architecture:
   - Linear rank tokens (`Level0..Level3`) wrap `RwLock<S>`, `Hub::state`, and `Queue::state` acquisitions.
   - Linear `ReplyToken` (`begin_request` -> `send_reply`) is threaded through `reactor::dispatch_reply` and `Router::handle_linear`.
 - **Out-of-process worker supervision (`server::serve_supervised`)**:
-  Rattle's `std::os::linux` does not expose `fork`, `wait4`/`waitpid`, or `Command` (`Rows.antt`
-  omits them), so pure static-pie `rattle build --unproved` binaries cannot fork. Behind
+  `std::os::linux` does not expose `fork` or `wait4`. Since Foundation preview.4,
+  `std::process::Command` can start another program in an `--unproved` build, but
+  it does not offer a bare `fork` for a worker that keeps the parent's state.
+  Behind
   `#[cfg(feature = "supervise")]` (built with libc via `rattle imports` + `cc` + `rattle link --unproved --image`
   in [server/scripts/build-supervised.sh](../server/scripts/build-supervised.sh)), `serve_supervised`
   holds the bound `TcpListener` in a single-threaded supervisor parent, forks a worker running the

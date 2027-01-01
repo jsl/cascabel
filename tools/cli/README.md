@@ -102,10 +102,16 @@ default checkout when neither it nor `.bazelrc.user` is there:
 | no Bazel | `bazel`: `no Bazel found ...` | `verify`, `check` |
 | Bazel is there, `--version` fails, prints nothing or takes over 20 s | `bazel`: `PATH is there, but ...`, with what the call did | `verify`, `check` |
 
-`verify.sh` prefers `RATTLE_CHECKOUT` to `.bazelrc.user`, and reads a relative one from the
-Cascabel checkout. Only when `RATTLE_CHECKOUT` is unset does the compiler that `.bazelrc.user`
-names count for `verify`. A plain `bazel build` and `check --planted` do read the file when it
-is there, hence the warning.
+`verify.sh` passes a nonempty `RATTLE_CHECKOUT` to Bazel and reads a relative path from
+the module root. If the variable is empty or unset, `cascabel verify` leaves the choice
+to Bazel when `.bazelrc.user` exists. Otherwise it passes the default checkout. A plain
+`bazel build` and the planted builds in `check --planted` read the file when present.
+
+`doctor` checks for an executable `build/rattle` at the expected path. It reads override
+lines as text and does not resolve Bazel settings or check Git. Even with
+`can_run.verify` true, verification can stop with `verify-error` if Bazel selects a
+different checkout or the checkout is dirty or at the wrong revision. Follow the
+[build setup](../../docs/building.md#environment) to align the paths and revision.
 
 ### Error codes
 

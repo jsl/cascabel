@@ -9,7 +9,7 @@
 #    a test that was deleted; the log shows how many ran.
 # 3. Proof build of one library crate, //money:cascabel_money. Its own theorem is given no axiom
 #    and leaves no module out. The Rattle libraries below it are checked in the same build, but
-#    Rattle leaves some modules of core, alloc and std out of their proofs (12 at the pinned
+#    Rattle leaves some modules of core, alloc and std out of their proofs (17 at the pinned
 #    commit). What money's contracts say is in money/specs and money/PROOF-STATUS.md. No other
 #    Cascabel crate is built here.
 #
@@ -18,9 +18,9 @@
 #   left out below it and of any extern function, and does not list them as axioms. Rattle says
 #   to rely on a library's contracts only from a verified program (its docs/THREAT_MODEL.md,
 #   "Unlinked libraries"). This job builds no such program.
-# - The Rattle compiler is a prebuilt binary published by a third party, not by Cascabel or the
-#   Rattle project. The SHA-256 below shows that it is the same file each time. That it is what
-#   a bootstrap of the pinned Rattle commit produces is an assumption.
+# - The compiler comes from the Rattle Foundation's Linux release. We check the archive,
+#   manifest and compiler hashes and the compiler's reported version and commit. We assume
+#   that bootstrapping that commit would produce the same compiler.
 # - Bazel runs the proof steps in its processwrapper-sandbox, which is weaker than its
 #   linux-sandbox: it does not stop a step from reading files outside its declared inputs, or
 #   from using the network. It is set explicitly, so that Bazel cannot choose another silently.
@@ -32,8 +32,8 @@
 #   it changes them, read that change before you trust the green mark.
 #
 # A red run is not always a fault in Cascabel. Each run downloads from GitHub, crates.io,
-# static.rust-lang.org, the Bazel registry and the third party's release, and fails if one of
-# them is down or has removed a file.
+# static.rust-lang.org and the Bazel registry, and fails if one of them is down or has removed
+# a file.
 #
 # No secrets, no caches, and a token that can only read this public repository.
 name: Contract locks, Shed tests, proof build of one library (money)
@@ -62,9 +62,11 @@ jobs:
     timeout-minutes: 45
     env:
       # The commit that MODULE.bazel pins, and a compiler for it. They change together.
-      RATTLE_COMMIT: 3237c1496bb7566637d2bacf51c67d8c984d4e56
-      RATTLE_URL: https://github.com/jtrefry/rattle-framework-api/releases/download/rattle-3237c14/rattle
-      RATTLE_SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+      RATTLE_COMMIT: 9e57822798fe1ee3dd8db771fc9cd88ac631c053
+      RATTLE_VERSION: 0.1.0-preview.4
+      RATTLE_ARCHIVE_SHA256: 28c8ecdd1abdf68c17d87b962b176458b3c00cf6e19b6eb7bab692b1baa77ef8
+      RATTLE_MANIFEST_SHA256: e5c23282657ce4fbbd148525b562474f5aa7957ec72c596392dcf2b7d37d193d
+      RATTLE_SHA256: 92172bca5632c6940f13a93da7af946df35c637191c1d41e501b0d5a80ff3570
       # The version in .bazelversion.
       BAZEL_VERSION: 9.3.1
       BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
@@ -107,20 +109,30 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           git init -q "$RUNNER_TEMP/rattle"
           for wait in 5 20 0; do
-            git -C "$RUNNER_TEMP/rattle" fetch -q --depth 1 https://github.com/anthropics/rattle.git "$RATTLE_COMMIT" && break
+            git -C "$RUNNER_TEMP/rattle" fetch -q --depth 1 https://github.com/rattle-foundation/rattle.git "$RATTLE_COMMIT" && break
             sleep "$wait"
           done
           git -C "$RUNNER_TEMP/rattle" checkout -q --detach "$RATTLE_COMMIT"
           mkdir -p "$RUNNER_TEMP/rattle/rattle/build"
-          # fetch URL SHA256 FILE: the file becomes executable only if the hash matches.
+          # Check each download before we use it.
           fetch() {
             curl --proto '=https' --retry 3 -fsSL -o "$3" "$1"
             echo "$2  $3" | sha256sum -c -
-            chmod +x "$3"
           }
           fetch "https://github.com/bazelbuild/bazel/releases/download/$BAZEL_VERSION/bazel-$BAZEL_VERSION-linux-x86_64" \
             "$BAZEL_SHA256" "$RUNNER_TEMP/bin/bazel"
-          fetch "$RATTLE_URL" "$RATTLE_SHA256" "$RUNNER_TEMP/rattle/rattle/build/rattle"
+          chmod +x "$RUNNER_TEMP/bin/bazel"
+          # Take only the compiler. Bazel builds the libraries from the checkout above.
+          archive=rattle-x86_64-linux.tar.xz
+          fetch "https://github.com/rattle-foundation/rattle/releases/download/v$RATTLE_VERSION/$archive" \
+            "$RATTLE_ARCHIVE_SHA256" "$RUNNER_TEMP/$archive"
+          tar -xJf "$RUNNER_TEMP/$archive" --no-same-owner -C "$RUNNER_TEMP" \
+            rattle-x86_64-linux/SHA256SUMS rattle-x86_64-linux/rattle
+          cd "$RUNNER_TEMP/rattle-x86_64-linux"
+          echo "$RATTLE_MANIFEST_SHA256  SHA256SUMS" | sha256sum -c -
+          grep -Fx "$RATTLE_SHA256 *rattle" SHA256SUMS | sha256sum -c -
+          [[ $(./rattle --version) == "rattle $RATTLE_VERSION (commit $RATTLE_COMMIT, target x86_64-linux)" ]]
+          mv rattle "$RUNNER_TEMP/rattle/rattle/build/rattle"
 
       - name: Proof build of the money library
         id: proof

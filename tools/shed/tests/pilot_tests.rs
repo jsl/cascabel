@@ -12,7 +12,7 @@ use shed::manifest::{
 };
 use shed::verify::verify_workspace;
 
-const PINNED_RATTLE_COMMIT: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
+const PINNED_RATTLE_COMMIT: &str = "9e57822798fe1ee3dd8db771fc9cd88ac631c053";
 const PINNED_BAZEL_VERSION: &str = "9.3.1";
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);

@@ -9,9 +9,13 @@ and `dom::Dom`, the model of what the shim does.
 
 ## Status (honest)
 
+For later proof results, see [PROOF-STATUS.md](PROOF-STATUS.md). With the
+[current compiler](../../docs/building.md), `./build.sh` enables run-time
+bounds and integer overflow checks in `client_wasm` by default.
+
 - **Built with real Rattle, unproved** (`rattle build --unproved`, compiler
   `$RATTLE_CHECKOUT/build/rattle`). Types and linearity are checked. Contracts are
-  only layout-checked, and unproved plain-Rattle code has no bounds checks.
+  only layout-checked. That compiler omitted bounds checks in unproved plain Rattle.
 - **Nothing is proved.** No proof run was attempted. The contracts in `src/*.rt` name specs
   (`specs.read_stream`, `specs.Correct`, ...) whose key parts are still holes.
 - **Tested, with real output** (`./check-with-rattle.sh`, about 3 s):

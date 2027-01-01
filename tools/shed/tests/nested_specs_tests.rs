@@ -19,7 +19,7 @@ use shed::publish::publish_dry_run;
 use shed::sha256::sha256_hex;
 use shed::verify::verify_workspace;
 
-const RATTLE_COMMIT: &str = "3237c1496bb7566637d2bacf51c67d8c984d4e56";
+const RATTLE_COMMIT: &str = "9e57822798fe1ee3dd8db771fc9cd88ac631c053";
 const BAZEL_VERSION: &str = "9.3.1";
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -66,7 +66,7 @@ fn write_toolchain(dir: &TempDir) {
         &format!(
             "module(name = \"synth_ws\", version = \"0.1.0\")\n\
              bazel_dep(name = \"rattle\", version = \"0.0.0\")\n\
-             git_override(module_name = \"rattle\", remote = \"https://github.com/anthropics/rattle.git\", commit = \"{RATTLE_COMMIT}\")\n"
+             git_override(module_name = \"rattle\", remote = \"https://github.com/rattle-foundation/rattle.git\", commit = \"{RATTLE_COMMIT}\")\n"
         ),
     );
 }

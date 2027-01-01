@@ -37,11 +37,12 @@ closure() {   # the named crates and the standard library's, in build order
 }
 step() {   # NAME ROOT DEPS...  (the deps' closure must already be stepped)
     local name=$1 rootf=$2; shift 2
-    local below=() objects=() c
-    for c in "$@"; do below+=(--interface "$crates/$c.rti" --codegen-interface "$crates/$c.rtc"); done
+    # Both kit crates are outside the standard library, which build.sh already stepped.
+    local front=(--lossy-casts "$name" --checks "$name") objects=() c
+    for c in "$@"; do front+=(--interface "$crates/$c.rti" --codegen-interface "$crates/$c.rtc"); done
     local common=(--library-crates "$lib_crates" --crate-name "$name")
-    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${below[@]}" "$rootf"
-    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${below[@]}" "$rootf"
+    "$RATTLE" interface "${common[@]}" --output "$crates/$name.rti" --codegen-output "$crates/$name.rtc" "${front[@]}" "$rootf"
+    "$RATTLE" bodies "${common[@]}" --output "$crates/$name.rtb" --export-output "$crates/$name.rtg" "${front[@]}" "$rootf"
     for c in "$@"; do objects+=("$crates/$c.rtg"); done
     "$RATTLE" object "${common[@]}" --output "$crates/$name.rts" "$crates/$name.rtb" "${objects[@]}"
 }

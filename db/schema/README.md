@@ -21,8 +21,9 @@ The rustc proxy is only a proxy. The unproved Rattle build checks Rattle's typin
 visibility, `Drop` derives and `#[total]` syntax, but it does **not** check the contracts' text:
 it checks only that each `{ ... }` antt block is laid out correctly (RATTLE-COMPILE.md). It
 also does not enforce the plain-Rattle conventions this crate follows (no `+`, `[i]` or `as`,
-`checked_*` and `.get` throughout, and no float arithmetic). In an unproved `.rt` build those
-operators have no run-time check, so `i64::MAX + 1` wraps. Only a proof would enforce them.
+`checked_*` and `.get` throughout, and no float arithmetic). With Rattle preview.4,
+`scripts/build-unproved.sh` checks bounds and arithmetic overflow at run time by default
+in `db_schema`. Narrowing integer casts keep the low bits.
 
 ## How to run the checks
 

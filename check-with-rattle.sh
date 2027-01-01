@@ -20,9 +20,8 @@
 # LIBRARIES selects which libraries' own checks run (default all; see the libraries section).
 # WITH_TLS=1 adds tls/scripts/test-hello-tls.sh (TLS_PORT, default 4711); skipped without cargo.
 #
-# Not covered by any of this: proofs, contracts (unproved builds only layout-check
-# contract text), and run-time bounds/overflow checks in plain-Rattle code (an unproved
-# build has none; see RATTLE-FINDINGS.md).
+# Unproved builds check contract layout and skip proofs. By default, ./build.sh
+# enables run-time bounds and overflow checks in Cascabel crates.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${OUT:-$here/build}

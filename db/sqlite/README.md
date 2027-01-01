@@ -4,11 +4,11 @@ The backends of cascabel-db (DESIGN.md section 6), written in Rattle's Rust dial
 `.rs` except `src/ffi.rt`, the foreign functions with their contracts). Both take
 `db_query::Statement` values; no interface in this crate accepts SQL text.
 
-**Verification.** `bazel build //db/sqlite:db_sqlite` proves the whole crate (memory safety of the
-Rust-dialect code, and every call-site `requires` of the SQLite imports) with no axiom and no
-proof exclusion. A program that links it gets a **conditional** verdict: true if the 26 foreign
-contracts in `src/ffi.rt` hold. `//db/sqlite/verdict:sqlite_verdict` (a minimal application) and
-`//db/sqlite/check:check` (the self-check below) both get one. The axioms, what each assumes and
+**Verification.** A successful `bazel build //db/sqlite:db_sqlite` proves memory safety of
+the Rust-dialect code and every call-site `requires` of the SQLite imports, with no axiom
+or proof exclusion in this crate. `//db/sqlite/verdict:sqlite_verdict` (a minimal application) and
+`//db/sqlite/check:check` (the self-check below) each need their own **conditional** verdict.
+Both depend on the 26 foreign contracts in `src/ffi.rt`. The axioms, what each assumes and
 the rest of the trusted computing base are in
 [docs/sqlite-verification.md](../../docs/sqlite-verification.md).
 
@@ -91,20 +91,42 @@ is not affected.
 
 ## How to run the checks
 
+Set up the [build environment](../../docs/building.md#environment) at the repository
+root. Run these commands from `db/sqlite`. Start with `--check` to compare the
+report and both inventories without changing them.
+
 ```sh
-bazel build //db/sqlite:db_sqlite                     # the crate's theorem (needs vendor/, below)
-bazel build //db/sqlite/check:check && bazel run //db/sqlite/check:check   # proved self-check
-bazel build //db/sqlite/verdict:sqlite_verdict        # the minimal app's conditional verdict
-scripts/verdict-report.sh [--check]                   # all of the above, writes VERDICT.txt
-scripts/build-unproved.sh [RATTLE] [CHECKOUT] [OUT]   # Rattle, MemBackend only (no C)
-scripts/fetch-sqlite.sh DEST                          # the amalgamation, hash-checked
-SQLITE_AMALGAMATION=DEST/sqlite3.c scripts/build-ffi.sh [RATTLE] [CHECKOUT] [OUT]  # Rattle + SQLite
-scripts/rustc-check.sh [SCRATCH]      # rustc proxy; default SCRATCH=$CASCABEL_SCRATCH/db/db_sqlite
+scripts/fetch-sqlite.sh &&                # hash-checked amalgamation in vendor/
+  scripts/verdict-report.sh --check       # builds the crates and runs both verdict programs
 ```
 
-The Bazel targets need the amalgamation in `vendor/` (`scripts/fetch-sqlite.sh` with no argument;
-`vendor/` is ignored by git). Every image that links db_sqlite must also contain
-`c/cascabel_sqlite.c`: `//db/sqlite:sqlite3_c` has it, and the scripts here compile it.
+Rattle Foundation writes an executable header in each `.verdict.axioms` file.
+The script checks each header against its executable, then compares the remaining
+bytes across the two programs. The production harness checks the SHA-256 of
+each complete inventory, including its header. `--check` compares the
+[saved report](VERDICT.txt) and [both inventories](../../docs/sqlite-verification.md#reproducing)
+byte for byte with the new outputs. Even a change confined to the executable
+header fails this check. **Omitting `--check` writes all three files.**
+
+For individual builds or the unproved checks, use the commands below.
+
+```sh
+bazel build //db/sqlite:db_sqlite                # the crate's theorem
+bazel run //db/sqlite/check:check                # the self-check
+bazel build //db/sqlite/verdict:sqlite_verdict   # the minimal app's conditional verdict
+scripts/build-unproved.sh                        # Rattle, MemBackend only (no C)
+scripts/build-ffi.sh                             # Rattle + vendored SQLite
+scripts/rustc-check.sh                           # rustc proxy + system SQLite
+```
+
+The Bazel targets need the amalgamation in `vendor/` (ignored by git).
+For a separate copy, `scripts/fetch-sqlite.sh DEST` and
+`SQLITE_AMALGAMATION=DEST/sqlite3.c scripts/build-ffi.sh` use a directory you
+choose. Both `build-*.sh` scripts accept the compiler path, the parent of
+`$RATTLE_CHECKOUT` and the output directory as optional arguments in that
+order. `rustc-check.sh` accepts a scratch directory.
+Every image that links db_sqlite must also contain `c/cascabel_sqlite.c`.
+`//db/sqlite:sqlite3_c` has it, and the scripts here compile it.
 
 The SQLite backend (`src/conn.rs`, `src/ffi.rt`) is compiled only with `feature = "sqlite"`
 (Rattle: `--feature db_sqlite/sqlite`; the proxy always passes `--cfg 'feature="sqlite"'`).
@@ -184,7 +206,7 @@ Other scripts:
 | `scripts/build-unproved.sh` | `rattle build --unproved` of the check binary with all crates from source, **without** `feature = "sqlite"`: MemBackend, conformance, differential(mem, mem) and stress. `self-check: all passed (6811 checks)` (last run 2026-12-19). |
 | `scripts/build-ffi.sh` | The full Rattle route with `--feature db_sqlite/sqlite`: per-crate `interface`, `codegen-interface`, `bodies` and `object`, then `rattle imports`, `cc` of the image (`SQLITE=amalgamation`, the default, or `SQLITE=system`) together with `c/cascabel_sqlite.c`, then `rattle link --unproved --foreign-stack 1048576 --image image`. `MODE=dev` (default), `baseline` or `o3`. Unproved: no verdict. `self-check: all passed (7540 checks)` (last run 2026-12-29). |
 | `scripts/fetch-sqlite.sh` | Fetches the amalgamation (default 3.55.0) and checks the size and SHA3-256 that sqlite.org publishes, into `vendor/` (git-ignored) or a given folder. The Bazel targets need it in `vendor/`. |
-| `scripts/verdict-report.sh` | Builds `//db/sqlite:db_sqlite`, `//db/query:db_query`, `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, checks the verdict's axiom inventory against `axioms.bzl` (26 per-function paths, no wildcard, no logical axiom), runs both verified executables and writes `VERDICT.txt`. `--check` fails if `VERDICT.txt` or `verdict/sqlite_verdict.verdict.axioms` is stale. |
+| `scripts/verdict-report.sh --check` | Builds `//db/sqlite:db_sqlite`, `//db/query:db_query`, `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, checks both inventories against `axioms.bzl` (26 per-function paths, no wildcard, no logical axiom) and runs both executables. Fails if `VERDICT.txt`, `verdict/sqlite_verdict.verdict.axioms` or `check/check.verdict.axioms` is missing or stale. |
 | `BUILD.bazel` | `rattle_library` (proved, `const_eval = True`) with `crate_features = ["sqlite"]` and `cc_deps = [":sqlite3_c"]`; `:sqlite3_c` is the amalgamation plus `c/cascabel_sqlite.c`. `verdict/` and `check/` hold the two conditional-verdict binaries. |
 
 See `PROOF-STATUS.md` for what is proved and `RATTLE-COMPILE.md` for the first unproved builds.

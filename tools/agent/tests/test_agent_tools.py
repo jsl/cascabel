@@ -25,6 +25,7 @@ import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -165,6 +166,94 @@ class Tables(unittest.TestCase):
         self.assertEqual([b.name for b in bt.binaries_under(t, os.path.join(ROOT, "ws"))], ["ws_check"])
         self.assertEqual(bt.default_args(t.binaries["board"], ROOT), ["--self-check"])
         self.assertFalse(bt.is_selfcheck(t.binaries["json_bench"], ROOT))
+
+    def test_reused_crates_get_unproved_build_defaults(self):
+        """Record the source steps from build.sh (std and cascabel_core) and the agent (probe)."""
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            compiler, log = os.path.join(d, "rattle"), os.path.join(d, "commands")
+            with open(compiler, "w") as fh:
+                fh.write(f"#!{sys.executable}\nimport json, sys\n"
+                         f"with open({log!r}, 'a') as out: print(json.dumps(sys.argv[1:]), file=out)\n")
+            os.chmod(compiler, 0o755)
+            src = os.path.join(d, "lib.rt")
+            open(src, "w").close()
+            table = bt.Table({"probe": bt.Crate("probe", src, [])}, {}, d)
+            with mock.patch.dict(os.environ, RATTLE=compiler, RATTLE_LIBRARY=d, RATTLE_FLAGS="", REUSE="1", WITH_TLS="0"):
+                b = rb.Builder(ROOT, d, CHECKOUT)
+                std = b.ensure_std()
+                self.assertEqual(std["exit"], 0, std["output"])
+                for step in b.step_crate(table, "probe"):
+                    self.assertEqual(step["exit"], 0, step["output"])
+            with open(log) as fh:
+                calls = [json.loads(line) for line in fh]
+        self.assert_source_flags(calls, [(step, name) for name in [*bt.STD, "cascabel_core", "probe"]
+                                         for step in ("interface", "bodies")])
+
+    def assert_source_flags(self, calls, expected):
+        seen = []
+        for args in calls:
+            if args[0] not in ("interface", "codegen-interface", "bodies"):
+                self.assertNotIn("--lossy-casts", args)
+                self.assertNotIn("--checks", args)
+                continue
+            name = args[args.index("--crate-name") + 1]
+            seen.append((args[0], name))
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--lossy-casts"], [name], args)
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "--checks"],
+                             [] if name in bt.STD else [name], args)
+        self.assertCountEqual(seen, expected)
+
+    def test_native_build_defaults(self):
+        """Record the real scripts' arguments, stopping before any foreign link or service."""
+        with tempfile.TemporaryDirectory(dir=TMP) as d:
+            root = Path(d)
+            checkout, out, log = root / "checkout", root / "out", root / "commands"
+            tools, lib = checkout / "build", checkout / "library"
+            tools.mkdir(parents=True)
+            (lib / "core").mkdir(parents=True)
+            (root / "onnxruntime_c_api.h").touch()
+            (root / "tls").mkdir()
+            (root / "tls/libcascabel_tls_shims.rlib").touch()
+
+            def stub(name, body):
+                (tools / name).write_text("#!/bin/bash\nset -eu\n" + body)
+                (tools / name).chmod(0o700)
+
+            stub("docker", '[[ "$1 $2" == "image inspect" ]]')
+            stub("cc", """case "$1" in -fsanitize=*) exit 1;; esac
+if [[ ${!#} == */lifecycle_test ]]; then
+    ln -s /bin/true "${!#}"
+    touch "$(dirname "${!#}")"/c_{retained,fresh}.bin
+fi""")
+            stub("rattle", r"""printf '%s\0' "$@" "" >> "$LOG"
+case $1 in imports|link) exit 17;; esac""")
+            env = dict(PATH=f"{tools}:{os.environ['PATH']}", HOME=d, RATTLE_CHECKOUT=checkout,
+                       OUT=out, TLS_BASE=root, RUSTC="/bin/true", LOG=log)
+            ffi = [tools / "rattle", lib, out]
+
+            def sources(names, separate=False):
+                steps = ("interface", "codegen-interface", "bodies") if separate else ("interface", "bodies")
+                return [(step, name) for name in names for step in steps]
+
+            pg = ["db_schema", "db_query", "db_postgres_wire", "db_postgres"]
+            scoped = [*bt.STD, *pg, "cascabel_crypto", "db_runtime", "cascabel_authz", "cascabel_json",
+                      "cascabel_observe", "cascabel_jobs", "cascabel_jobs_worker", "cascabel_scoped_jobs",
+                      "pg16_scoped_outbox"]
+            for script, args, expected in [
+                ("gpu/cuda/scripts/build-ffi.sh", ffi, sources([*bt.STD, "gpu_cuda", "gpu_cuda_check"], True)),
+                ("vision/fcos/scripts/build-ffi.sh", [*ffi, root, root], sources([*bt.STD, "fcos_native", "fde_d"], True)),
+                ("vision/fcos/scripts/cpu-lifecycle.sh", [out, checkout], sources([*bt.STD, "fcos_native", "fde_life"], True)),
+                ("db/postgres/scripts/build-tls.sh", [], sources(pg) + [("bodies", "pg_tls_check")]),
+                ("link/scoped_jobs/check-pg16.sh", [], sources(scoped)),
+            ]:
+                with self.subTest(script=script):
+                    log.write_text("")
+                    result = subprocess.run([Path(ROOT) / script, *args], env=env, text=True,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    self.assertEqual(result.returncode, 1 if "cpu-lifecycle" in script else 17, result.stdout)
+                    calls = [row.split("\0") for row in log.read_text().split("\0\0") if row]
+                    self.assertIn(calls[-1][0], ("imports", "link"))
+                    self.assert_source_flags(calls, expected)
 
     def test_crates_txt(self):
         d = os.path.join(TMP, "cratestxt")
@@ -3048,6 +3137,18 @@ class EndToEnd(unittest.TestCase):
         for f in os.listdir(ROOT):
             if f in (".git", "build") or f.startswith("bazel-") or f == "MODULE.bazel.lock":
                 continue
+            if f == "tools":
+                # The verifier resolves tools/evidence/check.py to find the module root.
+                # A symlink there would run Bazel in ROOT, which has no scratch e2e crate.
+                for tool in os.listdir(os.path.join(ROOT, f)):
+                    source = os.path.join(ROOT, f, tool)
+                    dest = os.path.join(mod, f, tool)
+                    if tool == "evidence":
+                        shutil.copytree(source, dest, ignore=shutil.ignore_patterns("__pycache__"))
+                    else:
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        os.symlink(source, dest)
+                continue
             os.symlink(os.path.join(ROOT, f), os.path.join(mod, f))
         self.assertEqual(new.main(["crate", "e2e", "--root", mod]), 0)
         env = dict(os.environ, CASCABEL_AGENT_OUT=os.path.join(SCRATCH_ROOT, "e2e-out"))
@@ -3058,7 +3159,8 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(rep["proof"][0]["verdict"], "proved")
         planted = next(s for s in rep["steps"] if s["name"] == "planted")
         self.assertEqual([x["status"] for x in planted["results"]], ["refused"] * 3)
-        st = json.load(open(os.path.join(mod, "e2e", "status.json")))
+        with open(os.path.join(mod, "e2e", "status.json")) as status_file:
+            st = json.load(status_file)
         self.assertEqual(st["verdict"], "proved")
         self.assertEqual(len(st["proved"]), 5)
         subprocess.run([hp.bazel(), "shutdown"], cwd=mod, capture_output=True)

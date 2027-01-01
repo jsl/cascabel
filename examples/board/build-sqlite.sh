@@ -24,7 +24,8 @@ so=${LIBSQLITE3:-/usr/lib/x86_64-linux-gnu/libsqlite3.so.0}
 [ -f "$so" ] || { echo "missing $so (set LIBSQLITE3)" >&2; exit 2; }
 ffi=$out/board-ffi
 mkdir -p "$ffi"
-common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite --feature board/sqlite)
+LIBRARY_CRATES=core,os,access,global,alloc,heap,std
+common=(--library-crates "$LIBRARY_CRATES" --feature db_sqlite/sqlite --feature board/sqlite)
 
 crates=(
     "core $lib/core/src/lib.rt"
@@ -63,16 +64,19 @@ crates=(
 declare -A below=()
 step() {   # name root deps...
     local name=$1 root=$2; shift 2
-    local ifaces=() closure="" d exports=()
+    local closure="" d exports=()
+    # Match build --unproved while reading source.
+    local front=(--lossy-casts "$name")
+    [[ ",$LIBRARY_CRATES," == *",$name,"* ]] || front+=(--checks "$name")
     for d in "$@"; do
-        ifaces+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
+        front+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
         closure+=" $d ${below[$d]}"
     done
     closure=$(tr ' ' '\n' <<< "$closure" | grep . | sort -u | tr '\n' ' ' || true)
     below[$name]=$closure
-    "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${ifaces[@]}" "$root"
-    "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${ifaces[@]}" "$root"
-    "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${ifaces[@]}" "$root"
+    "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${front[@]}" "$root"
+    "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${front[@]}" "$root"
+    "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" --export-output "$ffi/$name.rtg" "${front[@]}" "$root"
     for d in $closure; do exports+=("$ffi/$d.rtg"); done
     "$RATTLE" object "${common[@]}" --crate-name "$name" --output "$ffi/$name.rto" "$ffi/$name.rtb" "${exports[@]}"
 }

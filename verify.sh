@@ -9,7 +9,7 @@
 #   ./verify.sh //core:cascabel_core //db/schema:db_schema
 #
 # BAZEL            the Bazel binary (default bazel, else `bazel`)
-# RATTLE_CHECKOUT  a Rattle checkout's `rattle` folder that has build/rattle; passed as
+# RATTLE_CHECKOUT  a clean, pinned Rattle checkout's `rattle` folder with build/rattle, passed as
 #                  --override_module=rattle=... (default: what .bazelrc.user says, else the
 #                  commit pinned in MODULE.bazel, which has no compiler: docs/building.md)
 # LOGS             where each build's log goes (default build/verify; never /tmp)
@@ -30,10 +30,14 @@ cd "$here"
 if [ -z "${BAZEL:-}" ]; then
     BAZEL=bazel
 fi
+export BAZEL
+metadata() { python3 -B tools/evidence/metadata.py "$@"; }
+
+checkout=${RATTLE_CHECKOUT:-}
 override=()
-if [ -n "${RATTLE_CHECKOUT:-}" ]; then
-    [ -x "$RATTLE_CHECKOUT/build/rattle" ] || { echo "no compiler at $RATTLE_CHECKOUT/build/rattle" >&2; exit 2; }
-    override=(--override_module=rattle="$RATTLE_CHECKOUT")
+if [ -n "$checkout" ]; then
+    pin=$(metadata checkout "$checkout") || exit 2
+    override=(--override_module=rattle="$checkout")
 fi
 logs=${LOGS:-$here/build/verify}
 case "$logs" in /tmp/*) echo "LOGS must not be under /tmp" >&2; exit 2 ;; esac
@@ -41,9 +45,17 @@ mkdir -p "$logs" || exit 2
 
 bz() { "$BAZEL" "$1" "${override[@]}" "${@:2}"; }
 
-export BAZEL
-metadata() { python3 -B tools/evidence/metadata.py "$@"; }
 catalogue=$(metadata list "$@") || exit 2
+base=$("$BAZEL" info output_base) || exit 2
+[[ $base = /* ]] || { echo "verify: expected an absolute Bazel output base" >&2; exit 2; }
+module=$base/external/rattle+
+# A user file or wrapper can choose a different module for the build or aquery.
+same_checkout() {
+    if ! [[ $module -ef $checkout ]]; then
+        echo "verify: Bazel selected a different Rattle module than $checkout (see $module)" >&2
+        exit 2
+    fi
+}
 rows=()
 proved=0
 while read -r t kind crate tests enabled declared; do
@@ -62,6 +74,11 @@ while read -r t kind crate tests enabled declared; do
         echo "Set RATTLE_CHECKOUT, or add --override_module to .bazelrc.user (docs/building.md)." >&2
         exit 2
     fi
+    if [ -z "$checkout" ]; then
+        checkout=$(realpath -e -- "$module") || exit 2
+        pin=$(metadata checkout "$checkout") || exit 2
+    fi
+    same_checkout
     pkg=${t%%:*}; pkg=${pkg#//}
     axioms=unknown unproved=unknown
     if [ $status -eq 0 ]; then
@@ -69,6 +86,7 @@ while read -r t kind crate tests enabled declared; do
             verdict="built unproved (default proofs disabled)"
         else
             flags=$(metadata direct "$t" "$kind" "$crate" "$tests" "$declared") || exit 2
+            same_checkout
             readarray -t columns <<< "$flags"
             axioms=${columns[0]} unproved=${columns[1]}
             verdict="proved"; proved=$((proved + 1))
@@ -90,14 +108,21 @@ while read -r t kind crate tests enabled declared; do
     rows+=("| \`$t\` | $verdict | $axioms | $unproved | ${seconds}s |")
 done <<< "$catalogue"
 
+# An edit during a long table run also invalidates the result.
+final_pin=$(metadata checkout "$checkout") || exit 2
+[[ $final_pin == "$pin" ]] || { echo "verify: Rattle pin changed during the build" >&2; exit 2; }
 commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo "?")
-pin=$(sed -nE 's/^ *commit = "([0-9a-f]{12}).*/\1/p' MODULE.bazel | head -1)
+pin=${pin:0:12}
 echo
-echo "Verified build of cascabel $commit, Rattle pinned at $pin${override:+ (local: ${RATTLE_CHECKOUT})}, $(date -u +%Y-%m-%dT%H:%MZ)"
+echo "Verified build of cascabel $commit, Rattle pinned at $pin (local: $checkout), $(date -u +%Y-%m-%dT%H:%MZ)"
+echo
+echo "The pin identifies the source checkout. Only the release evidence checks verify the compiler bytes."
 echo
 echo "| Crate | Verdict | Axioms | Unproved modules | Time |"
 echo "|---|---|---|---|---|"
 printf '%s\n' "${rows[@]}"
+echo
+echo "Axioms and unproved modules cover only the crate and its tests. See tools/evidence/README.md for transitive exclusions, including those in Rattle's core, alloc and std."
 echo
 echo "$proved of ${#rows[@]} crates proved. Logs: $logs"
 if [ "${VERIFY_STRICT:-0}" = 1 ] && [ "$proved" -ne ${#rows[@]} ]; then exit 1; fi

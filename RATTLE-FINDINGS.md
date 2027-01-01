@@ -1,5 +1,9 @@
 # Rattle findings: Cascabel under the real compiler
 
+> These findings date from the earlier Rattle pin (`3237c149`). With preview.4,
+> `rattle build --unproved` checks bounds and arithmetic overflow by default
+> outside the standard library. See [Building](docs/building.md#rattle-unproved-no-bazel).
+
 This file covers every place where the real Rattle compiler differed from the docs or from our guesses, merged
 from the per-crate reports. The details and the commands are in:
 - `core/RATTLE-COMPILE.md`
@@ -39,7 +43,7 @@ No contract, ghost item, `#[total]`, derive or linear type was removed or weaken
 
 ## 2. Semantics that matter for a web framework
 
-1. **Plain-Rattle code built unproved has no run-time bounds or overflow checks.** In plain code these are proof obligations (REFERENCE.md), and an unproved build simply drops them:
+1. **The unproved builds we tested had no run-time bounds or overflow checks in plain Rattle.** They skipped the corresponding proof obligations (REFERENCE.md).
    - `55 + n` with n = 201 wraps silently.
    - `0usize - 1` gives 18446744073709551615.
    - `255u8 + 1` gives 0.
@@ -187,7 +191,7 @@ The final compiler is roughly 7–17 times faster than stage2. Stage2's ~5 s per
   - Rattle dev: 4.82 ms.
   - rustc O3: 5.42 ms.
 
-  Rattle has no bounds checks here (§2.1), and its allocator differs from rustc's. Why Rattle is faster was not investigated.
+  Rattle had no bounds checks here (§2.1), and its allocator differed from rustc's. We did not investigate the speed difference.
 - **Island differential walk**, 541,900 steps: 1.7 s with Rattle -O3, against 6.7 s with rustc built with overflow checks.
 - **Server RSS:** 5.0 MB idle and 12.7 MB after load. It then grows by about 300 KB per 9k GETs, against about 90 KB for the rustc proxy. Not investigated.
 
@@ -228,7 +232,7 @@ What the new code taught us about real Rattle (unproved builds, `build/rattle`):
    static-pie board on `MemBackend`.
 8. **A panic still aborts the process** (SIGILL): `--duplicate-proc`, `--duplicate-chan` and
    `--duplicate-island` are checked out of process, with core dumps disabled by `ulimit -c 0`.
-9. **Unproved plain Rattle still has no run-time bounds or overflow checks.** The new plain code
+9. **These unproved builds still lacked run-time bounds and overflow checks in plain Rattle.** The new plain code
    (`wire.rt`, `forms/src/*.rt`) guards every index explicitly; the evidence is testing:
    `self_check --walk 100000` (200,000 hostile messages) byte-identical to the rustc proxy (`client/expr`), 53,823 form cases,
    decoder differentials. Not a guarantee.

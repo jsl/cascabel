@@ -1,14 +1,16 @@
 # SQLite: what is verified, and what is trusted
 
-Status on 2026-12-19, Rattle `3237c1496`, branch `lane/sqlite-ffi-contracts`.
+The original review on 2026-12-19 used Rattle `3237c1496`.
+The [reproduction steps](#reproducing) use Rattle Foundation `v0.1.0-preview.4`.
 
 A program that uses Cascabel's SQLite backend (`db/sqlite`, crate `db_sqlite`) can get a
 **conditional verdict**: its MIR keeps `main`'s contract *if* each of 26 foreign contracts holds.
 This page lists those 26 axioms, says why we believe each one, says what none of them can express,
-and names the rest of the trusted computing base. Every axiom is printed by the verdict itself:
-[`db/sqlite/verdict/sqlite_verdict.verdict.axioms`](../db/sqlite/verdict/sqlite_verdict.verdict.axioms).
-[`db/sqlite/VERDICT.txt`](../db/sqlite/VERDICT.txt) is the whole report: the build that gave the
-verdict, the inventory checks and that inventory verbatim (see "Reproducing").
+and names the rest of the trusted computing base. The
+[saved report](../db/sqlite/VERDICT.txt) records the compiler pin, build,
+checks and separate inventories for the
+[minimal application](../db/sqlite/verdict/sqlite_verdict.verdict.axioms)
+and the self-check. At `3237c1496` the two programs shared one headerless file.
 
 ## What is proved, and how to check it
 
@@ -17,7 +19,7 @@ verdict, the inventory checks and that inventory verbatim (see "Reproducing").
 | `bazel build //db/sqlite:db_sqlite` | The crate's theorem: every function of `db_sqlite` is memory safe (Rust-dialect proof: it may still panic or loop), and every call of a foreign function meets that function's `requires`. No axiom, no `unproved` module, no `proved = False`, no hole in `proofs/`. |
 | `bazel build //db/query:db_query` | The same for `db_query`, now including `backend`, `store` and `selfcheck` (the `unproved` exclusion is gone; see `db/query/PROOF-STATUS.md`). |
 | `bazel build //db/sqlite/verdict:sqlite_verdict` | A conditional verdict for the minimal application in `db/sqlite/verdict/src/main.rs` (open, migrate, insert, read back), on exactly the 26 axioms below. |
-| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Its executable (`bazel run //db/sqlite/check:check`) prints `self-check: all passed (7540 checks)`. |
+| `bazel build //db/sqlite/check:check` | A conditional verdict on the same 26 axioms for the existing behavioural suite (conformance on both backends, the differential cases, the stress test, the migration and recovery checks, the lost-transaction checks). Run it with `bazel run //db/sqlite/check:check`. The saved report records `self-check: all passed (7540 checks)`. |
 
 The targets need the SQLite amalgamation in `db/sqlite/vendor/`: run
 `db/sqlite/scripts/fetch-sqlite.sh` (3.55.0, checked against the SHA3-256 that sqlite.org
@@ -271,8 +273,9 @@ Nothing in the list below is covered by any proof.
    (unproved scripts and the rustc proxy) use the prototypes declared in the file, copied from
    `sqlite3.h` 3.55.0. It uses POSIX threads (`pthread_mutex_*`) from libc.
 4. **The C compiler and the linkers.** Bazel's auto-configured host C toolchain compiles
-   `sqlite3.c` and `cascabel_sqlite.c` (`rules_cc`, no hermetic toolchain is registered; on this
-   host GCC 13.3.0 and GNU ld 2.42, Ubuntu 24.04). `//db/sqlite:sqlite3_c` passes only `-D` and `-I`
+   `sqlite3.c` and `cascabel_sqlite.c` via `rules_cc`. No hermetic toolchain is registered.
+   The saved inventories were built on Ubuntu 26.10 with GCC 15.3.0, GNU ld 2.47 and glibc 2.44.
+   `//db/sqlite:sqlite3_c` passes only `-D` and `-I`
    copts, so the Bazel C objects are built with `rules_cc`'s default compilation-mode flags; the
    unproved scripts use `-O2`, so the C code they test is compiled differently from the verified one. The verified executables are dynamically linked
    x86-64 PIEs that load `libc.so.6`, `libgcc_s.so.1` and `ld-linux-x86-64.so.2` (from `ldd`), so
@@ -339,32 +342,61 @@ It does not claim:
 
 ## Reproducing
 
+From the Cascabel root, set up the [build environment](building.md#environment).
+Check that the Rattle override in `.bazelrc.user` uses the absolute path in
+`$RATTLE_CHECKOUT`. Start with `--check` to leave the reviewed files untouched.
+
 ```sh
-printf 'common --override_module=rattle=$RATTLE_CHECKOUT\n' > .bazelrc.user   # once
-db/sqlite/scripts/fetch-sqlite.sh                    # vendor/ 3.55.0, hash-checked (git-ignored)
-db/sqlite/scripts/verdict-report.sh                  # rewrite db/sqlite/VERDICT.txt
-db/sqlite/scripts/verdict-report.sh --check          # or: fail if VERDICT.txt is stale
-db/sqlite/scripts/shim-test.sh                       # the C shim under ASan+UBSan and TSan
-db/sqlite/scripts/abi-check.sh                       # C types of the 26 declarations
+db/sqlite/scripts/fetch-sqlite.sh &&
+  db/sqlite/scripts/verdict-report.sh --check &&
+  db/sqlite/scripts/shim-test.sh &&                  # the C shim under ASan+UBSan and TSan
+  db/sqlite/scripts/abi-check.sh                     # C types of the 26 declarations
 ```
 
-`verdict-report.sh` runs `bazel build //db/sqlite:db_sqlite //db/query:db_query
-//db/sqlite/verdict:sqlite_verdict //db/sqlite/check:check` and stops, writing nothing, unless it
-exits 0. It then checks that the verdict's inventory (`sqlite_verdict.verdict.axioms`) names exactly
-the entries of `SQLITE_AXIOMS`, with no wildcard and no logical axiom, and is identical for both
-programs. It runs both verified executables on fresh files, and writes
-[`db/sqlite/VERDICT.txt`](../db/sqlite/VERDICT.txt): the Rattle pin, the SQLite version and
-compile defines, the commands and their results, and the inventory verbatim. The file contains no
-date or host path, so a rerun on an unchanged tree reproduces it byte for byte.
+`verdict-report.sh` builds the four targets above and stops if Bazel fails.
+It follows `external/rattle+` under Bazel's output base and requires a clean
+Rattle checkout at the `MODULE.bazel` pin with an executable `build/rattle`.
+It does not check the compiler's hash.
+Before running either program, it checks the first line of each generated
+`.verdict.axioms` file against the corresponding executable. Rattle Foundation
+writes `executable: N bytes, hash H`, where `N` is the executable's byte count.
+`H` joins two 64-bit hashes, each written as 16 lowercase hexadecimal digits.
+The first is FNV-1a. The second uses a different starting value and multiplier.
+The [checker](../tools/evidence/verdict.py) recomputes both from the executable.
+This non-cryptographic check can catch a file mix-up. It does not authenticate
+either file.
+
+The remaining bytes must match across the two files, including the conditional
+heading, signatures, clauses and footer. Each path in `SQLITE_AXIOMS` must
+appear exactly once. Wildcards and logical axioms are refused.
+
+The script runs the minimal application twice on one fresh database and the
+self-check on separate files. The report includes both inventories verbatim
+along with the Rattle pin, SQLite version, compile
+defines, commands and results. `--check` compares all three files byte for
+byte against their copies under `db/sqlite/`.
+
+| File | Contents |
+|---|---|
+| `verdict/sqlite_verdict.verdict.axioms` | Minimal application's header and assumptions |
+| `check/check.verdict.axioms` | Self-check's header and assumptions |
+| `VERDICT.txt` | Report for both programs |
+
+A missing or stale file fails the check. A different host C compiler, linker
+or libc can change the executable and its header even when the assumptions
+match. **Running without `--check` writes all three files.** To prepare
+a candidate safely, use a separate checkout. Review both
+headers and both sets of clauses before adopting any change.
 
 ## How the production evidence uses this
 
-`tools/evidence/production.py` reads the declarations from `src/ffi.rt` and the reviewed list from
-`axioms.bzl`, builds `//db/sqlite/verdict:sqlite_verdict` and `//db/sqlite/check:check`, and
-requires all of them to name the same 26 assumptions and both generated `.verdict.axioms` files to
-have the SHA-256 of the committed `verdict/sqlite_verdict.verdict.axioms`. Those digests, and the
-digests of `ffi.rt`, `axioms.bzl` and the C shim, are part of `examples/production_evidence/expected.json`,
-so a missing, an unexpected or a changed assumption is an inventory change that needs review.
+`tools/evidence/production.py` requires the imports in `src/ffi.rt`, the reviewed
+list in `axioms.bzl` and both verdicts to name the same 26 assumptions. It
+compares the SHA-256 of **each complete generated file, including its header**,
+with the SHA-256 of that program's reviewed copy. Only the comparison between
+programs omits the headers. The [production inventory](production-evidence.md#assurance-boundary)
+records these digests and those of `ffi.rt`, `axioms.bzl` and the C shim.
+Even `--candidate` requires both reviewed files for Foundation.
 
 The production fixture itself (`examples/production_evidence/sqlite.rs`, built by
 `tools/evidence/build-sqlite-fixture.sh`) is still linked `--unproved` from the C shim and the
@@ -377,10 +409,14 @@ from the two executables above. To give it one:
    `cc_deps = ["//db/sqlite:sqlite3_c"]`, `foreign_stack = 1048576`, and the default
    `proved = True`. Never `axioms = ["db_sqlite::ffi::*"]`: a pattern would let a future import in
    without review, and production.py refuses one.
-2. Have the harness run that exact Bazel output, pinned by digest as the web binary is, and add
-   the target to `VERDICTS` in production.py so its generated assumptions are compared too.
+2. Have the harness run that exact Bazel output, pinned by digest as the web
+   binary is. Add the target to `VERDICTS` in production.py and check its
+   complete inventory against its own reviewed file.
 
 ## What did not change
+
+These notes describe the original SQLite work at Rattle `3237c1496`.
+The Foundation pin changes the upstream standard library exclusions.
 
 - No contract in `db_schema` or `db_query` was weakened, and `db/query/CONTRACTS.lock` changed only
   its trust line (the removed `unproved` modules). No proof exclusion was added anywhere.
@@ -453,9 +489,8 @@ scripts, the production evidence and the candidate baselines were changed. Every
   `tools/evidence/build-sqlite-fixture.sh`. A new script that links `db_sqlite` needs the same.
 - A verdict that links `db_sqlite` uses `SQLITE_AXIOMS` from `//db/sqlite:axioms.bzl`, never
   `db_sqlite::ffi::*`, so that a new import has to be reviewed before a verdict accepts it.
-- `tools/contracts/diff.py` does not show extern-block clauses in `.rt` files. Review a change to
-  an assumption by diffing `db/sqlite/verdict/sqlite_verdict.verdict.axioms`, which
-  `verdict-report.sh --check` and production.py both pin.
+- `tools/contracts/diff.py` does not show extern-block clauses in `.rt` files.
+  Review changes to those clauses in both [verdict inventories](#reproducing).
 
 ## Rattle notes
 

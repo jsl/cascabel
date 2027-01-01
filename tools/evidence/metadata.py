@@ -2,12 +2,13 @@
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from check import STEPS, output, theorem_flags
+from check import STEPS, checked_checkout, output, proof_steps
 
 KINDS = "^_(library|binary|hosted_binary|conditional_binary) rule$"
 
@@ -73,16 +74,7 @@ def sorted_flags(flags):
 def proof_actions(graph):
     """Retain individual target IDs so a second configuration cannot mask a missing step."""
     names = {t["id"]: t["label"] for t in graph["targets"]}
-    steps = {key: set() for key in names}
-    exceptions = {}
-    for action in graph["actions"]:
-        key, step = action["targetId"], action["mnemonic"]
-        steps[key].add(step)
-        if step in ("RattleTheorem", "RattleVerdict"):
-            command = step[6:].lower()
-            for flag, values in theorem_flags(action["arguments"], command).items():
-                if values:
-                    exceptions.setdefault(names[key], {}).setdefault(flag, set()).update(values)
+    steps, exceptions = proof_steps(graph["actions"], names)
     return names, steps, exceptions
 
 
@@ -110,7 +102,9 @@ def direct(target, kind, crate, tests, declared):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "list":
+        if sys.argv[1] == "checkout":
+            print(checked_checkout(Path(sys.argv[2]).resolve()))
+        elif sys.argv[1] == "list":
             for row in catalogue(sys.argv[2:]):
                 print(*row)
         else:

@@ -14,8 +14,8 @@
 # 5. writes status.json (next to this script) from what actually ran.
 #
 # RATTLE, RATTLE_LIBRARY and BAZEL default to the shared checkout's; RATTLE_FLAGS is
-# passed to every build. In an unproved build, plain-Rattle code has NO run-time bounds or
-# overflow checks: the verified build (3) is what rules those out.
+# passed to every build. By default, Rattle checks bounds and overflow at run time
+# in cascabel_files. Step 3 checks the contracts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)   # -P: also when it is started through the link in the module
 top=$(cd "$here/.." && pwd)

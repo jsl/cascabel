@@ -352,7 +352,7 @@ fn publish_dry_run_previews_without_writing_and_real_publish_is_refused() {
         "\"published\": false",
         "\"would_publish\": false",
         "\"authorizes_publish\": false",
-        "\"rattle_commit\": \"3237c1496bb7566637d2bacf51c67d8c984d4e56\"",
+        "\"rattle_commit\": \"9e57822798fe1ee3dd8db771fc9cd88ac631c053\"",
         "\"bazel_version\": \"9.3.1\"",
         "\"verify_preflight\": {\"passed\": false",
         "\"id\": \"author/answer\"",

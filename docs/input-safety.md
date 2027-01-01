@@ -34,22 +34,23 @@ How large can a display name get when rendered as HTML text? An ampersand become
 
 Read [the byte mapping](../core/specs/Lib.antt), [the function contract](../core/src/lib.rt) and [the proof](../core/proofs/Safety.antt). Search for `escape_text-bound`. The proof first bounds one byte, then uses the length of concatenated lists to extend the bound to any input. The function's exact-output contract connects the theorem to the implementation. This bounds the encoded content alone. Tags, enclosing markup and the rest of the response cost additional bytes.
 
-On x86-64 Linux, follow [quickstart steps 1–3](quickstart.md#steps) to set up Rattle with the prebuilt compiler. Continue from the directory created in step 1. The quickstart's `v0.2.2` checkout predates `escape_text-bound`. Clone `main` into a fresh `cascabel-input` directory beside `rattle/` so an existing `cascabel/` checkout from step 4 stays separate.
-
-Both check commands below were tested at `1323e8d`. To reproduce that revision, run `git checkout --detach 1323e8d` immediately after `cd cascabel-input`.
-
-Install Python 3.11 or later and a C compiler as described in the [build requirements](building.md#requirements). The proof check also requires Bazel 9.3.1. Set `RATTLE_CHECKOUT` to the absolute path to the nested directory containing `build/rattle` and `library/`.
+Use the current Cascabel sources. The [quickstart](quickstart.md) uses an older compiler and a release that predates this theorem. On x86-64 Linux, check the [build requirements](building.md#requirements), including Python 3.11 or later, a C compiler and Bazel 9.3.1.
 
 ```sh
 git clone --branch main https://github.com/jsl/cascabel.git cascabel-input
 cd cascabel-input
-unset RATTLE
-export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"
+```
+
+From that directory, [install the pinned Rattle tools](building.md#install-rattle) and [set the environment](building.md#environment). Keep the same shell so both checks use the exported `RATTLE_CHECKOUT`.
+
+```sh
 tools/agent/check core --fast
 VERIFY_STRICT=1 ./verify.sh //core:cascabel_core
 ```
 
 The fast check runs the core self-check in an unproved build. The strict check verifies the theorem. In a disposable branch, try changing the final factor from five to four. A single ampersand disproves that claim. Check that the theorem step rejects the change, restore five and rerun. An environment or syntax error tells you nothing about the bound.
+
+> **Earlier run.** Both checks passed at Cascabel `3c7e383` with Rattle `3237c149`. To repeat that run in a separate directory, follow [quickstart steps 1–3](quickstart.md#steps) and clone Cascabel as above beside `rattle/`. After `cd cascabel-input`, run `git checkout --detach 3c7e383`, `unset RATTLE` and `export RATTLE_CHECKOUT="$(cd ../rattle/rattle && pwd)"` before the two checks.
 
 Two small extensions are available to contributors.
 

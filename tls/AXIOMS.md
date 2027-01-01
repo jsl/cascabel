@@ -4,8 +4,10 @@ Every foreign function that Cascabel calls for TLS is declared in one file,
 [`ffi/src/lib.rt`](ffi/src/lib.rt) (crate `cascabel_tls_ffi`). A proved program above it lists
 `cascabel_tls_ffi` in `axioms` (Bazel) or `--axiom cascabel_tls_ffi` (by hand). Then its verdict
 is conditional on everything below. No proof checks any of it.
-[`verdict/tls_verdict.verdict.axioms`](verdict/tls_verdict.verdict.axioms) is the list that a
-real verdict printed: `bazel build //tls/verdict:tls_verdict`, 2026-12-18.
+On 2026-12-18, `bazel build //tls/verdict:tls_verdict` printed the assumptions.
+The [current inventory](verdict/tls_verdict.verdict.axioms) also includes an
+executable header. The [release check](../tools/evidence/README.md#local-release-check)
+covers that header in the digest of the generated file.
 
 ## What every import assumes, by being declared at all
 

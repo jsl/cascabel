@@ -1,6 +1,6 @@
 # cascabel-db
 
-A schema-driven persistence library for [Rattle](https://github.com/anthropics/rattle), a modular
+A schema-driven persistence library for [Rattle](https://github.com/rattle-foundation/rattle/tree/9e57822798fe1ee3dd8db771fc9cd88ac631c053), a modular
 part of the [Cascabel](../README.md) repository but independent of the web framework
 and of any application. The root README describes the design philosophy both share: contracts
 are the reviewed product, implementations are regenerable, and features stay inside Rattle's own

@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -8,6 +10,7 @@ from unittest.mock import patch
 
 import check
 import metadata
+import release
 
 
 def rules():
@@ -21,35 +24,188 @@ def rules():
 def graph():
     targets = [{"id": 1, "label": "//a:a"}, {"id": 2, "label": "//a:a.tests"}]
     return {"targets": targets, "actions": [
-        {"targetId": t["id"], "mnemonic": step, "arguments": ["rattle", "theorem", "--crate-name", "a"]}
+        {"targetId": t["id"], "mnemonic": step,
+         "arguments": ["rattle", step[6:].lower(), "--crate-name", "a"]
+                      + (["--tests"] if t["label"].endswith(".tests") else [])}
         for t in targets for step in sorted(check.STEPS)]}
 
 
 class BuildTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(check, "ROOT", root))
+        self.pin = "a" * 40
+        (root / "MODULE.bazel").write_text(f'    commit = "{self.pin}",\n')
+        checkout = root / "rattle"
+        (checkout / "build").mkdir(parents=True)
+        self.compiler = checkout / "build/rattle"
+        self.compiler.touch(mode=0o700)
+        self.version = f"rattle {check.RATTLE_VERSION} (commit {self.pin}, target x86_64-linux)\n".encode()
+        self.enterContext(patch.object(check, "RATTLE_SHA256", hashlib.sha256(b"").hexdigest()))
+        self.enterContext(patch.dict(os.environ, RATTLE_CHECKOUT=str(checkout)))
+        self.checkout = checkout.resolve()
+        self.git = {("rev-parse", "HEAD"): self.pin,
+                    ("rev-parse", "--show-prefix"): "rattle/",
+                    ("status", "--porcelain"): ""}
+
+        self.module = root / "external/rattle+"
+        self.module.parent.mkdir()
+        self.module.symlink_to(self.checkout)
+        self.base = str(root.resolve())
+        self.switch = None
+        self.enterContext(patch.dict(os.environ, BAZEL="bazel"))
+
+        def output(command, operation, option, *args, cwd=None):
+            if command == "bazel":
+                self.assertEqual(option, f"--override_module=rattle={self.checkout}")
+                if operation == "info":
+                    self.assertEqual(args, ("output_base",))
+                    return self.base
+                if operation == self.switch:
+                    self.module.unlink()
+                    self.module.symlink_to(root)
+                return {"query": rules(), "aquery": json.dumps(graph()), "cquery": "unused"}[operation]
+            self.assertEqual((command, cwd), ("git", self.checkout))
+            return self.git[operation, option]
+
+        self.enterContext(patch.object(check, "output", side_effect=output))
+
+    def test_wrong_compiler_bytes_stop_before_version_or_bazel(self):
+        self.compiler.write_bytes(b"unexpected compiler")
+        with patch.object(check.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                check.build("//a:a")
+            run.assert_not_called()
+
+    def test_release_compiler_must_be_executable(self):
+        self.compiler.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "non-executable"):
+            check.check_release_compiler(self.compiler, self.pin)
+
+    def test_matching_bytes_still_require_the_exact_version(self):
+        for version in (self.version.replace(check.RATTLE_VERSION.encode(), b"0.0.0"),
+                        self.version.replace(self.pin.encode(), b"b" * 40),
+                        self.version.replace(b"linux", b"other"), self.version + b"extra\n"):
+            with self.subTest(version=version), \
+                    patch.object(check.subprocess, "check_output", return_value=version) as report:
+                with self.assertRaisesRegex(ValueError, "--version"):
+                    check.check_release_compiler(self.compiler, self.pin)
+                report.assert_called_once_with([self.compiler, "--version"])
+
     def test_check_needs_bazel_to_name_the_target(self):
-        for said, accepted in [("Target //a:a up-to-date:\n", True), ("INFO: Build completed successfully\n", False),
+        directory = check.ROOT / "bazel-out/k8-fastbuild/bin"
+        directory.mkdir(parents=True)
+        (check.ROOT / "bazel-bin").symlink_to(directory)
+        built = "Target //a:a up-to-date:\n  bazel-bin/a/a\nTarget //b:b up-to-date:\n  bazel-bin/b/b\n"
+        for said, accepted in [(built, True),
+                               ("INFO: Build completed successfully\n", False),
+                               ("Target //a:a up-to-date (nothing to build)\n", False),
+                               ("INFO: Target //a:a up-to-date:\n", False),
                                ("Target //a:ab up-to-date:\n", False)]:
             done = subprocess.CompletedProcess([], 0, "", said)
-            pin = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-            with self.subTest(said=said), tempfile.TemporaryDirectory(dir=check.ROOT) as checkout, \
-                    patch.dict(os.environ, RATTLE_CHECKOUT=checkout), \
-                    patch.object(check, "output", side_effect=lambda *a, **k: "" if "status" in a else pin), \
-                    patch.object(check.subprocess, "run", return_value=done):
-                (Path(checkout) / "build").mkdir()
-                (Path(checkout) / "build/rattle").touch()
+            with self.subTest(said=said), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version), \
+                    patch.object(check.subprocess, "run", return_value=done) as run:
                 if accepted:
-                    self.assertEqual(check.build("//a:a")[2], pin)
+                    override = f"--override_module=rattle={self.checkout}"
+                    self.assertEqual(check.build("//a:a")[1:], (self.pin, [(directory / "a/a").resolve()]))
+                    args = run.call_args.args[0]
+                    self.assertIn("--build", args)
+                    self.assertEqual([a for a in args if a.startswith("--override_module=rattle=")], [override])
                 else:
                     with self.assertRaisesRegex(ValueError, "without building"):
                         check.build("//a:a")
 
+    def test_build_requires_the_module_under_an_absolute_output_base(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        with patch.object(check.subprocess, "check_output", return_value=self.version), \
+                patch.object(check.subprocess, "run", return_value=done):
+            self.module.unlink()
+            with self.assertRaises(FileNotFoundError):
+                check.build("//a:a")
+            self.module.mkdir()
+            with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                check.build("//a:a")
+            self.base = "."
+            with self.assertRaisesRegex(ValueError, "absolute Bazel output base"):
+                check.build("//a:a")
+
+    def test_a_wrapper_cannot_switch_modules_after_a_successful_build(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        for collect, command in [(check.collect, "aquery"), (release.collect, "query"),
+                                 (release.collect, "aquery"), (release.collect_executable, "cquery")]:
+            self.switch = command
+            self.module.unlink()
+            self.module.symlink_to(self.checkout)
+            with self.subTest(collect=collect, command=command), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version), \
+                    patch.object(check.subprocess, "run", return_value=done), \
+                    patch.object(release, "inventory", return_value={"proof_targets": {"//a:a": {"kind": "_binary"}}}):
+                with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                    collect("//a:a")
+
+    def test_check_rejects_target_output_from_a_failed_build(self):
+        done = subprocess.CompletedProcess([], 1, "", "Target //a:a up-to-date:\n  bazel-bin/a/a\n")
+        with patch.object(check.subprocess, "check_output", return_value=self.version), \
+                patch.object(check.subprocess, "run", return_value=done):
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.build("//a:a")
+
+    def test_check_rejects_wrong_revision_dirty_or_nested_checkout_before_build(self):
+        done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        for command, value in [(("rev-parse", "HEAD"), "b" * 40),
+                               (("status", "--porcelain"), " M rattle/library/file"),
+                               (("rev-parse", "--show-prefix"), "rattle/build/rattle/")]:
+            with self.subTest(command=command), patch.dict(self.git, {command: value}), \
+                    patch.object(check.subprocess, "check_output", return_value=self.version) as version, \
+                    patch.object(check.subprocess, "run", return_value=done) as run:
+                with self.assertRaisesRegex(ValueError, r"MODULE\.bazel pin"):
+                    check.build("//a:a")
+                version.assert_not_called()
+                run.assert_not_called()
+
 
 class VerifyTests(unittest.TestCase):
-    def run_report(self, fault="", xml=None, actions=None):
-        with tempfile.TemporaryDirectory(dir=check.ROOT) as directory:
-            stub = Path(directory) / "bazel"
+    def setUp(self):
+        scratch = Path(os.environ.get("CASCABEL_SCRATCH") or Path.home() / ".cache/cascabel")
+        scratch.mkdir(parents=True, exist_ok=True)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=scratch))).resolve()
+        for name in ("verify.sh", "tools/evidence/check.py", "tools/evidence/metadata.py"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(check.ROOT / name, self.root / name)
+        self.repo = self.root / "upstream"
+        self.checkout = self.repo / "rattle"
+        (self.checkout / "build").mkdir(parents=True)
+        (self.checkout / "build/rattle").touch(mode=0o700)
+        self.git("init", "-q")
+        (self.repo / ".gitignore").write_text("rattle/build/\n")
+        self.git("add", ".gitignore")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.org",
+                 "commit", "--no-gpg-sign", "-qm", "fixture")
+        self.revision = self.git("rev-parse", "HEAD")
+        self.wrong = self.revision[:-1] + ("0" if self.revision[-1] != "0" else "1")
+        self.module = self.root / "MODULE.bazel"
+        self.module.write_text(f'    commit = "{self.revision}",\n')
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, *args], text=True).strip()
+
+    def run_report(self, fault="", xml=None, actions=None, checkout="", selected=None, expect_bazel=True):
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            logs = Path(directory)
+            (logs / "external").mkdir()
+            (logs / "external/rattle+").symlink_to(selected or self.checkout)
+            stub = logs / "bazel"
             stub.write_text("""#!/bin/sh
+echo "$1" >> "$LOGS/calls"
+printf '%s\\n' "$@" > "$LOGS/$1.args"
+case "$FAULT:$1" in
+switch-build:build|switch-aquery:aquery|build-only:build) ln -sfn "$LOGS" "$LOGS/external/rattle+";;
+build-only:aquery) ln -sfn "$RATTLE_CHECKOUT" "$LOGS/external/rattle+";;
+dirty:aquery) touch "$LOGS/external/rattle+/extra";;
+esac
 case "$1" in
+info) [ "$2" = output_base ] || exit 6; echo "$LOGS";;
 query) echo "$RULES";;
 aquery) echo "$ACTIONS";;
 build) for last; do :; done
@@ -61,11 +217,58 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
 """)
             stub.chmod(0o700)
             env = dict(os.environ, BAZEL=str(stub), RULES=xml or rules(), LOGS=directory,
-                       VERIFY_STRICT="1", FAULT=fault, RATTLE_CHECKOUT="",
+                       VERIFY_STRICT="1", FAULT=fault, RATTLE_CHECKOUT=str(checkout),
                        ACTIONS=json.dumps(graph() if actions is None else actions))
-            result = subprocess.run(["./verify.sh"], cwd=check.ROOT, env=env,
-                                    text=True, capture_output=True)
+            result = subprocess.run(["./verify.sh"], cwd=self.root, env=env, text=True, capture_output=True)
+            self.assertEqual((logs / "calls").exists(), expect_bazel, result.stderr)
+            if result.returncode == 0:
+                for command in ("query", "build", "aquery"):
+                    args = (logs / f"{command}.args").read_text().splitlines()
+                    overrides = [s for s in args if s.startswith("--override_module=")]
+                    self.assertEqual(overrides, [f"--override_module=rattle={checkout}"] if checkout else [])
             return result.returncode, result.stdout
+
+    def test_override_requires_clean_checkout_at_full_pin_before_query(self):
+        def reject():
+            self.assertEqual(self.run_report(checkout=self.checkout, expect_bazel=False), (2, ""))
+
+        text = self.module.read_text()
+        self.module.write_text(text.replace(self.revision, self.wrong))
+        reject()
+        self.module.write_text(text)
+        self.assertEqual(self.run_report(checkout=self.checkout)[0], 0)
+        self.git("config", "status.showUntrackedFiles", "no")
+        (self.repo / "extra").touch()
+        reject()
+        self.git("add", "extra")
+        reject()
+        (self.repo / ".git/index").write_bytes(b"broken index")
+        reject()
+
+    def test_implicit_module_must_be_the_clean_pinned_directory(self):
+        text = self.module.read_text()
+        for invalid in ("", text + text, text.replace(self.revision, self.wrong)):
+            self.module.write_text(invalid)
+            self.assertEqual(self.run_report(), (2, ""))
+        self.module.write_text(text)
+        nested = self.checkout / "build/another"
+        (nested / "build").mkdir(parents=True)
+        (nested / "build/rattle").touch(mode=0o700)
+        self.assertEqual(self.run_report(selected=nested), (2, ""))
+        (self.repo / "extra").touch()
+        self.assertEqual(self.run_report(), (2, ""))
+
+    def test_different_build_or_aquery_checkout_never_labels_a_table(self):
+        for phase in ("info", "switch-build", "switch-aquery", "build-only"):
+            with self.subTest(phase=phase):
+                self.assertEqual(self.run_report(phase, checkout=self.checkout), (2, ""))
+
+    def test_checkout_must_stay_clean_until_the_table_is_printed(self):
+        for checkout in ("", self.checkout):
+            with self.subTest(checkout=checkout):
+                result = self.run_report("dirty", checkout=checkout)
+                (self.checkout / "extra").unlink()
+                self.assertEqual(result, (2, ""))
 
     def test_partial_output_before_nonzero_exit_never_counts(self):
         for phase in ["query", "aquery"]:
@@ -96,9 +299,25 @@ if [ "$1" = "$FAULT" ]; then exit 7; fi
         self.assertEqual(self.run_report(xml=xml), (2, ""))
 
     def test_no_exceptions_is_a_real_success(self):
-        status, report = self.run_report()
-        self.assertEqual(status, 0)
-        self.assertIn("| proved | none | none |", report)
+        for checkout in ("", self.checkout):
+            with self.subTest(checkout=checkout):
+                status, report = self.run_report(checkout=checkout)
+                self.assertEqual(status, 0)
+                self.assertIn(f"Rattle pinned at {self.revision[:12]} (local: {self.checkout})", report)
+                self.assertIn("Only the release evidence checks verify the compiler bytes.", report)
+                self.assertIn("| proved | none | none |", report)
+
+    def test_binary_and_tests_need_a_plain_theorem(self):
+        for key in [1, 2]:
+            data = graph()
+            data["actions"].append({"targetId": 1, "mnemonic": "RattleVerdict",
+                                    "arguments": ["rattle", "verdict", "--crate-name", "a"]})
+            for action in data["actions"]:
+                if action["targetId"] == key and action["mnemonic"] == "RattleTheorem":
+                    action["arguments"].append("--then-typing")
+            with self.subTest(key=key), patch.object(metadata, "bazel", return_value=json.dumps(data)), \
+                    self.assertRaisesRegex(ValueError, "RattleTheorem"):
+                metadata.direct("//a:a", "_binary", "//a:a", "//a:a.tests", {"//a:a": {}, "//a:a.tests": {}})
 
     def test_binary_requires_verdict_and_includes_foreign_assumptions(self):
         data = graph()

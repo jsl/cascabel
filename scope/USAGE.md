@@ -481,7 +481,7 @@ The next function after step 5 is ordinary code without contracts. An update is 
 the look-up of the stored row before step 5. No statement here is about what a database carries out.
 
 **These are library builds.** The verified build of `scope/rule` checks a library, not a whole program.
-[Rattle's threat model](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/docs/THREAT_MODEL.md)
+[Rattle's threat model](https://github.com/rattle-foundation/rattle/blob/9e57822798fe1ee3dd8db771fc9cd88ac631c053/rattle/docs/THREAT_MODEL.md)
 says of these ("Unlinked libraries"): "A library may have unproved modules, and some checks only run on a
 whole program, so a library that builds can still have a false contract. Only rely on its contracts from a
 verified program."

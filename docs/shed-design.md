@@ -100,7 +100,7 @@ name = "shed"
 members = ["civil", "money", "pdf", "xlsx", "json", "ws", "csv"]
 
 [toolchain]
-rattle_commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+rattle_commit = "9e57822798fe1ee3dd8db771fc9cd88ac631c053"
 bazel_version = "9.3.1"
 module_bazel = "MODULE.bazel"
 bazelversion_file = ".bazelversion"
@@ -226,7 +226,7 @@ Trust policy belongs solely to the consuming workspace's root `Shed.toml`. A dep
 
 ### Separating Toolchain Assumptions from Package Exceptions
 
-Existing release evidence (`tools/evidence/db-runtime.json`) records upstream `--unproved-module` exclusions inside `@rattle//library/{core,alloc,std}` at the pinned Rattle commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.
+The [database runtime inventory](../tools/evidence/db-runtime.json) records upstream `--unproved-module` exclusions in `@rattle//library/{core,alloc,std}` at the [Rattle Foundation pin](../MODULE.bazel). A new compiler pin requires a fresh inventory and review.
 
 Shed keeps compiler and standard-library assumptions strictly separate from package exception budgets:
 
@@ -267,7 +267,7 @@ They do not refer to a Rattle Shed download service.
 **Remaining M0 follow-up:**
 
 - Derive a Bazel graph inventory of `//civil:cascabel_civil`, `//money:cascabel_money`, `//pdf:cascabel_pdf`, and `//xlsx:cascabel_xlsx` using `bazel query` / `bazel aquery` and cross-check declared Shed package dependencies and kinds against the observed Bazel build graph.
-- Pin a separately reviewed toolchain inventory capturing the exact `@rattle//library/*` exclusions at commit `3237c1496bb7566637d2bacf51c67d8c984d4e56` and reject drift.
+- Pin a separately reviewed toolchain inventory capturing the exact `@rattle//library/*` exclusions at the Rattle commit in [MODULE.bazel](../MODULE.bazel) and reject drift.
 - Review the Civil contract candidate before freezing its lock.
 
 ### M1 — Local Curated Index, Packing, Offline Replay, and External Demo

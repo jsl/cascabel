@@ -3,13 +3,13 @@
 <p class="hero-tagline"><span class="release-version">0.2.2</span> Web software we can trust.</p>
 </div>
 
-Cascabel is an experimental web server and framework built with the experimental language [Rattle](https://github.com/anthropics/rattle).
+Cascabel is an experimental web server and framework built with the experimental language [Rattle](https://github.com/rattle-foundation/rattle).
 Define a route once, use it to serve a page and link to it from a typed view.
 Validate forms, push updates over WebSockets and compile interactive components to WebAssembly or JavaScript.
 
 **New in 0.2.2** · Database workers replace broken PostgreSQL connections, connecting to a mail server has a time limit, and a service that keeps crashing after it was ready restarts more slowly instead of stopping.
 
-[Run the notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Check the build](building.md) · [Hello World with Cascabel](https://rattleshed.dev/build/)
+[Run the 0.2.2 notes app](quickstart.md) · [Read the release notes](release-notes.md) · [Build the current sources](building.md) · [Hello World with Cascabel](https://rattleshed.dev/build/)
 
 <div class="status-note">
 

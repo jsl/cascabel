@@ -2,8 +2,10 @@
 
 [jsl/cascabel-realworld](https://github.com/jsl/cascabel-realworld) implements the
 [RealWorld](https://github.com/realworld-apps/realworld) JSON API with Cascabel 0.1.0
-and PostgreSQL. It uses the experimental [Rattle](https://github.com/anthropics/rattle)
-web server through `cascabel_dispatch::listener::serve` and the `db_postgres` adapter.
+and PostgreSQL. It uses the experimental Rattle web server through
+`cascabel_dispatch::listener::serve` and the `db_postgres` adapter.
+The [Rattle revision pinned by Cascabel 0.1.0](https://github.com/jsl/cascabel/blob/v0.1.0/MODULE.bazel)
+predates [Rattle Foundation v0.1.0-preview.4](https://github.com/rattle-foundation/rattle/tree/9e57822798fe1ee3dd8db771fc9cd88ac631c053).
 
 The [same HTTP client](https://github.com/jsl/cascabel-realworld/blob/7221d14706cfd3f10fedc3ba83daaa1ae9fc6b7d/docs/contract.md)
 ran against both Cascabel and an Elixir/Phoenix 1.5.10 reference. Both passed 56 shared

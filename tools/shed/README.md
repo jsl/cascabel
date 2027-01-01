@@ -65,7 +65,8 @@ workspaces, other dependencies, macros, foreign code or reviewed locks.
 Shed reads the root `.bazelversion` and looks for a Rattle Git override
 in `MODULE.bazel` or a literal `RATTLE_REV` in `toolchain/pin.env`.
 Conflicting pins fail. If neither specifies a revision, this CLI uses
-`3237c1496bb7566637d2bacf51c67d8c984d4e56` as the review toolchain.
+[Rattle v0.1.0-preview.4](https://github.com/rattle-foundation/rattle/tree/v0.1.0-preview.4)
+at `9e57822798fe1ee3dd8db771fc9cd88ac631c053` as the review toolchain.
 That default makes no claim about the compiler used upstream. No build
 scripts run during inference. The archive contains an expanded manifest
 so replay does not need to infer these settings again.
@@ -258,7 +259,7 @@ When any package in the graph is multi-crate, `shed plan` groups each package's
 
 ```text
 Shed local graph plan (M0)
-toolchain: rattle=3237c1496bb7566637d2bacf51c67d8c984d4e56 bazel=9.3.1
+toolchain: rattle=9e57822798fe1ee3dd8db771fc9cd88ac631c053 bazel=9.3.1
 roots: author/report
 status: authorizes_publish=false claims_verified=false signed=false
 build_order:

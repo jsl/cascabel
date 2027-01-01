@@ -56,7 +56,8 @@ crates=(
     "db_sqlite $here/src/lib.rs core std db_schema db_query"
     "check $here/check/src/main.rs core std db_sqlite"
 )
-common=(--library-crates core,os,access,global,alloc,heap,std --feature db_sqlite/sqlite)
+library_crates=core,os,access,global,alloc,heap,std
+common=(--library-crates "$library_crates" --feature db_sqlite/sqlite)
 
 # 1. Per crate, as bazel/rules.bzl `_compile` and bootstrap/steps.sh do it: `interface` and
 #    `codegen-interface`, each given those of the crate's direct dependencies, then its object.
@@ -69,22 +70,24 @@ declare -A below=()
 objects=()
 for line in "${crates[@]}"; do
     read -r name root deps <<<"$line"
-    ifaces=()
+    # Match build --unproved on every step that reads source, including object --baseline.
+    front=(--lossy-casts "$name")
+    [[ ",$library_crates," == *",$name,"* ]] || front+=(--checks "$name")
     closure=""
     for d in $deps; do
-        ifaces+=(--interface "$out/$d.rti" --codegen-interface "$out/$d.rtc")
+        front+=(--interface "$out/$d.rti" --codegen-interface "$out/$d.rtc")
         closure+=" $d ${below[$d]}"
     done
     closure=$(tr ' ' '\n' <<<"$closure" | grep . | sort -u | tr '\n' ' ' || true)
     below[$name]=$closure
-    "$rattle" interface "${common[@]}" --crate-name "$name" --output "$out/$name.rti" "${ifaces[@]}" "$root"
-    "$rattle" codegen-interface "${common[@]}" --crate-name "$name" --output "$out/$name.rtc" "${ifaces[@]}" "$root"
+    "$rattle" interface "${common[@]}" --crate-name "$name" --output "$out/$name.rti" "${front[@]}" "$root"
+    "$rattle" codegen-interface "${common[@]}" --crate-name "$name" --output "$out/$name.rtc" "${front[@]}" "$root"
     case $mode in
         baseline)
-            "$rattle" object "${common[@]}" --baseline --crate-name "$name" --output "$out/$name.rto" "${ifaces[@]}" "$root" ;;
+            "$rattle" object "${common[@]}" --baseline --crate-name "$name" --output "$out/$name.rto" "${front[@]}" "$root" ;;
         dev|o3)
             "$rattle" bodies "${common[@]}" --crate-name "$name" --output "$out/$name.rtb" \
-                --export-output "$out/$name.rtg" "${ifaces[@]}" "$root"
+                --export-output "$out/$name.rtg" "${front[@]}" "$root"
             inputs=()
             if [ "$mode" = dev ]; then
                 for d in $closure; do inputs+=("$out/$d.rtg"); done

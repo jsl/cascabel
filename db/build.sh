@@ -108,17 +108,19 @@ sqlite_link=()
 
 ffi_crate() {   # name root deps...: interface, codegen interface, bodies + export, object
     local name=$1 root=$2; shift 2
-    local ifaces=() closure="" d
+    # Match build --unproved when reading source, before the link step.
+    local front=(--lossy-casts "$name") closure="" d
+    [[ ,$library_crates, == *",$name,"* ]] || front+=(--checks "$name")
     for d in "$@"; do
-        ifaces+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
+        front+=(--interface "$ffi/$d.rti" --codegen-interface "$ffi/$d.rtc")
         closure+=" $d ${below[$d]}"
     done
     closure=$(tr ' ' '\n' <<<"$closure" | grep . | sort -u | tr '\n' ' ' || true)
     below[$name]=$closure
-    "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${ifaces[@]}" "$root"
-    "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${ifaces[@]}" "$root"
+    "$RATTLE" interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rti" "${front[@]}" "$root"
+    "$RATTLE" codegen-interface "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtc" "${front[@]}" "$root"
     "$RATTLE" bodies "${common[@]}" --crate-name "$name" --output "$ffi/$name.rtb" \
-        --export-output "$ffi/$name.rtg" "${ifaces[@]}" "$root"
+        --export-output "$ffi/$name.rtg" "${front[@]}" "$root"
     # Unoptimized, `object` takes the exports (.rtg) of every crate below; with -O3 it takes their
     # bodies (.rtb) instead, as bazel/rules.bzl `_optimize` does.
     local exports=() ext=rtg
