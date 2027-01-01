@@ -71,6 +71,8 @@ class BuildTests(unittest.TestCase):
                     return str(root.resolve() / "exec")
                 return {"query": rules(), "aquery": json.dumps(graph()), "cquery": "\n".join(self.files)}[operation]
             self.assertEqual((command, cwd), ("git", self.checkout))
+            if operation == "status":
+                self.assertEqual(args, ("--untracked-files=normal",))
             return self.git[operation, option]
 
         self.enterContext(patch.object(check, "output", side_effect=output))
@@ -137,8 +139,21 @@ class BuildTests(unittest.TestCase):
 
     def test_checkout_must_stay_clean_and_pinned_through_build_and_queries(self):
         done = subprocess.CompletedProcess([], 0, "", "Target //a:a up-to-date:\n")
+        queries = [("query", "//a:a"), ("aquery", "//a:a"), ("cquery", "//a:a"), ("info", "execution_root")]
         with patch.object(check.subprocess, "check_output", return_value=self.version), \
                 patch.object(check.subprocess, "run", return_value=done) as build:
+            for command, argument in queries:
+                with self.subTest("module switched", command=command):
+                    self.switch = None
+                    self.module.unlink()
+                    self.module.symlink_to(self.checkout)
+                    query, _, _ = check.build("//a:a")
+                    self.switch = command
+                    with self.assertRaisesRegex(ValueError, "different Rattle module"):
+                        query(command, argument)
+            self.switch = None
+            self.module.unlink()
+            self.module.symlink_to(self.checkout)
             for change in [{("status", "--porcelain"): "?? extra.rt"},
                            {("rev-parse", "HEAD"): "b" * 40}]:
                 with self.subTest(change=change, phase="build"), patch.dict(self.git):
@@ -150,14 +165,15 @@ class BuildTests(unittest.TestCase):
                         check.build("//a:a")
                 with self.subTest(change=change, phase="query"), patch.dict(self.git):
                     build.side_effect = None
-                    for command, argument in [("query", "//a:a"), ("aquery", "//a:a"),
-                                              ("cquery", "//a:a"), ("info", "execution_root")]:
+                    for command, argument in queries:
+                        self.during_query = lambda: None
                         with patch.dict(self.git):
                             query, _, _ = check.build("//a:a")
+                            for earlier in queries:
+                                query(*earlier)
                             self.during_query = lambda: self.git.update(change)
                             with self.assertRaisesRegex(ValueError, "clean checkout"):
                                 query(command, argument)
-                            self.during_query = lambda: None
             with self.subTest("pin and checkout moved together"), patch.dict(self.git):
                 def moved(*args, **kwargs):
                     self.git["rev-parse", "HEAD"] = "b" * 40
