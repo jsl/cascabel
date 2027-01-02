@@ -74,3 +74,8 @@ See [production evidence](production-evidence.md) for the ten lifecycle scenario
 AI contributions are welcome. See the [contribution guide](contributing.md)
 for bug reports, optional design proposals and pull request evidence. The [model credits](models.md)
 describe how agents helped build the first release.
+
+Cascabel turns typed components into JavaScript. Help us prove the generated code behaves like the original.
+New to proofs? [Bound the size of a JavaScript string literal](https://github.com/jsl/cascabel/issues/89).
+Know Rattle? [Connect the JavaScript compiler to the checked client model](https://github.com/jsl/cascabel/issues/90).
+You can also [browse all open tasks that need help](https://github.com/jsl/cascabel/issues?q=is%3Aissue%20state%3Aopen%20label%3A%22help%20wanted%22). Comment on the issue you choose.
