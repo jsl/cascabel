@@ -1,38 +1,77 @@
-/* Both sites display their half of the approved 2172 by 724 artwork. */
+/* The docs theme. Typefaces and colours match the front page in ../home. Fonts are self-hosted (OFL). */
+@font-face { font-family: "DM Sans"; src: url("../webfonts/dm-sans-latin.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
 :root {
-  --cascabel-green: #143e31;
-  --cascabel-orange: #da671a;
-  --cascabel-amber: #ffd371;
+  --cascabel-yellow: #ffc02e;
+  --cascabel-orange: #d23a15;
+  --body-font: "DM Sans", "Open Sans", sans-serif;
+  --content-max-width: 760px;
+  --soft: color-mix(in srgb, var(--cascabel-yellow) 20%, var(--bg));
+  --line: color-mix(in srgb, var(--fg) 16%, var(--bg));
 }
 .light, .rust {
-  --links: #146047;
-  --sidebar-bg: var(--cascabel-green);
-  --sidebar-fg: #f2f4e9;
-  --sidebar-non-existant: #adbfba;
-  --sidebar-active: var(--cascabel-amber);
-  --sidebar-spacer: #43695d;
-  --scrollbar: #759a88;
+  --bg: #fffdf7;
+  --fg: #10291f;
+  --links: #175740;
+  --icons: #10291f;
+  --icons-hover: #132f26;
+  --sidebar-bg: #10291f;
+  --sidebar-fg: #e6ecdf;
+  --sidebar-non-existant: #9db0a5;
+  --sidebar-active: #ffc02e;
+  --sidebar-spacer: #2c4c3e;
+  --sidebar-header-border-color: #ffc02e;
+  --scrollbar: #9db3a5;
   --quote-border: var(--cascabel-orange);
+  --quote-bg: #f6f3e6;
+  --inline-code-color: #7d3a14;
+  --table-border-color: #d9ddd1;
+  --table-alternate-bg: transparent;
+  --table-header-bg: transparent;
 }
-.light { --bg: #fffaf0; --fg: #183830; }
-.navy {
-  --bg: #112820;
-  --sidebar-bg: #0b2019;
-  --links: var(--cascabel-amber);
-  --sidebar-active: var(--cascabel-amber);
+.navy, .coal, .ayu {
+  --bg: #10241c;
+  --fg: #dbe5da;
+  --links: #ffc02e;
+  --sidebar-bg: #0b1b15;
+  --sidebar-fg: #c3d0c6;
+  --sidebar-active: #ffc02e;
+  --sidebar-spacer: #29443a;
+  --sidebar-header-border-color: #ffc02e;
   --quote-border: var(--cascabel-orange);
+  --quote-bg: #173027;
+  --table-border-color: #29443a;
+  --table-alternate-bg: transparent;
+  --table-header-bg: transparent;
 }
-.menu-title { font-weight: 700; letter-spacing: .02em; }
-.hero { margin: 1.5rem 0 1.25rem; }
-.hero-title { margin: 0; }
-.brand-window { display:block; width:min(100%, 440px); aspect-ratio:1086/465; overflow:hidden; border-radius:16px; }
-.brand-window img { display:block; width:200%; max-width:none; height:auto; transform:translate(-50%,-18%); }
-.hero-tagline { margin: .8rem 0; font-weight:600; }
-.release-version { color:var(--links); margin-right:.5em; }
-.status-note {
-  border-left: 4px solid var(--cascabel-orange);
-  background: rgba(244, 176, 63, 0.12);
-  padding: 0.1rem 1rem;
-  margin: 1.25rem 0;
-  border-radius: 0 6px 6px 0;
-}
+
+/* Text */
+html { font-family: var(--body-font); }
+.content main { line-height: 1.65; }
+.content h1, .content h2, .content h3 { font-weight: 850; letter-spacing: -.045em; line-height: 1.02; }
+.content h1 { font-size: clamp(3.8rem, 6vw, 5.2rem); margin: 2.4rem 0 1.8rem; }
+.content h2 { font-size: 3.1rem; margin: 4.4rem 0 1.4rem; }
+.content h3 { font-size: 2.3rem; margin: 3rem 0 1rem; }
+.content main a:not(.header):not(.brand-window) { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.content main a:not(.header):hover { text-decoration-thickness: 2px; }
+
+/* Header and sidebar */
+.menu-title { font: 850 2rem/var(--menu-bar-height) var(--body-font); letter-spacing: -.045em; color: inherit; opacity: 1; }
+.menu-title a { color: inherit; text-decoration: none; }
+:is(.light, .rust) #mdbook-menu-bar { background: var(--cascabel-yellow); color: #10291f; }
+.sidebar { font-size: 1.45rem; border-inline-end: 1px solid var(--sidebar-spacer); }
+.chapter li.part-title { margin-top: 1.6rem; color: var(--sidebar-active); font-size: 1.15rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.chapter li a.active { font-weight: 650; }
+
+/* Notes, tables and code */
+.status-note { margin: 2.4rem 0; padding: .3rem 2rem; border-left: 3px solid var(--cascabel-orange); border-radius: 0 10px 10px 0; background: color-mix(in srgb, var(--cascabel-orange) 9%, var(--bg)); }
+.content table { width: 100%; margin: 2rem 0; }
+.content table :is(th, td) { padding: 1rem 1.6rem 1rem 0; border: 0; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
+.content table thead tr { border: 0; }
+.content table thead:not(:has(th:not(:empty))) { display: none; }
+:is(.light, .rust) .content pre > code.hljs { background: #f4f2e6; }
+.content pre > code.hljs { padding: 1.5rem 1.8rem; border: 1px solid var(--line); border-radius: 10px; line-height: 1.55; }
+
+/* Previous and next */
+.mobile-nav-chapters { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 1px solid var(--line); border-radius: 50%; background: none; color: var(--links); font-size: 1.8rem; }
+.mobile-nav-chapters:hover { background: var(--soft); }

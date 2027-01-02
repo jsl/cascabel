@@ -1,6 +1,6 @@
 # Summary
 
-[Cascabel](index.md)
+[Overview](index.md)
 
 - [Quickstart](quickstart.md)
 - [Release notes](release-notes.md)

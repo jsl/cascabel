@@ -5,9 +5,10 @@ import re
 import sys
 from xml.etree import ElementTree as ET
 
-ORIGIN = "https://cascabel.dev/"
+HOME = "https://cascabel.dev/"
+ORIGIN = HOME + "docs/"
 DESCRIPTIONS = {
-    "index": "Cascabel is an experimental web server and framework written in Rattle. Build typed routes, forms and interactive pages, and check the contracts behind them.",
+    "index": "Guides and reference for Cascabel, an experimental web framework written in Rattle: typed routes, forms, interactive pages and the contracts behind them.",
     "quickstart": "Run the Cascabel notes app locally with Rattle, then follow a request from a typed route through the handler to a rendered page.",
     "release-notes": "See what shipped in Cascabel 0.2.2, the experimental Rattle web framework, and which limitations apply to this release.",
     "philosophy": "Read the six design rules behind Cascabel, including how typed declarations keep server and client code in agreement.",
@@ -40,6 +41,7 @@ def build(root):
     if pages != DESCRIPTIONS.keys() | extra:
         raise ValueError(f"Update search metadata for {pages ^ (DESCRIPTIONS.keys() | extra)}")
     sitemap = ET.Element("urlset", xmlns="http://www.sitemaps.org/schemas/sitemap/0.9")
+    ET.SubElement(ET.SubElement(sitemap, "url"), "loc").text = HOME
     for slug in sorted(pages):
         path = root / f"{slug}.html"
         page = path.read_text(encoding="utf-8")
@@ -50,7 +52,7 @@ def build(root):
             url = ORIGIN if slug == "index" else ORIGIN + path.name
             ET.SubElement(ET.SubElement(sitemap, "url"), "loc").text = url
             if slug == "index":
-                page = re.sub(r"<title>.*?</title>", "<title>Cascabel | Web server and framework for Rattle</title>", page, count=1)
+                page = re.sub(r"<title>.*?</title>", "<title>Cascabel docs | Web framework for Rattle</title>", page, count=1)
             title = re.search(r"<title>(.*?)</title>", page)[1]
             description = escape(DESCRIPTIONS[slug])
             tags = [
@@ -60,8 +62,8 @@ def build(root):
                 f'<meta property="og:title" content="{title}">',
                 f'<meta property="og:description" content="{description}">',
                 '<meta property="og:type" content="website">',
-                '<meta property="og:image" content="https://cascabel.dev/logo/rattlers.png">',
-                '<meta property="og:image:alt" content="Shed and Cascabel rattlesnake mascots">',
+                '<meta property="og:image" content="https://cascabel.dev/card.png">',
+                '<meta property="og:image:alt" content="Hear it before it bites, beside a snake rattle">',
                 '<meta name="twitter:card" content="summary_large_image">',
             ]
             page, count = re.subn(r'<meta name="description"[^>]*>', lambda _: "\n        ".join(tags), page)
@@ -69,8 +71,8 @@ def build(root):
                 raise ValueError(f"Unexpected mdBook description in {path}")
         path.write_text(page, encoding="utf-8")
     ET.indent(sitemap)
-    ET.ElementTree(sitemap).write(root / "sitemap.xml", encoding="utf-8", xml_declaration=True)
-    (root / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {ORIGIN}sitemap.xml\n", encoding="utf-8")
+    ET.ElementTree(sitemap).write(root.parent / "sitemap.xml", encoding="utf-8", xml_declaration=True)
+    (root.parent / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {HOME}sitemap.xml\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

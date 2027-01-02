@@ -33,7 +33,7 @@ aws s3 sync "$out" "s3://$bucket" \
   --include "*.css" \
   --include "*.js" \
   --include "*.woff2" \
-  --include "favicon-*.svg" \
+  --include "*favicon-*.svg" \
   --cache-control "public, max-age=31536000, immutable"
 
 # 2. Sync unhashed entry files and any other assets with short caching.
@@ -42,15 +42,19 @@ aws s3 sync "$out" "s3://$bucket" \
   --exclude "*.css" \
   --exclude "*.js" \
   --exclude "*.woff2" \
-  --exclude "favicon-*.svg" \
+  --exclude "*favicon-*.svg" \
   --exclude "llms.txt" \
-  --exclude "CNAME" \
-  --exclude ".nojekyll" \
+  --exclude "docs/*.md" \
   --cache-control "public, max-age=300, must-revalidate"
 
 # 3. Upload llms.txt with an explicit UTF-8 charset and short caching.
 aws s3 cp "$out/llms.txt" "s3://$bucket/llms.txt" \
   --content-type "text/plain; charset=utf-8" \
+  --cache-control "public, max-age=300, must-revalidate"
+
+# 4. The Markdown copies of the docs, for agents.
+aws s3 cp "$out/docs" "s3://$bucket/docs" --recursive --exclude "*" --include "*.md" \
+  --content-type "text/markdown; charset=utf-8" \
   --cache-control "public, max-age=300, must-revalidate"
 
 if [[ -n "${CLOUDFRONT_DISTRIBUTION_ID:-}" ]]; then
@@ -68,6 +72,6 @@ if [[ "${PRUNE_OLD_ASSETS:-0}" == "1" ]]; then
     --include "*.css" \
     --include "*.js" \
     --include "*.woff2" \
-    --include "favicon-*.svg" \
+    --include "*favicon-*.svg" \
     --cache-control "public, max-age=31536000, immutable"
 fi

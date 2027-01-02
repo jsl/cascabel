@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cascabel | The Rattle web framework that warns you first</title>
+<meta name="description" content="Cascabel is an experimental web framework for Rattle. Get a link, a table or a write wrong and the build rattles before your users find out.">
+<link rel="canonical" href="https://cascabel.dev/">
+<meta property="og:url" content="https://cascabel.dev/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Cascabel: hear it before it bites">
+<meta property="og:description" content="An experimental web framework for Rattle. Get it wrong and the build rattles first.">
+<meta property="og:image" content="https://cascabel.dev/card.png">
+<meta property="og:image:alt" content="Hear it before it bites, beside a rattlesnake's rattle">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffc02e">
+<link rel="icon" href="/icon.svg">
+<link rel="alternate" type="text/plain" href="/llms.txt" title="Docs for agents">
+<link rel="preload" href="/webfonts/dm-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/home.css">
+<script type="module" src="/home.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="wrap bar">
+  <a class="word" href="/">cascabel</a>
+  <nav><a href="#start">Start</a><a href="/docs/">Docs</a><a href="https://github.com/jsl/cascabel">GitHub</a></nav>
+  <button id="sound" type="button" aria-pressed="false" hidden>Sound <span>off</span></button>
+</header>
+
+<main id="main">
+<section class="hero wrap">
+  <div class="pitch">
+    <h1>Hear it before it bites.</h1>
+    <p class="sub">Cascabel is a web framework for <a href="https://github.com/rattle-foundation/rattle">Rattle</a>. Get a link, a table or a write wrong, and the build rattles before your users find out.</p>
+    <p class="go"><a class="button" href="#start">Run it</a><a href="#break">Break it first ↓</a></p>
+    <p class="small">Experimental. Version 0.2.2.</p>
+  </div>
+  <div class="stage">
+    <svg id="rattle" viewBox="-230 -560 460 640" aria-hidden="true"></svg>
+    <p id="mood" aria-hidden="true"></p>
+  </div>
+</section>
+
+<section class="dark" id="break">
+  <div class="wrap">
+    <h2>Go on, break it.</h2>
+    <p class="lede">This is code from the notes example. Press anything yellow to make a mistake.</p>
+    <div class="bench">
+      <pre id="code" tabindex="0" aria-label="Example code"><code><i>// A page that lists the notes</i>
+fn home(_cx: &amp;Cx, notes: &amp;Notes) -> Result&lt;Html, Error> {
+    <button type="button" data-k="write" data-bad="notes.items.clear();" aria-label="Clear the notes here">+ clear the notes here</button>
+
+<i>// One row for each note</i>
+rows.push(<button type="button" data-k="cell" data-bad="td(attrs(), vec![text(&amp;note.title)])">tr(attrs(), vec![…])</button>);
+link(&amp;routes::note().href(<button type="button" data-k="link" data-bad="&amp;note.title">&amp;note.id</button>), &amp;note.title)
+
+<i>// The heading on a note's own page</i>
+el(Tag::H1, attrs(), vec![<button type="button" data-k="raw" data-bad="note.title">text(&amp;note.title)</button>])
+
+<i>// Answer a GET with the notes as JSON</i>
+.public_get(routes::notes_json(), <button type="button" data-k="get" data-bad="create_note">notes_json</button>)</code></pre>
+      <div id="verdict" class="verdict" aria-live="polite"><strong>It builds.</strong><p>No mistakes yet.</p></div>
+    </div>
+    <p class="small">The errors are real. We made each mistake in the example app, one at a time, and built it with Rattle Foundation preview.4. The code above is shortened.</p>
+  </div>
+</section>
+
+<section class="wrap bite" id="bite">
+  <div>
+    <h2>Now bite it.</h2>
+    <p class="lede">Type something nasty as a note's title. It can't get out of the heading.</p>
+    <label for="venom">Note title</label>
+    <input id="venom" autocomplete="off" spellcheck="false" maxlength="80" value="&lt;script&gt;alert(&quot;bite&quot;)&lt;/script&gt;">
+    <p class="chips"><button type="button">&lt;img src=x onerror=alert(1)&gt;</button><button type="button">&lt;/h1&gt;&lt;h1&gt;Hacked</button><button type="button">Fish &amp; chips</button></p>
+  </div>
+  <div class="jar">
+    <p class="tag">What the page shows</p><div id="seen" class="seen">&lt;script&gt;alert("bite")&lt;/script&gt;</div>
+    <p class="tag">What the server sends</p><pre id="sent"><code>&lt;h1&gt;&amp;lt;script&amp;gt;alert("bite")&amp;lt;/script&amp;gt;&lt;/h1&gt;</code></pre>
+    <p class="tag">The rule, proved for every input</p><pre class="rule"><code>fn escape_text(text: &amp;[u8]) -> Vec&lt;u8>
+  ensures safe { specs.text_safe result ≡ true }</code></pre>
+  </div>
+</section>
+
+<section class="soft" id="once">
+  <div class="wrap">
+    <h2>Say it once.</h2>
+    <p class="lede">Set the limit in one place. The form, the server and the database all follow it.</p>
+    <pre class="decl"><code>field("title", FieldType::Text { min_len: 1, max_len: <output id="n" for="limit">24</output> }, false, None)</code></pre>
+    <label class="range" for="limit">Drag the limit</label><input id="limit" type="range" min="4" max="60" value="24">
+    <label for="title">Then try a title</label><input id="title" autocomplete="off" value="Buy milk, eggs and a new kettle">
+    <div class="three">
+      <div><p class="tag">Form</p><p id="f1"></p></div>
+      <div><p class="tag">Server</p><p id="f2"></p></div>
+      <div><p class="tag">Database</p><pre><code id="f3">CHECK (length(CAST("title" AS BLOB)) BETWEEN 1 AND 24)</code></pre></div>
+    </div>
+    <p class="small">This page imitates the result in your browser. The SQL is what Cascabel writes for SQLite. <a href="/docs/features.html">How forms and schemas fit together</a></p>
+  </div>
+</section>
+
+<section class="wrap proof" id="proof">
+  <h2>109 down. 12 to go.</h2>
+  <p class="lede">One scale for each build target in 0.2.2. Solid ones came back proved. Hollow ones didn't, and we'll tell you why.</p>
+  <svg id="snake" role="img" aria-label="A snake made of 121 scales. 109 are solid and 12 are hollow."></svg>
+  <p class="reasons" id="reasons"><button type="button" data-g="0">5 failed a check</button><button type="button" data-g="1">3 are blocked</button><button type="button" data-g="2">4 have proofs turned off</button></p>
+  <p id="why" aria-live="polite">Pick a group to find it on the snake.</p>
+  <p class="small">“Proved” can mean memory safety alone, and some results rest on stated assumptions. <a href="/docs/guarantees.html">See exactly what is proved</a> or <a href="/docs/status.html">read the full report</a>.</p>
+</section>
+
+<section class="dark" id="start">
+  <div class="wrap">
+    <h2>Hello, world!</h2>
+    <p class="lede">Paste this into your coding agent. You need an x86-64 Linux machine.</p>
+    <div class="prompt"><p id="prompt">Help me run Hello World with Cascabel v0.2.2, the experimental Rattle web server, on x86-64 Linux.
+
+Follow https://cascabel.dev/docs/quickstart.md, which installs Cascabel v0.2.2 and the Rattle compiler it needs. Keep to that page: the copy inside the v0.2.2 checkout is older. Before downloading the compiler, tell me who built it and ask me whether to go ahead. Build the included example with ./build.sh hello and run ./build/hello --self-check.
+
+Start it on 127.0.0.1 using a free port. Check that /hello/world returns HTTP 200 and “Hello, world!” Then give me the local URL and show me how to stop the server.</p>
+    <button class="button" id="copy" type="button">Copy prompt</button><span id="copied" role="status"></span></div>
+    <p>Your agent will ask before it downloads the compiler, because a third party built it. <a href="/docs/quickstart.html#the-compiler-you-downloaded">Here's what we know about it</a>. Prefer to type? <a href="/docs/quickstart.html">Follow the quickstart</a>.</p>
+  </div>
+</section>
+</main>
+
+<footer class="wrap"><a class="word" href="/">cascabel</a><a href="/docs/">Docs</a><a href="/docs/release-notes.html">Release notes</a><a href="/llms.txt">For agents</a><a href="https://github.com/jsl/cascabel">GitHub</a><a href="https://rattleshed.dev/">Rattle Shed</a></footer>
+</body>
+</html>

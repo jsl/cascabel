@@ -7,15 +7,15 @@ language = "en"
 src = "build/src"
 
 [build]
-build-dir = "build/html"
+build-dir = "build/html/docs"
 create-missing = false
 
 [output.html]
-site-url = "/"
-cname = "cascabel.dev"
+site-url = "/docs/"
 default-theme = "light"
 preferred-dark-theme = "navy"
 additional-css = ["theme/cascabel.css"]
+additional-js = ["theme/docs.js"]
 no-section-label = true
 git-repository-url = "https://github.com/jsl/cascabel"
 
